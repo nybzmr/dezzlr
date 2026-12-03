@@ -1,0 +1,13 @@
+node_modules/
+dist/
+build/
+coverage/
+.dev/
+.env
+.env.local
+*.log
+*.tsbuildinfo
+.DS_Store
+apps/*/dist/
+packages/*/dist/
+tmp/

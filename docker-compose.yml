@@ -1,0 +1,53 @@
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: dezzlr-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: dezzlr_root_password
+      MYSQL_DATABASE: dezzlr
+      MYSQL_USER: dezzlr
+      MYSQL_PASSWORD: dezzlr_dev_password
+    ports:
+      - "3307:3306"
+    volumes:
+      - dezzlr_mysql_data:/var/lib/mysql
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --max-connections=250
+      - --default-time-zone=+00:00
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-pdezzlr_root_password"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    container_name: dezzlr-api
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      API_PORT: 3001
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_USER: dezzlr
+      DB_PASSWORD: dezzlr_dev_password
+      DB_NAME: dezzlr
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-prod-override-access-secret-min-32-chars}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-prod-override-refresh-secret-min-32-chars}
+      QR_SIGNING_SECRET: ${QR_SIGNING_SECRET:-prod-override-qr-secret-min-32-chars}
+      PAYMENT_PROVIDER: ${PAYMENT_PROVIDER:-simulated_razorpay}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-whsec_simulated_razorpay_secret_change_me}
+      JOB_WORKER_ENABLED: "true"
+    ports:
+      - "3001:3001"
+
+volumes:
+  dezzlr_mysql_data:

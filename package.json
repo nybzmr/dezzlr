@@ -1,0 +1,31 @@
+{
+  "name": "dezzlr-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Dezzlr — Hyperlocal Surplus Food Marketplace",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "db:start": "bash scripts/dev-db.sh start",
+    "db:stop": "bash scripts/dev-db.sh stop",
+    "db:status": "bash scripts/dev-db.sh status",
+    "db:reset": "bash scripts/dev-db.sh reset",
+    "db:migrate": "npm run db:migrate --workspace=@dezzlr/api",
+    "db:seed": "npm run db:seed --workspace=@dezzlr/api",
+    "build:shared": "npm run build --workspace=@dezzlr/shared",
+    "build": "npm run build:shared && npm run build --workspace=@dezzlr/api && npm run build --workspace=@dezzlr/customer && npm run build --workspace=@dezzlr/merchant && npm run build --workspace=@dezzlr/admin",
+    "dev:api": "npm run dev --workspace=@dezzlr/api",
+    "dev:customer": "npm run dev --workspace=@dezzlr/customer",
+    "dev:merchant": "npm run dev --workspace=@dezzlr/merchant",
+    "dev:admin": "npm run dev --workspace=@dezzlr/admin",
+    "test:unit": "npm run test:unit --workspace=@dezzlr/shared && npm run test:unit --workspace=@dezzlr/api",
+    "test:integration": "npm run test:integration --workspace=@dezzlr/api",
+    "test:bench": "npm run test:bench --workspace=@dezzlr/api",
+    "typecheck": "npm run typecheck --workspace=@dezzlr/shared && npm run typecheck --workspace=@dezzlr/api && npm run typecheck --workspace=@dezzlr/customer && npm run typecheck --workspace=@dezzlr/merchant && npm run typecheck --workspace=@dezzlr/admin"
+  }
+}
