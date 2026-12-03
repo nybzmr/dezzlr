@@ -1,0 +1,173 @@
+import crypto from 'node:crypto';
+import {
+  Inject,
+  Injectable,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
+import { RowDataPacket } from 'mysql2/promise';
+import { AppConfig } from '../../config/env';
+import { APP_CONFIG, DatabaseService } from '../../database/database.service';
+import { ObservabilityService } from '../observability/observability.service';
+import { PaymentsService } from '../payments/payments.service';
+import { ReservationsService } from '../reservations/reservations.service';
+
+@Injectable()
+export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
+  private readonly workerId = `worker-${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
+  private timer: NodeJS.Timeout | null = null;
+  private isTicking = false;
+
+  constructor(
+    @Inject(DatabaseService) private readonly db: DatabaseService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(ReservationsService) private readonly reservations: ReservationsService,
+    @Inject(PaymentsService) private readonly payments: PaymentsService,
+    @Inject(ObservabilityService) private readonly obs: ObservabilityService,
+  ) {}
+
+  onModuleInit(): void {
+    if (!this.config.JOB_WORKER_ENABLED || process.env.NODE_ENV === 'test') {
+      return;
+    }
+    this.timer = setInterval(() => {
+      this.runOnce().catch((err) => {
+        this.obs.log('error', 'job_worker_tick_error', {
+          workerId: this.workerId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    }, this.config.JOB_POLL_INTERVAL_MS);
+    this.timer.unref();
+  }
+
+  onModuleDestroy(): void {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  /**
+   * Executes one deterministic polling pass using SKIP LOCKED + stale lease recovery.
+   */
+  async runOnce(batchSize = 20): Promise<number> {
+    if (this.isTicking) return 0;
+    this.isTicking = true;
+    let processedCount = 0;
+
+    try {
+      // Recover stale leases if a previous worker crashed mid-job
+      await this.db.execute(
+        `UPDATE background_jobs
+         SET status = 'PENDING', locked_by = NULL, locked_at = NULL
+         WHERE status = 'PROCESSING'
+           AND locked_at < DATE_SUB(NOW(3), INTERVAL ? SECOND)`,
+        [this.config.JOB_LEASE_TIMEOUT_SECONDS],
+      );
+
+      // Reap expired listings cleanly
+      await this.db.execute(
+        `UPDATE food_listings
+         SET status = 'EXPIRED'
+         WHERE status IN ('ACTIVE', 'SOLD_OUT') AND pickup_end <= NOW(3)`,
+      );
+
+      const claimedJobs = await this.db.withTransaction(async (conn) => {
+        const [rows] = await conn.query<RowDataPacket[]>(
+          `SELECT id, job_type, payload_json, attempts, max_attempts
+           FROM background_jobs
+           WHERE status = 'PENDING' AND run_at <= NOW(3)
+           ORDER BY run_at ASC
+           LIMIT ?
+           FOR UPDATE SKIP LOCKED`,
+          [batchSize],
+        );
+        if (rows.length === 0) return [];
+
+        const ids = rows.map((r) => String(r.id));
+        const placeholders = ids.map(() => '?').join(',');
+        await conn.execute(
+          `UPDATE background_jobs
+           SET status = 'PROCESSING',
+               locked_by = ?,
+               locked_at = NOW(3),
+               attempts = attempts + 1
+           WHERE id IN (${placeholders})`,
+          [this.workerId, ...ids],
+        );
+        return rows;
+      });
+
+      for (const job of claimedJobs) {
+        const jobId = String(job.id);
+        const attempts = Number(job.attempts) + 1;
+        const maxAttempts = Number(job.max_attempts);
+        const payload =
+          typeof job.payload_json === 'string'
+            ? JSON.parse(job.payload_json)
+            : job.payload_json;
+
+        try {
+          await this.executeJob(String(job.job_type), payload);
+          await this.db.execute(
+            `UPDATE background_jobs
+             SET status = 'COMPLETED', completed_at = NOW(3), locked_by = NULL
+             WHERE id = ?`,
+            [jobId],
+          );
+          this.obs.inc('dezzlr_jobs_completed_total', {
+            jobType: String(job.job_type),
+          });
+          processedCount++;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          const dead = attempts >= maxAttempts;
+          const backoffSeconds = Math.min(300, Math.pow(2, attempts) * 5);
+          await this.db.execute(
+            `UPDATE background_jobs
+             SET status = ?,
+                 last_error = ?,
+                 locked_by = NULL,
+                 locked_at = NULL,
+                 run_at = DATE_ADD(NOW(3), INTERVAL ? SECOND)
+             WHERE id = ?`,
+            [
+              dead ? 'DEAD_LETTER' : 'PENDING',
+              message.slice(0, 1000),
+              backoffSeconds,
+              jobId,
+            ],
+          );
+          this.obs.inc('dezzlr_jobs_failed_total', {
+            jobType: String(job.job_type),
+            dead: String(dead),
+          });
+        }
+      }
+
+      return processedCount;
+    } finally {
+      this.isTicking = false;
+    }
+  }
+
+  private async executeJob(
+    jobType: string,
+    payload: Record<string, any>,
+  ): Promise<void> {
+    if (jobType === 'EXPIRE_RESERVATION') {
+      await this.reservations.expireOrderIfPastDeadline(String(payload.orderId));
+      return;
+    }
+    if (jobType === 'AUTO_REFUND') {
+      await this.payments.issueRefund(
+        null,
+        String(payload.orderId),
+        'Automatic refund for delayed capture after reservation expiry',
+        String(payload.refundId),
+      );
+      return;
+    }
+  }
+}

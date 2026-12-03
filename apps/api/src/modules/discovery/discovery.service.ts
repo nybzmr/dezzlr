@@ -1,0 +1,296 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { RowDataPacket } from 'mysql2/promise';
+import { z } from 'zod';
+import {
+  ALLERGENS,
+  calculateDiscountPercent,
+  DIETARY_TAGS,
+  LISTING_CATEGORIES,
+  LISTING_TYPES,
+} from '@dezzlr/shared';
+import { Errors } from '../../common/errors';
+import { DatabaseService, pointWkt } from '../../database/database.service';
+
+export const discoveryQuerySchema = z.object({
+  lat: z.coerce.number().min(-90).max(90).default(12.9756),
+  lng: z.coerce.number().min(-180).max(180).default(77.61),
+  radiusKm: z.coerce.number().min(0.5).max(50).default(10),
+  q: z.string().trim().max(100).optional(),
+  category: z.enum(LISTING_CATEGORIES).optional(),
+  listingType: z.enum(LISTING_TYPES).optional(),
+  dietary: z.enum(DIETARY_TAGS).optional(),
+  excludeAllergen: z.string().trim().optional(),
+  maxPricePaise: z.coerce.number().int().positive().optional(),
+  pickupWithinHours: z.coerce.number().min(0.5).max(24).optional(),
+  sort: z
+    .enum(['distance', 'discount', 'price_asc', 'pickup_soonest', 'rating'])
+    .default('distance'),
+  limit: z.coerce.number().int().min(1).max(60).default(30),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
+export type DiscoveryQuery = z.infer<typeof discoveryQuerySchema>;
+
+function boundingPolygonWkt(lat: number, lng: number, radiusKm: number): string {
+  const latDelta = radiusKm / 111.32;
+  const lngDelta = radiusKm / (111.32 * Math.max(0.1, Math.cos((lat * Math.PI) / 180)));
+  const minLat = Math.max(-89.9, lat - latDelta);
+  const maxLat = Math.min(89.9, lat + latDelta);
+  const minLng = Math.max(-179.9, lng - lngDelta);
+  const maxLng = Math.min(179.9, lng + lngDelta);
+  return `POLYGON((${minLng} ${minLat}, ${maxLng} ${minLat}, ${maxLng} ${maxLat}, ${minLng} ${maxLat}, ${minLng} ${minLat}))`;
+}
+
+function parseJsonArray(val: unknown): string[] {
+  if (Array.isArray(val)) return val.map(String);
+  if (typeof val === 'string') {
+    try {
+      const p = JSON.parse(val);
+      return Array.isArray(p) ? p.map(String) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+@Injectable()
+export class DiscoveryService {
+  constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
+
+  async searchListings(query: DiscoveryQuery) {
+    const polygon = boundingPolygonWkt(query.lat, query.lng, query.radiusKm);
+    const originPoint = pointWkt(query.lng, query.lat);
+    const radiusMeters = query.radiusKm * 1000;
+
+    const where: string[] = [
+      "m.verification_status = 'VERIFIED'",
+      'ml.is_active = 1',
+      "fl.status = 'ACTIVE'",
+      'fl.available_qty > 0',
+      'fl.pickup_end > NOW(3)',
+      "MBRContains(ST_GeomFromText(?, 4326, 'axis-order=long-lat'), ml.location)",
+      "ST_Distance_Sphere(ml.location, ST_GeomFromText(?, 4326, 'axis-order=long-lat')) <= ?",
+    ];
+    const params: unknown[] = [polygon, originPoint, radiusMeters];
+
+    if (query.q && query.q.length > 0) {
+      const like = `%${query.q}%`;
+      where.push(
+        '(fl.title LIKE ? OR fl.description LIKE ? OR m.business_name LIKE ? OR ml.neighborhood LIKE ?)',
+      );
+      params.push(like, like, like, like);
+    }
+    if (query.category) {
+      where.push('fl.category = ?');
+      params.push(query.category);
+    }
+    if (query.listingType) {
+      where.push('fl.listing_type = ?');
+      params.push(query.listingType);
+    }
+    if (query.dietary) {
+      where.push('JSON_CONTAINS(fl.dietary_tags_json, ?)');
+      params.push(JSON.stringify(query.dietary));
+    }
+    if (query.excludeAllergen) {
+      const requested = query.excludeAllergen
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter((s) => (ALLERGENS as readonly string[]).includes(s) && s !== 'NONE');
+      for (const allergen of requested) {
+        where.push('NOT JSON_CONTAINS(fl.allergens_json, ?)');
+        params.push(JSON.stringify(allergen));
+      }
+    }
+    if (query.maxPricePaise !== undefined) {
+      where.push('fl.discounted_price_paise <= ?');
+      params.push(query.maxPricePaise);
+    }
+    if (query.pickupWithinHours !== undefined) {
+      where.push('fl.pickup_start <= DATE_ADD(NOW(3), INTERVAL ? MINUTE)');
+      params.push(Math.round(query.pickupWithinHours * 60));
+    }
+
+    const orderByMap: Record<DiscoveryQuery['sort'], string> = {
+      distance: 'distance_meters ASC, fl.pickup_end ASC',
+      discount: 'discount_pct DESC, distance_meters ASC',
+      price_asc: 'fl.discounted_price_paise ASC, distance_meters ASC',
+      pickup_soonest: 'fl.pickup_end ASC, distance_meters ASC',
+      rating: 'ml.avg_rating DESC, distance_meters ASC',
+    };
+
+    const sql = `
+      SELECT
+        fl.id, fl.merchant_id, fl.location_id, fl.title, fl.description,
+        fl.category, fl.listing_type, fl.image_url,
+        fl.original_price_paise, fl.discounted_price_paise, fl.currency,
+        ROUND(((fl.original_price_paise - fl.discounted_price_paise) * 100.0) / fl.original_price_paise) AS discount_pct,
+        fl.available_qty, fl.max_per_order,
+        fl.pickup_start, fl.pickup_end, fl.prepared_at, fl.best_before,
+        fl.allergens_json, fl.dietary_tags_json,
+        fl.storage_instructions, fl.collection_instructions,
+        m.business_name, m.business_type,
+        ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.city,
+        CAST(ml.lat AS DOUBLE) AS lat, CAST(ml.lng AS DOUBLE) AS lng,
+        ml.pickup_instructions, CAST(ml.avg_rating AS DOUBLE) AS avg_rating, ml.review_count,
+        ROUND(ST_Distance_Sphere(ml.location, ST_GeomFromText(?, 4326, 'axis-order=long-lat'))) AS distance_meters
+      FROM food_listings fl
+      JOIN merchants m ON m.id = fl.merchant_id
+      JOIN merchant_locations ml ON ml.id = fl.location_id
+      WHERE ${where.join(' AND ')}
+      ORDER BY ${orderByMap[query.sort]}
+      LIMIT ? OFFSET ?
+    `;
+
+    const rows = await this.db.query<RowDataPacket[]>(sql, [
+      originPoint,
+      ...params,
+      query.limit,
+      query.offset,
+    ]);
+
+    return {
+      center: { lat: query.lat, lng: query.lng, radiusKm: query.radiusKm },
+      count: rows.length,
+      items: rows.map((r) => ({
+        id: String(r.id),
+        merchantId: String(r.merchant_id),
+        locationId: String(r.location_id),
+        title: String(r.title),
+        description: String(r.description),
+        category: String(r.category),
+        listingType: String(r.listing_type),
+        imageUrl: String(r.image_url),
+        originalPricePaise: Number(r.original_price_paise),
+        discountedPricePaise: Number(r.discounted_price_paise),
+        discountPercent: calculateDiscountPercent(
+          Number(r.original_price_paise),
+          Number(r.discounted_price_paise),
+        ),
+        currency: String(r.currency),
+        availableQty: Number(r.available_qty),
+        maxPerOrder: Number(r.max_per_order),
+        pickupStart: r.pickup_start,
+        pickupEnd: r.pickup_end,
+        preparedAt: r.prepared_at,
+        bestBefore: r.best_before,
+        allergens: parseJsonArray(r.allergens_json),
+        dietaryTags: parseJsonArray(r.dietary_tags_json),
+        storageInstructions: String(r.storage_instructions),
+        collectionInstructions: String(r.collection_instructions),
+        merchant: {
+          businessName: String(r.business_name),
+          businessType: String(r.business_type),
+        },
+        location: {
+          id: String(r.location_id),
+          name: String(r.location_name),
+          addressLine1: String(r.address_line1),
+          neighborhood: String(r.neighborhood),
+          city: String(r.city),
+          lat: Number(r.lat),
+          lng: Number(r.lng),
+          pickupInstructions: String(r.pickup_instructions),
+          avgRating: Number(r.avg_rating),
+          reviewCount: Number(r.review_count),
+          distanceMeters: Number(r.distance_meters),
+        },
+      })),
+    };
+  }
+
+  async getListingDetail(listingId: string, lat?: number, lng?: number) {
+    const hasCoords = lat !== undefined && lng !== undefined;
+    const distanceExpr = hasCoords
+      ? `ROUND(ST_Distance_Sphere(ml.location, ST_GeomFromText(?, 4326, 'axis-order=long-lat')))`
+      : 'NULL';
+    const params: unknown[] = hasCoords ? [pointWkt(lng!, lat!), listingId] : [listingId];
+
+    const rows = await this.db.query<RowDataPacket[]>(
+      `SELECT
+         fl.*,
+         m.business_name, m.business_type, m.fssai_license_no, m.verification_status,
+         ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.city, ml.postal_code,
+         CAST(ml.lat AS DOUBLE) AS lat, CAST(ml.lng AS DOUBLE) AS lng,
+         ml.pickup_instructions, CAST(ml.avg_rating AS DOUBLE) AS avg_rating, ml.review_count,
+         ${distanceExpr} AS distance_meters
+       FROM food_listings fl
+       JOIN merchants m ON m.id = fl.merchant_id
+       JOIN merchant_locations ml ON ml.id = fl.location_id
+       WHERE fl.id = ? AND m.verification_status = 'VERIFIED'
+       LIMIT 1`,
+      params,
+    );
+
+    const r = rows[0];
+    if (!r) {
+      throw Errors.notFound('LISTING_NOT_FOUND', 'Surplus food listing not found');
+    }
+
+    const reviews = await this.db.query<RowDataPacket[]>(
+      `SELECT rv.id, rv.rating, rv.comment, rv.created_at, u.full_name AS customer_name
+       FROM reviews rv
+       JOIN users u ON u.id = rv.customer_id
+       WHERE rv.location_id = ?
+       ORDER BY rv.created_at DESC
+       LIMIT 10`,
+      [r.location_id],
+    );
+
+    return {
+      id: String(r.id),
+      merchantId: String(r.merchant_id),
+      locationId: String(r.location_id),
+      title: String(r.title),
+      description: String(r.description),
+      category: String(r.category),
+      listingType: String(r.listing_type),
+      imageUrl: String(r.image_url),
+      originalPricePaise: Number(r.original_price_paise),
+      discountedPricePaise: Number(r.discounted_price_paise),
+      discountPercent: calculateDiscountPercent(
+        Number(r.original_price_paise),
+        Number(r.discounted_price_paise),
+      ),
+      currency: String(r.currency),
+      availableQty: Number(r.available_qty),
+      maxPerOrder: Number(r.max_per_order),
+      pickupStart: r.pickup_start,
+      pickupEnd: r.pickup_end,
+      preparedAt: r.prepared_at,
+      bestBefore: r.best_before,
+      allergens: parseJsonArray(r.allergens_json),
+      dietaryTags: parseJsonArray(r.dietary_tags_json),
+      storageInstructions: String(r.storage_instructions),
+      collectionInstructions: String(r.collection_instructions),
+      status: String(r.status),
+      merchant: {
+        businessName: String(r.business_name),
+        businessType: String(r.business_type),
+        fssaiLicenseNo: String(r.fssai_license_no),
+      },
+      location: {
+        id: String(r.location_id),
+        name: String(r.location_name),
+        addressLine1: String(r.address_line1),
+        neighborhood: String(r.neighborhood),
+        city: String(r.city),
+        postalCode: String(r.postal_code),
+        lat: Number(r.lat),
+        lng: Number(r.lng),
+        pickupInstructions: String(r.pickup_instructions),
+        avgRating: Number(r.avg_rating),
+        reviewCount: Number(r.review_count),
+        distanceMeters: r.distance_meters !== null ? Number(r.distance_meters) : null,
+      },
+      reviews: reviews.map((rv) => ({
+        id: String(rv.id),
+        rating: Number(rv.rating),
+        comment: String(rv.comment),
+        customerName: String(rv.customer_name),
+        createdAt: rv.created_at,
+      })),
+    };
+  }
+}

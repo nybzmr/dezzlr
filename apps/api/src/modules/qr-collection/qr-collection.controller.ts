@@ -1,0 +1,34 @@
+import { Body, Controller, HttpCode, Inject, Post, Req } from '@nestjs/common';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { z } from 'zod';
+import { verifyQrScanSchema } from '@dezzlr/shared';
+import { ZodValidationPipe } from '../../common/zod-pipe';
+import { CurrentUser, Roles } from '../auth/auth.decorators';
+import { AuthUser } from '../auth/auth.types';
+import { RequestWithContext } from '../observability/request-context.middleware';
+import { QrCollectionService } from './qr-collection.service';
+
+@ApiTags('qr-collection')
+@ApiBearerAuth()
+@Roles('MERCHANT_OWNER', 'MERCHANT_STAFF')
+@Controller('merchant/qr')
+export class QrCollectionController {
+  constructor(
+    @Inject(QrCollectionService)
+    private readonly qrCollection: QrCollectionService,
+  ) {}
+
+  @HttpCode(200)
+  @Post('verify')
+  verifyAndCollect(
+    @CurrentUser() user: AuthUser,
+    @Body(new ZodValidationPipe(verifyQrScanSchema))
+    body: z.infer<typeof verifyQrScanSchema>,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.qrCollection.verifyAndCollect(user, body, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+  }
+}
