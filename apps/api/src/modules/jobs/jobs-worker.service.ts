@@ -8,6 +8,7 @@ import {
 import { RowDataPacket } from 'mysql2/promise';
 import { AppConfig } from '../../config/env';
 import { APP_CONFIG, DatabaseService } from '../../database/database.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { ObservabilityService } from '../observability/observability.service';
 import { PaymentsService } from '../payments/payments.service';
 import { ReservationsService } from '../reservations/reservations.service';
@@ -23,6 +24,7 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(ReservationsService) private readonly reservations: ReservationsService,
     @Inject(PaymentsService) private readonly payments: PaymentsService,
+    @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(ObservabilityService) private readonly obs: ObservabilityService,
   ) {}
 
@@ -57,7 +59,6 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
     let processedCount = 0;
 
     try {
-      // Recover stale leases if a previous worker crashed mid-job
       await this.db.execute(
         `UPDATE background_jobs
          SET status = 'PENDING', locked_by = NULL, locked_at = NULL
@@ -70,7 +71,7 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
       await this.db.execute(
         `UPDATE food_listings
          SET status = 'EXPIRED'
-         WHERE status IN ('ACTIVE', 'SOLD_OUT') AND pickup_end <= NOW(3)`,
+         WHERE status IN ('ACTIVE', 'SOLD_OUT') AND (pickup_end <= NOW(3) OR best_before <= NOW(3))`,
       );
 
       const claimedJobs = await this.db.withTransaction(async (conn) => {
@@ -112,7 +113,7 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
           await this.executeJob(String(job.job_type), payload);
           await this.db.execute(
             `UPDATE background_jobs
-             SET status = 'COMPLETED', completed_at = NOW(3), locked_by = NULL
+             SET status = 'COMPLETED', completed_at = NOW(3), locked_by = NULL, last_error = NULL
              WHERE id = ?`,
             [jobId],
           );
@@ -152,22 +153,71 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async executeJob(
+  async executeJob(
     jobType: string,
     payload: Record<string, any>,
   ): Promise<void> {
     if (jobType === 'EXPIRE_RESERVATION') {
+      if (!payload.orderId) throw new Error('EXPIRE_RESERVATION missing orderId');
       await this.reservations.expireOrderIfPastDeadline(String(payload.orderId));
       return;
     }
     if (jobType === 'AUTO_REFUND') {
+      if (!payload.orderId) throw new Error('AUTO_REFUND missing orderId');
       await this.payments.issueRefund(
         null,
         String(payload.orderId),
-        'Automatic refund for delayed capture after reservation expiry',
-        String(payload.refundId),
+        String(
+          payload.reason ??
+            'Automatic reservation-fee refund',
+        ),
+        payload.refundId ? String(payload.refundId) : undefined,
       );
       return;
     }
+    if (jobType === 'NOTIFY_USER') {
+      if (!payload.userId || !payload.title || !payload.body) {
+        throw new Error('NOTIFY_USER payload incomplete');
+      }
+      await this.notifications.deliverNotificationJob({
+        userId: String(payload.userId),
+        type: String(payload.type ?? 'GENERAL'),
+        title: String(payload.title),
+        body: String(payload.body),
+        metadata: payload.metadata ?? {},
+        notificationId: payload.notificationId
+          ? String(payload.notificationId)
+          : undefined,
+      });
+      return;
+    }
+    if (jobType === 'RECONCILE_PAYMENT') {
+      if (!payload.orderId) throw new Error('RECONCILE_PAYMENT missing orderId');
+      await this.payments.reconcileOrderPayment(String(payload.orderId));
+      return;
+    }
+    if (jobType === 'PICKUP_REMINDER') {
+      if (!payload.orderId || !payload.userId) {
+        throw new Error('PICKUP_REMINDER payload incomplete');
+      }
+      const rows = await this.db.query<RowDataPacket[]>(
+        'SELECT status, order_number, pickup_code FROM orders WHERE id = ? LIMIT 1',
+        [String(payload.orderId)],
+      );
+      const order = rows[0];
+      if (!order || order.status !== 'CONFIRMED') {
+        return; // Order already collected, cancelled, or expired; reminder no longer needed
+      }
+      await this.notifications.deliverNotificationJob({
+        userId: String(payload.userId),
+        type: 'PICKUP_REMINDER',
+        title: `Pickup reminder: ${order.order_number}`,
+        body: `Your pickup window ends soon! Show QR/code ${order.pickup_code} at the store counter.`,
+        metadata: { orderId: String(payload.orderId), pickupCode: order.pickup_code },
+      });
+      return;
+    }
+
+    throw new Error(`Unsupported job type: ${jobType}`);
   }
 }

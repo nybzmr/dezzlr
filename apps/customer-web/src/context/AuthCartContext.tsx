@@ -1,8 +1,10 @@
-import React, { createContext, useContext, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
+import { SupportedLocale } from '@dezzlr/shared';
 import {
   apiFetch,
-  getStoredSession,
-  setStoredSession,
+  bindSessionListener,
+  refreshViaCookie,
+  setMemorySession,
   StoredSession,
 } from '../lib/api';
 
@@ -25,8 +27,11 @@ export interface CartState {
 }
 
 interface AuthCartContextValue {
+  bootstrapping: boolean;
   session: StoredSession | null;
   setSession: (s: StoredSession | null) => void;
+  locale: SupportedLocale;
+  setLocale: (l: SupportedLocale) => void;
   logout: () => Promise<void>;
   cart: CartState | null;
   addToCart: (
@@ -46,28 +51,34 @@ interface AuthCartContextValue {
 const AuthCartContext = createContext<AuthCartContextValue | null>(null);
 
 export function AuthCartProvider({ children }: { children: React.ReactNode }) {
-  const [session, setSessionState] = useState<StoredSession | null>(() =>
-    getStoredSession(),
-  );
+  const [bootstrapping, setBootstrapping] = useState(true);
+  const [session, setSessionState] = useState<StoredSession | null>(null);
+  const [locale, setLocale] = useState<SupportedLocale>('en');
   const [cart, setCart] = useState<CartState | null>(null);
 
+  useEffect(() => {
+    bindSessionListener((s) => {
+      setSessionState(s);
+      if (s?.user.preferredLocale) setLocale(s.user.preferredLocale);
+    });
+    void refreshViaCookie().finally(() => setBootstrapping(false));
+  }, []);
+
   const setSession = (s: StoredSession | null) => {
-    setStoredSession(s);
+    setMemorySession(s);
     setSessionState(s);
+    if (s?.user.preferredLocale) setLocale(s.user.preferredLocale);
   };
 
   const logout = async () => {
-    const rt = session?.refreshToken;
-    if (rt) {
-      try {
-        await apiFetch('/auth/logout', {
-          method: 'POST',
-          auth: false,
-          body: JSON.stringify({ refreshToken: rt }),
-        });
-      } catch {
-        // Ignore network errors during logout
-      }
+    try {
+      await apiFetch('/auth/logout', {
+        method: 'POST',
+        auth: false,
+        body: JSON.stringify({}),
+      });
+    } catch {
+      // Ignore network errors during logout
     }
     setSession(null);
     setCart(null);
@@ -137,8 +148,11 @@ export function AuthCartProvider({ children }: { children: React.ReactNode }) {
   return (
     <AuthCartContext.Provider
       value={{
+        bootstrapping,
         session,
         setSession,
+        locale,
+        setLocale,
         logout,
         cart,
         addToCart,

@@ -62,6 +62,7 @@ export function ListingsPage({
   const [discountedRupees, setDiscountedRupees] = useState(149);
   const [totalQty, setTotalQty] = useState(8);
   const [pickupHours, setPickupHours] = useState(4);
+  const [batchCode, setBatchCode] = useState('');
   const [allergens, setAllergens] = useState<string[]>(['GLUTEN']);
   const [dietaryTags, setDietaryTags] = useState<string[]>(['VEG']);
   const [storageInstructions, setStorageInstructions] = useState(
@@ -128,6 +129,7 @@ export function ListingsPage({
           dietaryTags: dietaryTags.length ? dietaryTags : ['VEG'],
           storageInstructions,
           collectionInstructions,
+          batchCode: batchCode.trim() || undefined,
           publishImmediately: verificationStatus === 'VERIFIED',
         }),
       });
@@ -491,6 +493,16 @@ export function ListingsPage({
                 placeholder="Store Counter Collection Instructions"
                 className="w-full rounded-xl border border-stone-300 p-2"
               />
+              <input
+                value={batchCode}
+                onChange={(e) => setBatchCode(e.target.value)}
+                placeholder="Optional Batch / Lot Code for traceability (e.g. PM-2026-01)"
+                className="w-full rounded-xl border border-stone-300 p-2"
+              />
+              <div className="rounded-xl bg-emerald-50 p-2.5 text-[11px] text-emerald-950">
+                Customers pay a small Dezzlr reservation fee online and pay the{' '}
+                <strong>₹{discountedRupees} discounted food price directly to you</strong> at pickup.
+              </div>
 
               <button
                 type="submit"

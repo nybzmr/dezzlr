@@ -1,3 +1,6 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import {
   generatePickupCode,
   hashPassword,
@@ -5,14 +8,15 @@ import {
   verifyPassword,
 } from '../../src/common/crypto';
 import { InMemoryCacheService } from '../../src/common/cache.service';
-import { getAppConfig } from '../../src/config/env';
+import { PrivateStorageService } from '../../src/common/storage.service';
+import { getAppConfig, validateEnvObject } from '../../src/config/env';
 import { RazorpayGateway } from '../../src/modules/payments/razorpay.gateway';
 import {
   signQrToken,
   verifyAndDecodeQrToken,
 } from '../../src/modules/qr-collection/qr-token.util';
 
-describe('Core Cryptography, QR & Cache Unit Tests', () => {
+describe('Core Cryptography, Config Hardening, Storage, QR & Cache Unit Tests', () => {
   test('scrypt password hashing verifies correct passwords and rejects wrong ones', () => {
     const hash = hashPassword('StrongPass!2026');
     expect(hash.startsWith('scrypt$')).toBe(true);
@@ -40,10 +44,11 @@ describe('Core Cryptography, QR & Cache Unit Tests', () => {
     expect(decoded).not.toBeNull();
     expect(decoded?.oid).toBe('11111111-1111-4111-8111-111111111111');
 
-    // Tamper 1 character
     const tampered = token.slice(0, -1) + (token.endsWith('a') ? 'b' : 'a');
     expect(verifyAndDecodeQrToken(tampered, secret)).toBeNull();
-    expect(verifyAndDecodeQrToken(token, 'wrong-secret-at-least-32-chars-long')).toBeNull();
+    expect(
+      verifyAndDecodeQrToken(token, 'wrong-secret-at-least-32-chars-long'),
+    ).toBeNull();
   });
 
   test('RazorpayGateway verifies checkout and webhook HMAC signatures', () => {
@@ -79,13 +84,91 @@ describe('Core Cryptography, QR & Cache Unit Tests', () => {
 
   test('InMemoryCacheService expires TTL and invalidates prefixes', async () => {
     const cache = new InMemoryCacheService();
-    await cache.set('disc:indiranagar:1', { count: 3 }, 5000);
-    await cache.set('disc:indiranagar:2', { count: 4 }, 5000);
+    await cache.set('disc:lakhimpur:1', { count: 3 }, 5000);
+    await cache.set('disc:lakhimpur:2', { count: 4 }, 5000);
     await cache.set('other:key', 99, 5000);
 
-    expect(await cache.get<{ count: number }>('disc:indiranagar:1')).toEqual({ count: 3 });
-    await cache.invalidatePrefix('disc:indiranagar:');
-    expect(await cache.get('disc:indiranagar:1')).toBeNull();
+    expect(await cache.get<{ count: number }>('disc:lakhimpur:1')).toEqual({
+      count: 3,
+    });
+    await cache.invalidatePrefix('disc:lakhimpur:');
+    expect(await cache.get('disc:lakhimpur:1')).toBeNull();
     expect(await cache.get('other:key')).toBe(99);
+  });
+
+  test('validateEnvObject rejects dev placeholders, wildcard CORS, and simulated payments in production', () => {
+    expect(() =>
+      validateEnvObject({
+        NODE_ENV: 'production',
+        DB_PASSWORD: 'change-me-db-pw',
+        CORS_ORIGINS: '*',
+        PAYMENT_PROVIDER: 'simulated_razorpay',
+        JWT_ACCESS_SECRET: 'dev-only-short',
+      }),
+    ).toThrow();
+
+    const validProd = validateEnvObject({
+      NODE_ENV: 'production',
+      DB_PASSWORD: 'prod_strong_mysql_password_9876',
+      CORS_ORIGINS: 'https://dezzlr.in,https://merchant.dezzlr.in',
+      PAYMENT_PROVIDER: 'razorpay',
+      RAZORPAY_KEY_ID: 'rzp_live_actualkey123456',
+      RAZORPAY_KEY_SECRET: 'actual_razorpay_live_secret_9876543210',
+      RAZORPAY_WEBHOOK_SECRET: 'actual_razorpay_webhook_secret_9876543210',
+      JWT_ACCESS_SECRET: '9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c',
+      JWT_REFRESH_SECRET: '1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c',
+      QR_SIGNING_SECRET: '4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d',
+      DOCUMENT_SIGNING_SECRET: '7c6b5a49382716f5e4d3c2b1a0f9e8d7c6b5a4f3e2',
+    });
+    expect(validProd.NODE_ENV).toBe('production');
+    expect(validProd.PAYMENT_PROVIDER).toBe('razorpay');
+  });
+
+  test('PrivateStorageService validates magic bytes, enforces private storage, and signs access queries', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'dezzlr-storage-'));
+    try {
+      const cfg = {
+        ...getAppConfig(true),
+        PRIVATE_UPLOAD_DIR: tmpDir,
+      };
+      const storage = new PrivateStorageService(cfg);
+
+      // Reject disguised executable/text pretending to be PDF
+      await expect(
+        storage.savePrivateDocument({
+          merchantId: 'merchant-1',
+          originalName: 'evil.pdf',
+          declaredMimeType: 'application/pdf',
+          buffer: Buffer.from('#!/bin/sh\necho pwned', 'utf8'),
+        }),
+      ).rejects.toThrow();
+
+      // Accept genuine PDF magic bytes
+      const pdfBuf = Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n', 'utf8');
+      const saved = await storage.savePrivateDocument({
+        merchantId: 'merchant-1',
+        originalName: 'fssai.pdf',
+        declaredMimeType: 'application/octet-stream',
+        buffer: pdfBuf,
+      });
+      expect(saved.mimeType).toBe('application/pdf');
+      expect(saved.storageKey.endsWith('.pdf')).toBe(true);
+
+      const loaded = await storage.readPrivateDocument(saved.storageKey);
+      expect(loaded.equals(pdfBuf)).toBe(true);
+
+      const q = storage.createSignedAccessQuery('doc-123', 120);
+      expect(storage.verifySignedAccessQuery('doc-123', q.expires, q.sig)).toBe(
+        true,
+      );
+      expect(storage.verifySignedAccessQuery('doc-999', q.expires, q.sig)).toBe(
+        false,
+      );
+      expect(storage.verifySignedAccessQuery('doc-123', q.expires - 1000, q.sig)).toBe(
+        false,
+      );
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

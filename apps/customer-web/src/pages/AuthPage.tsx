@@ -26,7 +26,9 @@ export function AuthPage() {
             <div className="text-base font-extrabold text-stone-900">
               {session.user.fullName}
             </div>
-            <div className="text-xs text-stone-500">{session.user.email}</div>
+            <div className="text-xs text-stone-500">
+              {session.user.email} · In-memory JWT + HttpOnly refresh cookie
+            </div>
           </div>
         </div>
         <button
@@ -65,8 +67,6 @@ export function AuthPage() {
   };
 
   const quickDemo = async () => {
-    setEmail('customer@dezzlr.local');
-    setPassword('CustomerPass123!');
     const res = await apiFetch<StoredSession>('/auth/login', {
       method: 'POST',
       auth: false,
@@ -156,7 +156,7 @@ export function AuthPage() {
           onClick={() => void quickDemo()}
           className="w-full rounded-xl border border-emerald-300 bg-emerald-50 py-2 text-xs font-bold text-emerald-900"
         >
-          Demo Login (Diya Sharma · customer@dezzlr.local)
+          Demo Login (Diya Verma · customer@dezzlr.local)
         </button>
       </div>
     </div>

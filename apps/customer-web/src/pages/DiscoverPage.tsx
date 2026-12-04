@@ -12,9 +12,14 @@ import {
 } from 'lucide-react';
 import {
   ALLERGENS,
+  calculateReservationFee,
+  DEFAULT_LAUNCH_CITY,
+  DEFAULT_RESERVATION_FEE_CONFIG,
   DIETARY_TAGS,
   formatInr,
+  LAKHIMPUR_LOCALITIES,
   LISTING_CATEGORIES,
+  ReservationFeeConfig,
 } from '@dezzlr/shared';
 import { useNavigate } from 'react-router-dom';
 import { useAuthCart } from '../context/AuthCartContext';
@@ -32,6 +37,8 @@ interface DiscoveryListing {
   originalPricePaise: number;
   discountedPricePaise: number;
   discountPercent: number;
+  estimatedReservationFeePaise: number;
+  estimatedPayAtPickupPaise: number;
   availableQty: number;
   maxPerOrder: number;
   pickupStart: string;
@@ -42,7 +49,13 @@ interface DiscoveryListing {
   dietaryTags: string[];
   storageInstructions: string;
   collectionInstructions: string;
-  merchant: { businessName: string; businessType: string; fssaiLicenseNo?: string };
+  batchCode: string | null;
+  merchant: {
+    businessName: string;
+    businessType: string;
+    fssaiLicenseNo?: string;
+    contactPhone?: string | null;
+  };
   location: {
     id: string;
     name: string;
@@ -57,6 +70,7 @@ interface DiscoveryListing {
 }
 
 interface ListingDetail extends DiscoveryListing {
+  feeRule?: ReservationFeeConfig;
   reviews: Array<{
     id: string;
     rating: number;
@@ -66,13 +80,6 @@ interface ListingDetail extends DiscoveryListing {
   }>;
 }
 
-const NEIGHBORHOOD_PRESETS = [
-  { label: 'Indiranagar', lat: 12.9784, lng: 77.6408 },
-  { label: 'MG Road', lat: 12.9756, lng: 77.6045 },
-  { label: 'Koramangala', lat: 12.9352, lng: 77.6245 },
-  { label: 'Ulsoor', lat: 12.9817, lng: 77.6203 },
-];
-
 function formatTimeRange(startIso: string, endIso: string): string {
   const fmt = (d: string) =>
     new Date(d).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -81,11 +88,24 @@ function formatTimeRange(startIso: string, endIso: string): string {
 
 export function DiscoverPage() {
   const navigate = useNavigate();
-  const { session, cart, addToCart, replaceCart, updateCartQty, clearCart } =
+  const { session, locale, setLocale, cart, addToCart, replaceCart, updateCartQty, clearCart } =
     useAuthCart();
 
-  const [coords, setCoords] = useState(NEIGHBORHOOD_PRESETS[0]!);
-  const [radiusKm, setRadiusKm] = useState(10);
+  const [coords, setCoords] = useState<{
+    labelEn: string;
+    labelHi: string;
+    lat: number;
+    lng: number;
+  }>(
+    LAKHIMPUR_LOCALITIES[0] ?? {
+      labelEn: DEFAULT_LAUNCH_CITY.city,
+      labelHi: 'लखीमपुर',
+      lat: DEFAULT_LAUNCH_CITY.lat,
+      lng: DEFAULT_LAUNCH_CITY.lng,
+    },
+  );
+  const [feeRule, setFeeRule] = useState<ReservationFeeConfig>(DEFAULT_RESERVATION_FEE_CONFIG);
+  const [radiusKm, setRadiusKm] = useState<number>(DEFAULT_LAUNCH_CITY.radiusKm);
   const [searchQ, setSearchQ] = useState('');
   const [category, setCategory] = useState('');
   const [dietary, setDietary] = useState('');
@@ -105,6 +125,14 @@ export function DiscoverPage() {
     conflictStore: string;
     pending: { listing: DiscoveryListing; qty: number };
   } | null>(null);
+
+  useEffect(() => {
+    apiFetch<{ feeRule: ReservationFeeConfig }>('/config/public', { auth: false })
+      .then((c) => {
+        if (c.feeRule) setFeeRule(c.feeRule);
+      })
+      .catch(() => null);
+  }, []);
 
   const loadListings = async () => {
     setLoading(true);
@@ -161,12 +189,13 @@ export function DiscoverPage() {
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         setCoords({
-          label: 'Current GPS',
+          labelEn: 'Current GPS',
+          labelHi: 'वर्तमान स्थान',
           lat: Number(pos.coords.latitude.toFixed(5)),
           lng: Number(pos.coords.longitude.toFixed(5)),
         });
       },
-      () => setError('Location permission denied. Pick a neighborhood preset above.'),
+      () => setError('Location permission denied. Pick a Lakhimpur locality above.'),
     );
   };
 
@@ -236,40 +265,54 @@ export function DiscoverPage() {
     }
   };
 
-  const cartTotalPaise =
+  const cartFoodSubtotalPaise =
     cart?.items.reduce((sum, i) => sum + i.unitDiscountedPaise * i.quantity, 0) ?? 0;
+  const cartFeeBreakdown = calculateReservationFee(cartFoodSubtotalPaise, feeRule);
 
   return (
     <div className="space-y-4 pb-24">
-      {/* Location & Radius Bar */}
+      {/* Location & Radius Bar (Lakhimpur, UP Default) */}
       <div className="rounded-2xl bg-emerald-950 p-4 text-white shadow-sm">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-medium text-emerald-200">
             <MapPin className="h-4 w-4 text-amber-400" />
-            <span>Pickup near {coords.label}</span>
+            <span>
+              {locale === 'hi'
+                ? `पिकअप क्षेत्र: ${coords.labelHi}, लखीमपुर`
+                : `Pickup near ${coords.labelEn}, Lakhimpur`}
+            </span>
           </div>
-          <button
-            type="button"
-            onClick={handleLocateMe}
-            className="inline-flex items-center gap-1 rounded-full bg-emerald-800 px-2.5 py-1 text-xs font-medium text-emerald-100 hover:bg-emerald-700"
-          >
-            <LocateFixed className="h-3.5 w-3.5" /> GPS
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setLocale(locale === 'en' ? 'hi' : 'en')}
+              className="rounded-full bg-emerald-800 px-2.5 py-1 text-xs font-bold text-amber-300"
+            >
+              {locale === 'en' ? 'हिन्दी' : 'English'}
+            </button>
+            <button
+              type="button"
+              onClick={handleLocateMe}
+              className="inline-flex items-center gap-1 rounded-full bg-emerald-800 px-2.5 py-1 text-xs font-medium text-emerald-100 hover:bg-emerald-700"
+            >
+              <LocateFixed className="h-3.5 w-3.5" /> GPS
+            </button>
+          </div>
         </div>
 
         <div className="mt-2.5 flex flex-wrap gap-1.5">
-          {NEIGHBORHOOD_PRESETS.map((p) => (
+          {LAKHIMPUR_LOCALITIES.map((p) => (
             <button
-              key={p.label}
+              key={p.id}
               type="button"
               onClick={() => setCoords(p)}
               className={`rounded-full px-2.5 py-1 text-xs font-medium transition ${
-                coords.label === p.label
+                coords.labelEn === p.labelEn
                   ? 'bg-amber-400 text-emerald-950'
                   : 'bg-emerald-900 text-emerald-100 hover:bg-emerald-800'
               }`}
             >
-              {p.label}
+              {locale === 'hi' ? p.labelHi : p.labelEn}
             </button>
           ))}
         </div>
@@ -302,7 +345,11 @@ export function DiscoverPage() {
               type="text"
               value={searchQ}
               onChange={(e) => setSearchQ(e.target.value)}
-              placeholder="Search sourdough, croissants, meals..."
+              placeholder={
+                locale === 'hi'
+                  ? 'रोटी, भोजन, मिठाई खोजें...'
+                  : 'Search bread, meals, snacks...'
+              }
               className="w-full rounded-xl border border-stone-200 bg-stone-50 py-2 pr-3 pl-9 text-sm focus:border-emerald-600 focus:bg-white focus:outline-none"
             />
           </div>
@@ -319,7 +366,6 @@ export function DiscoverPage() {
           </select>
         </form>
 
-        {/* Category Chips */}
         <div className="flex flex-wrap gap-1.5">
           <button
             type="button"
@@ -348,7 +394,6 @@ export function DiscoverPage() {
           ))}
         </div>
 
-        {/* Dietary & Allergen Exclusions */}
         <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
           <span className="font-semibold text-stone-500">Diet:</span>
           {DIETARY_TAGS.slice(0, 4).map((d) => (
@@ -404,10 +449,7 @@ export function DiscoverPage() {
       ) : listings.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-8 text-center">
           <p className="text-sm font-semibold text-stone-700">
-            No active surplus listings match your filters within {radiusKm} km.
-          </p>
-          <p className="mt-1 text-xs text-stone-500">
-            Try increasing radius or clearing allergen/category filters.
+            No active surplus offers match your filters within {radiusKm} km.
           </p>
         </div>
       ) : (
@@ -433,9 +475,6 @@ export function DiscoverPage() {
                 <div className="absolute top-2.5 right-2.5 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-900 shadow">
                   {item.availableQty} left
                 </div>
-                <div className="absolute bottom-2 left-2 rounded-lg bg-black/70 px-2 py-0.5 text-[11px] font-medium text-white">
-                  {item.listingType === 'SURPRISE_BAG' ? 'Surprise Bag' : 'Exact Item'}
-                </div>
               </div>
 
               <div className="p-3.5">
@@ -447,11 +486,14 @@ export function DiscoverPage() {
                     <h3 className="text-base font-bold text-stone-900">{item.title}</h3>
                   </div>
                   <div className="text-right">
-                    <div className="text-base font-extrabold text-emerald-800">
-                      {formatInr(item.discountedPricePaise)}
+                    <div className="text-sm font-extrabold text-stone-900">
+                      {formatInr(item.discountedPricePaise)}{' '}
+                      <span className="text-[11px] font-medium text-stone-500">
+                        at store
+                      </span>
                     </div>
-                    <div className="text-xs text-stone-400 line-through">
-                      {formatInr(item.originalPricePaise)}
+                    <div className="text-[11px] font-bold text-emerald-800">
+                      Reserve for {formatInr(item.estimatedReservationFeePaise)}
                     </div>
                   </div>
                 </div>
@@ -472,29 +514,12 @@ export function DiscoverPage() {
                     </span>
                   )}
                 </div>
-
-                <div className="mt-2 flex flex-wrap gap-1">
-                  {item.dietaryTags.map((t) => (
-                    <span
-                      key={t}
-                      className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800"
-                    >
-                      {t}
-                    </span>
-                  ))}
-                  {item.allergens.filter((a) => a !== 'NONE').length > 0 && (
-                    <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
-                      Contains: {item.allergens.join(', ')}
-                    </span>
-                  )}
-                </div>
               </div>
             </div>
           ))}
         </div>
       )}
 
-      {/* Floating Cart Banner */}
       {cart && cart.items.length > 0 && (
         <div className="fixed right-0 bottom-16 left-0 z-30 mx-auto max-w-md px-4">
           <button
@@ -507,12 +532,13 @@ export function DiscoverPage() {
               <div>
                 <div className="text-xs text-emerald-200">{cart.businessName}</div>
                 <div className="text-sm font-bold">
-                  {cart.items.reduce((s, i) => s + i.quantity, 0)} item(s) in basket
+                  {cart.items.reduce((s, i) => s + i.quantity, 0)} item(s) · Pay at store{' '}
+                  {formatInr(cartFoodSubtotalPaise)}
                 </div>
               </div>
             </div>
             <div className="text-sm font-extrabold">
-              {formatInr(cartTotalPaise)} · Checkout →
+              Fee {formatInr(cartFeeBreakdown.payNowPaise)} →
             </div>
           </button>
         </div>
@@ -544,21 +570,41 @@ export function DiscoverPage() {
               className="h-44 w-full rounded-2xl object-cover"
             />
 
-            <div className="mt-3 flex items-start justify-between gap-2">
-              <h2 className="text-lg font-extrabold text-stone-900">{detail.title}</h2>
-              <div className="text-right">
-                <div className="text-lg font-extrabold text-emerald-800">
-                  {formatInr(detail.discountedPricePaise)}
-                </div>
-                <div className="text-xs text-stone-400 line-through">
-                  {formatInr(detail.originalPricePaise)}
-                </div>
-              </div>
-            </div>
+            <h2 className="mt-3 text-lg font-extrabold text-stone-900">{detail.title}</h2>
+            <p className="mt-1 text-sm text-stone-600">{detail.description}</p>
 
-            <p className="mt-2 text-sm text-stone-600">{detail.description}</p>
+            {/* Transparent Reservation-Fee Breakdown */}
+            {(() => {
+              const bd = calculateReservationFee(
+                detail.discountedPricePaise * detailQty,
+                detail.feeRule ?? feeRule,
+              );
+              return (
+                <div className="mt-3 space-y-1 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs">
+                  <div className="flex justify-between">
+                    <span>Food price payable at merchant:</span>
+                    <strong>{formatInr(bd.foodSubtotalPaise)}</strong>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Dezzlr reservation fee:</span>
+                    <strong>{formatInr(bd.reservationFeePaise)}</strong>
+                  </div>
+                  <div className="flex justify-between border-t border-emerald-200 pt-1 text-sm font-extrabold text-emerald-950">
+                    <span>Pay now:</span>
+                    <span>{formatInr(bd.payNowPaise)}</span>
+                  </div>
+                  <div className="flex justify-between font-bold text-amber-900">
+                    <span>Pay at pickup:</span>
+                    <span>{formatInr(bd.payAtPickupPaise)}</span>
+                  </div>
+                  <p className="pt-1 text-[11px] text-emerald-800">
+                    Dezzlr collects ONLY the reservation fee online. Food value is paid
+                    directly to the merchant (UPI / Cash) when you pick up.
+                  </p>
+                </div>
+              );
+            })()}
 
-            {/* Food Safety & Allergen Box */}
             <div className="mt-3 space-y-1.5 rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-stone-800">
               <div className="flex items-center gap-1.5 font-bold text-amber-900">
                 <AlertTriangle className="h-4 w-4 text-amber-600" />
@@ -568,10 +614,8 @@ export function DiscoverPage() {
                 <strong>Allergens:</strong> {detail.allergens.join(', ')}
               </div>
               <div>
-                <strong>Prepared:</strong>{' '}
-                {new Date(detail.preparedAt).toLocaleString()} ·{' '}
-                <strong>Best before:</strong>{' '}
-                {new Date(detail.bestBefore).toLocaleString()}
+                <strong>Prepared:</strong> {new Date(detail.preparedAt).toLocaleString()} ·{' '}
+                <strong>Best before:</strong> {new Date(detail.bestBefore).toLocaleString()}
               </div>
               <div>
                 <strong>Storage:</strong> {detail.storageInstructions}
@@ -586,37 +630,6 @@ export function DiscoverPage() {
                 </div>
               )}
             </div>
-
-            <div className="mt-3 rounded-xl bg-stone-50 p-3 text-xs text-stone-700">
-              <div className="font-semibold text-stone-900">
-                Pickup Address (Pickup-Only Marketplace)
-              </div>
-              <div>
-                {detail.location.addressLine1}, {detail.location.neighborhood},{' '}
-                {detail.location.city}
-              </div>
-              <div className="mt-1 text-emerald-800">
-                Window: {formatTimeRange(detail.pickupStart, detail.pickupEnd)}
-              </div>
-            </div>
-
-            {detail.reviews.length > 0 && (
-              <div className="mt-3 space-y-1.5">
-                <div className="text-xs font-bold text-stone-700">Recent Reviews</div>
-                {detail.reviews.slice(0, 3).map((rv) => (
-                  <div
-                    key={rv.id}
-                    className="rounded-lg border border-stone-200 p-2 text-xs"
-                  >
-                    <div className="flex items-center justify-between font-semibold">
-                      <span>{rv.customerName}</span>
-                      <span className="text-amber-700">★ {rv.rating}/5</span>
-                    </div>
-                    <p className="mt-0.5 text-stone-600">{rv.comment}</p>
-                  </div>
-                ))}
-              </div>
-            )}
 
             <div className="mt-4 flex items-center gap-3 border-t border-stone-200 pt-3">
               <div className="flex items-center rounded-xl border border-stone-300">
@@ -645,23 +658,21 @@ export function DiscoverPage() {
                 onClick={() => handleAddItem(detail, detailQty)}
                 className="flex-1 rounded-xl bg-emerald-800 py-2.5 text-sm font-bold text-white hover:bg-emerald-700"
               >
-                Add · {formatInr(detail.discountedPricePaise * detailQty)}
+                Add to Reservation
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Single-Location Conflict Confirmation */}
       {conflictPrompt && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl">
             <h3 className="text-base font-bold text-stone-900">
-              Start a new store basket?
+              Start a new store reservation?
             </h3>
             <p className="mt-1.5 text-xs text-stone-600">
-              Orders can only include pickup items from one merchant location at a
-              time. Your basket currently holds items from{' '}
+              Reservations apply to one merchant location at a time. Your basket holds{' '}
               <strong>{conflictPrompt.conflictStore}</strong>.
             </p>
             <div className="mt-4 flex gap-2">
@@ -706,14 +717,13 @@ export function DiscoverPage() {
         </div>
       )}
 
-      {/* Cart Drawer */}
       {cartOpen && cart && (
         <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/50 sm:items-center">
           <div className="w-full max-w-md rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl">
             <div className="flex items-center justify-between border-b border-stone-200 pb-3">
               <div>
                 <h3 className="text-base font-extrabold text-stone-900">
-                  Pickup Basket
+                  Reservation Summary
                 </h3>
                 <p className="text-xs text-stone-500">
                   {cart.businessName} · {cart.locationName}
@@ -736,8 +746,8 @@ export function DiscoverPage() {
                 >
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-semibold">{item.title}</div>
-                    <div className="text-xs text-emerald-800">
-                      {formatInr(item.unitDiscountedPaise)} each
+                    <div className="text-xs text-stone-600">
+                      {formatInr(item.unitDiscountedPaise)} payable at store
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -761,9 +771,23 @@ export function DiscoverPage() {
               ))}
             </div>
 
-            <div className="mt-4 rounded-xl bg-emerald-50 p-3 text-xs text-emerald-900">
-              Reserving holds inventory exclusively for <strong>5 minutes</strong>{' '}
-              while you complete payment.
+            <div className="mt-3 space-y-1 rounded-xl bg-emerald-50 p-3 text-xs">
+              <div className="flex justify-between">
+                <span>Food price payable at merchant:</span>
+                <strong>{formatInr(cartFeeBreakdown.foodSubtotalPaise)}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span>Dezzlr reservation fee:</span>
+                <strong>{formatInr(cartFeeBreakdown.reservationFeePaise)}</strong>
+              </div>
+              <div className="flex justify-between border-t border-emerald-200 pt-1 text-sm font-extrabold text-emerald-950">
+                <span>Pay now (Dezzlr fee):</span>
+                <span>{formatInr(cartFeeBreakdown.payNowPaise)}</span>
+              </div>
+              <div className="flex justify-between font-bold text-amber-900">
+                <span>Pay at pickup (to merchant):</span>
+                <span>{formatInr(cartFeeBreakdown.payAtPickupPaise)}</span>
+              </div>
             </div>
 
             <button
@@ -775,7 +799,7 @@ export function DiscoverPage() {
               {session
                 ? reserving
                   ? 'Locking Inventory...'
-                  : `Reserve & Proceed to Pay · ${formatInr(cartTotalPaise)}`
+                  : `Lock Hold & Pay Now (${formatInr(cartFeeBreakdown.payNowPaise)})`
                 : 'Sign In to Reserve'}
             </button>
           </div>

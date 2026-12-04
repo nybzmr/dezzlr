@@ -2,14 +2,18 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Inject,
   Param,
   Patch,
   Post,
   Req,
+  Res,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { Response } from 'express';
 import { z } from 'zod';
+import { resolveIncidentSchema } from '@dezzlr/shared';
 import { ZodValidationPipe } from '../../common/zod-pipe';
 import { CurrentUser, Roles } from '../auth/auth.decorators';
 import { AuthUser } from '../auth/auth.types';
@@ -37,6 +41,21 @@ export class AdminController {
   @Get('merchants')
   listMerchants() {
     return this.admin.listMerchants();
+  }
+
+  @Get('documents/:docId/file')
+  @Header('Cache-Control', 'private, no-store')
+  async downloadMerchantDoc(
+    @Param('docId') docId: string,
+    @Res() res: Response,
+  ) {
+    const file = await this.admin.readAdminDocumentBinary(docId);
+    res.setHeader('Content-Type', file.mimeType);
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="${file.fileName.replace(/"/g, '')}"`,
+    );
+    res.send(file.buffer);
   }
 
   @Post('merchants/:id/verify')
@@ -115,6 +134,25 @@ export class AdminController {
     });
   }
 
+  @Get('incidents')
+  listIncidents() {
+    return this.admin.listIncidents();
+  }
+
+  @Patch('incidents/:id')
+  resolveIncident(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(resolveIncidentSchema))
+    body: z.infer<typeof resolveIncidentSchema>,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.admin.resolveIncident(user, id, body, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+  }
+
   @Get('jobs')
   listJobs() {
     return this.admin.listJobs();
@@ -130,8 +168,11 @@ export class AdminController {
     return this.admin.listAuditLogs();
   }
 
+  /**
+   * @deprecated Returns 410 Gone under reservation-fee business model.
+   */
   @Post('settlements/generate')
-  generateSettlements(@CurrentUser() user: AuthUser) {
-    return this.admin.generateSettlements(user);
+  generateSettlements() {
+    return this.admin.generateSettlementsDeprecated();
   }
 }

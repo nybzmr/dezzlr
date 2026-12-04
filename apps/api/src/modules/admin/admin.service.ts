@@ -1,8 +1,14 @@
-import crypto from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import {
+  HttpException,
+  HttpStatus,
+  Inject,
+  Injectable,
+} from '@nestjs/common';
 import { RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
+import { resolveIncidentSchema } from '@dezzlr/shared';
 import { Errors } from '../../common/errors';
+import { PrivateStorageService } from '../../common/storage.service';
 import { DatabaseService } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../auth/auth.types';
@@ -11,6 +17,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 export const verifyMerchantSchema = z.object({
   status: z.enum(['VERIFIED', 'REJECTED', 'SUSPENDED']),
   notes: z.string().trim().min(3).max(400),
+  fssaiValidUntil: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 });
 
 export const moderateListingSchema = z.object({
@@ -33,56 +40,72 @@ export class AdminService {
     @Inject(DatabaseService) private readonly db: DatabaseService,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
+    @Inject(PrivateStorageService) private readonly storage: PrivateStorageService,
   ) {}
 
   async getPlatformAnalytics() {
-    const [userStats, merchantStats, listingStats, orderStats, ticketStats, jobStats] =
-      await Promise.all([
-        this.db.query<RowDataPacket[]>(
-          `SELECT
-             COUNT(*) AS total_users,
-             SUM(CASE WHEN role = 'CUSTOMER' THEN 1 ELSE 0 END) AS customers
-           FROM users`,
-        ),
-        this.db.query<RowDataPacket[]>(
-          `SELECT
-             COUNT(*) AS total_merchants,
-             SUM(CASE WHEN verification_status = 'VERIFIED' THEN 1 ELSE 0 END) AS verified_merchants,
-             SUM(CASE WHEN verification_status IN ('PENDING', 'UNDER_REVIEW') THEN 1 ELSE 0 END) AS pending_merchants
-           FROM merchants`,
-        ),
-        this.db.query<RowDataPacket[]>(
-          `SELECT
-             COUNT(*) AS total_listings,
-             SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END) AS active_listings,
-             COALESCE(SUM(collected_qty), 0) AS total_rescued_units
-           FROM food_listings`,
-        ),
-        this.db.query<RowDataPacket[]>(
-          `SELECT
-             COUNT(*) AS total_orders,
-             SUM(CASE WHEN status = 'COLLECTED' THEN 1 ELSE 0 END) AS collected_orders,
-             SUM(CASE WHEN status = 'CONFIRMED' THEN 1 ELSE 0 END) AS confirmed_orders,
-             SUM(CASE WHEN status = 'EXPIRED' THEN 1 ELSE 0 END) AS expired_orders,
-             SUM(CASE WHEN status IN ('REFUNDED', 'REFUND_REQUIRED') THEN 1 ELSE 0 END) AS refunded_orders,
-             COALESCE(SUM(CASE WHEN status IN ('CONFIRMED', 'COLLECTED') THEN subtotal_paise ELSE 0 END), 0) AS gmv_paise,
-             COALESCE(SUM(CASE WHEN status IN ('CONFIRMED', 'COLLECTED') THEN platform_fee_paise ELSE 0 END), 0) AS commission_paise
-           FROM orders`,
-        ),
-        this.db.query<RowDataPacket[]>(
-          `SELECT COUNT(*) AS open_tickets FROM support_tickets WHERE status IN ('OPEN', 'IN_REVIEW')`,
-        ),
-        this.db.query<RowDataPacket[]>(
-          `SELECT
-             SUM(CASE WHEN status = 'PENDING' THEN 1 ELSE 0 END) AS pending_jobs,
-             SUM(CASE WHEN status = 'DEAD_LETTER' THEN 1 ELSE 0 END) AS dead_letter_jobs
-           FROM background_jobs`,
-        ),
-      ]);
+    const [
+      userStats,
+      merchantStats,
+      listingStats,
+      orderStats,
+      ticketStats,
+      incidentStats,
+      jobStats,
+    ] = await Promise.all([
+      this.db.query<RowDataPacket[]>(
+        `SELECT
+           COUNT(*) AS total_users,
+           SUM(CASE WHEN role = 'CUSTOMER' THEN 1 ELSE 0 END) AS customers
+         FROM users`,
+      ),
+      this.db.query<RowDataPacket[]>(
+        `SELECT
+           COUNT(*) AS total_merchants,
+           SUM(CASE WHEN verification_status = 'VERIFIED' THEN 1 ELSE 0 END) AS verified_merchants,
+           SUM(CASE WHEN verification_status IN ('PENDING', 'UNDER_REVIEW') THEN 1 ELSE 0 END) AS pending_merchants,
+           SUM(CASE WHEN fssai_status != 'VERIFIED' OR (fssai_valid_until IS NOT NULL AND fssai_valid_until < CURDATE()) THEN 1 ELSE 0 END) AS fssai_attention
+         FROM merchants`,
+      ),
+      this.db.query<RowDataPacket[]>(
+        `SELECT
+           COUNT(*) AS total_listings,
+           SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END) AS active_listings,
+           COALESCE(SUM(collected_qty), 0) AS total_rescued_units
+         FROM food_listings`,
+      ),
+      this.db.query<RowDataPacket[]>(
+        `SELECT
+           COUNT(*) AS total_orders,
+           SUM(CASE WHEN status = 'COLLECTED' THEN 1 ELSE 0 END) AS collected_orders,
+           SUM(CASE WHEN status = 'CONFIRMED' THEN 1 ELSE 0 END) AS confirmed_orders,
+           SUM(CASE WHEN status = 'EXPIRED' THEN 1 ELSE 0 END) AS expired_orders,
+           SUM(CASE WHEN status IN ('REFUNDED', 'REFUND_REQUIRED') THEN 1 ELSE 0 END) AS refunded_orders,
+           COALESCE(SUM(CASE WHEN reservation_fee_payment_status = 'PAID' THEN reservation_fee_paise ELSE 0 END), 0) AS reservation_fee_revenue_paise,
+           COALESCE(SUM(CASE WHEN reservation_fee_payment_status = 'PAID' THEN reservation_fee_tax_paise ELSE 0 END), 0) AS reservation_fee_tax_paise,
+           COALESCE(SUM(CASE WHEN reservation_fee_payment_status = 'REFUNDED' THEN reservation_fee_paise + reservation_fee_tax_paise ELSE 0 END), 0) AS refunded_fee_paise,
+           COALESCE(SUM(CASE WHEN status = 'COLLECTED' THEN COALESCE(merchant_confirmed_amount_paise, food_subtotal_paise) ELSE 0 END), 0) AS merchant_reported_food_paise,
+           COALESCE(SUM(CASE WHEN status IN ('CONFIRMED', 'COLLECTED') THEN food_subtotal_paise ELSE 0 END), 0) AS reserved_food_value_paise
+         FROM orders`,
+      ),
+      this.db.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS open_tickets FROM support_tickets WHERE status IN ('OPEN', 'IN_REVIEW')`,
+      ),
+      this.db.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS open_incidents FROM food_safety_incidents WHERE status IN ('OPEN', 'INVESTIGATING')`,
+      ),
+      this.db.query<RowDataPacket[]>(
+        `SELECT
+           SUM(CASE WHEN status = 'PENDING' THEN 1 ELSE 0 END) AS pending_jobs,
+           SUM(CASE WHEN status = 'DEAD_LETTER' THEN 1 ELSE 0 END) AS dead_letter_jobs
+         FROM background_jobs`,
+      ),
+    ]);
 
     const rescuedUnits = Number(listingStats[0]?.total_rescued_units ?? 0);
 
     return {
+      businessModel: 'RESERVATION_FEE_MARKETPLACE',
       users: {
         total: Number(userStats[0]?.total_users ?? 0),
         customers: Number(userStats[0]?.customers ?? 0),
@@ -91,6 +114,7 @@ export class AdminService {
         total: Number(merchantStats[0]?.total_merchants ?? 0),
         verified: Number(merchantStats[0]?.verified_merchants ?? 0),
         pendingReview: Number(merchantStats[0]?.pending_merchants ?? 0),
+        fssaiAttentionNeeded: Number(merchantStats[0]?.fssai_attention ?? 0),
       },
       listings: {
         total: Number(listingStats[0]?.total_listings ?? 0),
@@ -99,17 +123,28 @@ export class AdminService {
         estimatedFoodSavedKg: Number((rescuedUnits * 0.65).toFixed(1)),
         estimatedCo2AvoidedKg: Number((rescuedUnits * 1.6).toFixed(1)),
       },
+      dezzlrRevenue: {
+        reservationFeeRevenuePaise: Number(orderStats[0]?.reservation_fee_revenue_paise ?? 0),
+        reservationFeeTaxPaise: Number(orderStats[0]?.reservation_fee_tax_paise ?? 0),
+        refundedFeePaise: Number(orderStats[0]?.refunded_fee_paise ?? 0),
+        label: 'Platform Reservation Fees Collected by Dezzlr',
+      },
+      merchantDirectFoodMetrics: {
+        merchantReportedCollectedPaise: Number(orderStats[0]?.merchant_reported_food_paise ?? 0),
+        reservedFoodBasketValuePaise: Number(orderStats[0]?.reserved_food_value_paise ?? 0),
+        disclaimer:
+          'Merchant-reported direct food value paid offline at pickup; never collected or held by Dezzlr.',
+      },
       orders: {
         total: Number(orderStats[0]?.total_orders ?? 0),
         collected: Number(orderStats[0]?.collected_orders ?? 0),
         confirmedPendingPickup: Number(orderStats[0]?.confirmed_orders ?? 0),
         expired: Number(orderStats[0]?.expired_orders ?? 0),
         refunded: Number(orderStats[0]?.refunded_orders ?? 0),
-        gmvPaise: Number(orderStats[0]?.gmv_paise ?? 0),
-        commissionPaise: Number(orderStats[0]?.commission_paise ?? 0),
       },
       operations: {
         openTickets: Number(ticketStats[0]?.open_tickets ?? 0),
+        openIncidents: Number(incidentStats[0]?.open_incidents ?? 0),
         pendingJobs: Number(jobStats[0]?.pending_jobs ?? 0),
         deadLetterJobs: Number(jobStats[0]?.dead_letter_jobs ?? 0),
       },
@@ -138,13 +173,16 @@ export class AdminService {
       legalName: m.legal_name,
       businessType: String(m.business_type),
       fssaiLicenseNo: String(m.fssai_license_no),
+      fssaiValidUntil: m.fssai_valid_until,
+      fssaiStatus: String(m.fssai_status ?? 'PENDING'),
       gstNo: m.gst_no,
+      contactPhone: m.contact_phone,
       verificationStatus: String(m.verification_status),
       verificationNotes: m.verification_notes,
-      commissionBps: Number(m.commission_bps),
       ownerName: String(m.owner_name),
       ownerEmail: String(m.owner_email),
       ownerPhone: m.owner_phone,
+      isDemoFixture: Boolean(m.is_demo_fixture),
       verifiedAt: m.verified_at,
       createdAt: m.created_at,
       documents: docs
@@ -154,7 +192,9 @@ export class AdminService {
           docType: String(d.doc_type),
           documentNumber: String(d.document_number),
           fileName: String(d.file_name),
-          fileUrl: String(d.file_url),
+          mimeType: d.mime_type,
+          fileSizeBytes: d.file_size_bytes ? Number(d.file_size_bytes) : null,
+          hasPrivateFile: Boolean(d.storage_key),
           status: String(d.status),
         })),
       locations: locations
@@ -167,6 +207,23 @@ export class AdminService {
           isActive: Boolean(l.is_active),
         })),
     }));
+  }
+
+  async readAdminDocumentBinary(docId: string) {
+    const rows = await this.db.query<RowDataPacket[]>(
+      'SELECT * FROM merchant_documents WHERE id = ? LIMIT 1',
+      [docId],
+    );
+    const doc = rows[0];
+    if (!doc || !doc.storage_key) {
+      throw Errors.notFound('DOCUMENT_NOT_FOUND', 'Private KYC document binary not found');
+    }
+    const buffer = await this.storage.readPrivateDocument(String(doc.storage_key));
+    return {
+      buffer,
+      mimeType: String(doc.mime_type || 'application/octet-stream'),
+      fileName: String(doc.file_name || 'document'),
+    };
   }
 
   async verifyMerchant(
@@ -183,14 +240,31 @@ export class AdminService {
       const merchant = rows[0];
       if (!merchant) throw Errors.notFound('MERCHANT_NOT_FOUND', 'Merchant not found');
 
+      const nextFssaiStatus =
+        input.status === 'VERIFIED'
+          ? 'VERIFIED'
+          : input.status === 'SUSPENDED'
+            ? 'SUSPENDED'
+            : 'PENDING';
+
       await conn.execute(
         `UPDATE merchants
          SET verification_status = ?,
+             fssai_status = ?,
+             fssai_valid_until = COALESCE(?, fssai_valid_until),
              verification_notes = ?,
              verified_by_admin_id = ?,
              verified_at = CASE WHEN ? = 'VERIFIED' THEN NOW(3) ELSE verified_at END
          WHERE id = ?`,
-        [input.status, input.notes, admin.id, input.status, merchantId],
+        [
+          input.status,
+          nextFssaiStatus,
+          input.fssaiValidUntil ?? null,
+          input.notes,
+          admin.id,
+          input.status,
+          merchantId,
+        ],
       );
 
       if (input.status === 'VERIFIED' || input.status === 'REJECTED') {
@@ -232,21 +306,28 @@ export class AdminService {
           action: `MERCHANT_VERIFICATION_${input.status}`,
           entityType: 'merchant',
           entityId: merchantId,
-          before: { verificationStatus: merchant.verification_status },
-          after: { verificationStatus: input.status, notes: input.notes },
+          before: {
+            verificationStatus: merchant.verification_status,
+            fssaiStatus: merchant.fssai_status,
+          },
+          after: {
+            verificationStatus: input.status,
+            fssaiStatus: nextFssaiStatus,
+            notes: input.notes,
+          },
           ipAddress: meta?.ip,
           requestId: meta?.requestId,
         },
         conn,
       );
 
-      return { id: merchantId, verificationStatus: input.status };
+      return { id: merchantId, verificationStatus: input.status, fssaiStatus: nextFssaiStatus };
     });
   }
 
   async listAllListings() {
     const rows = await this.db.query<RowDataPacket[]>(
-      `SELECT fl.*, m.business_name, ml.name AS location_name, ml.neighborhood
+      `SELECT fl.*, m.business_name, ml.name AS location_name, ml.neighborhood, ml.city
        FROM food_listings fl
        JOIN merchants m ON m.id = fl.merchant_id
        JOIN merchant_locations ml ON ml.id = fl.location_id
@@ -259,12 +340,14 @@ export class AdminService {
       businessName: String(r.business_name),
       locationName: String(r.location_name),
       neighborhood: String(r.neighborhood),
+      city: String(r.city),
       category: String(r.category),
       originalPricePaise: Number(r.original_price_paise),
       discountedPricePaise: Number(r.discounted_price_paise),
       availableQty: Number(r.available_qty),
       reservedQty: Number(r.reserved_qty),
       collectedQty: Number(r.collected_qty),
+      batchCode: r.batch_code,
       status: String(r.status),
       moderationReason: r.moderation_reason,
       pickupEnd: r.pickup_end,
@@ -345,13 +428,23 @@ export class AdminService {
       id: String(r.id),
       orderNumber: String(r.order_number),
       status: String(r.status),
+      reservationFeePaymentStatus: String(r.reservation_fee_payment_status ?? 'UNPAID'),
+      merchantPaymentStatus: String(r.merchant_payment_status ?? 'UNPAID'),
+      merchantConfirmedPaymentMethod: r.merchant_confirmed_payment_method,
+      merchantConfirmedAmountPaise:
+        r.merchant_confirmed_amount_paise !== null
+          ? Number(r.merchant_confirmed_amount_paise)
+          : null,
       customerName: String(r.customer_name),
       customerEmail: String(r.customer_email),
       businessName: String(r.business_name),
       locationName: String(r.location_name),
-      totalPaise: Number(r.total_paise),
-      platformFeePaise: Number(r.platform_fee_paise),
-      merchantPayoutPaise: Number(r.merchant_payout_paise),
+      foodSubtotalPaise: Number(r.food_subtotal_paise || r.subtotal_paise),
+      reservationFeePaise: Number(r.reservation_fee_paise || 0),
+      reservationFeeTaxPaise: Number(r.reservation_fee_tax_paise || 0),
+      amountCollectedByDezzlrPaise:
+        Number(r.reservation_fee_paise || 0) + Number(r.reservation_fee_tax_paise || 0),
+      dezzlrReceiptNumber: r.dezzlr_receipt_number,
       confirmedAt: r.confirmed_at,
       collectedAt: r.collected_at,
       createdAt: r.created_at,
@@ -360,13 +453,15 @@ export class AdminService {
 
   async listUsers() {
     const rows = await this.db.query<RowDataPacket[]>(
-      `SELECT id, email, phone, full_name, role, status, created_at
+      `SELECT id, email, phone, phone_verified_at, preferred_locale, full_name, role, status, created_at
        FROM users ORDER BY created_at DESC LIMIT 100`,
     );
     return rows.map((r) => ({
       id: String(r.id),
       email: String(r.email),
       phone: r.phone,
+      phoneVerified: r.phone_verified_at !== null,
+      preferredLocale: r.preferred_locale,
       fullName: String(r.full_name),
       role: String(r.role),
       status: String(r.status),
@@ -471,6 +566,83 @@ export class AdminService {
     return { id: ticketId, ...input };
   }
 
+  async listIncidents() {
+    const rows = await this.db.query<RowDataPacket[]>(
+      `SELECT fsi.*, m.business_name, u.full_name AS reporter_name, fl.title AS listing_title, o.order_number
+       FROM food_safety_incidents fsi
+       JOIN merchants m ON m.id = fsi.merchant_id
+       JOIN users u ON u.id = fsi.reported_by_user_id
+       LEFT JOIN food_listings fl ON fl.id = fsi.listing_id
+       LEFT JOIN orders o ON o.id = fsi.order_id
+       ORDER BY FIELD(fsi.status, 'OPEN', 'INVESTIGATING', 'ACTION_TAKEN', 'CLOSED'), fsi.created_at DESC
+       LIMIT 100`,
+    );
+    return rows.map((r) => ({
+      id: String(r.id),
+      orderId: r.order_id,
+      orderNumber: r.order_number,
+      listingId: r.listing_id,
+      listingTitle: r.listing_title,
+      merchantId: String(r.merchant_id),
+      businessName: String(r.business_name),
+      reporterName: String(r.reporter_name),
+      severity: String(r.severity),
+      summary: String(r.summary),
+      status: String(r.status),
+      actionTaken: r.action_taken,
+      createdAt: r.created_at,
+    }));
+  }
+
+  async resolveIncident(
+    admin: AuthUser,
+    incidentId: string,
+    input: z.infer<typeof resolveIncidentSchema>,
+    meta?: { ip?: string; requestId?: string },
+  ) {
+    return this.db.withTransaction(async (conn) => {
+      const [rows] = await conn.query<RowDataPacket[]>(
+        'SELECT * FROM food_safety_incidents WHERE id = ? FOR UPDATE',
+        [incidentId],
+      );
+      const incident = rows[0];
+      if (!incident) throw Errors.notFound('INCIDENT_NOT_FOUND', 'Incident not found');
+
+      await conn.execute(
+        `UPDATE food_safety_incidents
+         SET status = ?, action_taken = ?, resolved_by_admin_id = ?
+         WHERE id = ?`,
+        [input.status, input.actionTaken, admin.id, incidentId],
+      );
+
+      if (input.blockListing && incident.listing_id) {
+        await conn.execute(
+          `UPDATE food_listings
+           SET status = 'MODERATED_BLOCKED', moderation_reason = ?
+           WHERE id = ?`,
+          [`Food safety incident: ${input.actionTaken}`, incident.listing_id],
+        );
+      }
+
+      await this.audit.record(
+        {
+          actorUserId: admin.id,
+          actorRole: admin.role,
+          action: 'FOOD_SAFETY_INCIDENT_UPDATED',
+          entityType: 'food_safety_incident',
+          entityId: incidentId,
+          before: { status: incident.status },
+          after: input,
+          ipAddress: meta?.ip,
+          requestId: meta?.requestId,
+        },
+        conn,
+      );
+
+      return { id: incidentId, ...input };
+    });
+  }
+
   async listJobs() {
     const rows = await this.db.query<RowDataPacket[]>(
       'SELECT * FROM background_jobs ORDER BY created_at DESC LIMIT 100',
@@ -540,56 +712,17 @@ export class AdminService {
     }));
   }
 
-  async generateSettlements(admin: AuthUser) {
-    const rows = await this.db.query<RowDataPacket[]>(
-      `SELECT merchant_id,
-              MIN(collected_at) AS period_start,
-              MAX(collected_at) AS period_end,
-              COUNT(*) AS order_count,
-              SUM(subtotal_paise) AS gross_sales_paise,
-              SUM(platform_fee_paise) AS commission_paise,
-              SUM(merchant_payout_paise) AS net_payout_paise
-       FROM orders
-       WHERE status = 'COLLECTED'
-       GROUP BY merchant_id`,
+  /**
+   * Retired: food-order merchant payouts are disabled under the reservation-fee business model.
+   */
+  generateSettlementsDeprecated(): never {
+    throw new HttpException(
+      {
+        code: 'SETTLEMENTS_DEPRECATED',
+        message:
+          'Merchant food-order payout generation is permanently disabled. Customers pay food prices directly to merchants at pickup; Dezzlr collects only its reservation fee.',
+      },
+      HttpStatus.GONE,
     );
-
-    const created: Array<{ id: string; merchantId: string; netPayoutPaise: number }> = [];
-    for (const r of rows) {
-      const id = crypto.randomUUID();
-      const ref = `STL-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-      await this.db.execute(
-        `INSERT INTO merchant_settlements
-          (id, merchant_id, period_start, period_end, gross_sales_paise, platform_commission_paise, refunds_paise, net_payout_paise, order_count, status, payout_reference, settled_at)
-         VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 'SETTLED', ?, NOW(3))`,
-        [
-          id,
-          r.merchant_id,
-          r.period_start ?? new Date(),
-          r.period_end ?? new Date(),
-          Number(r.gross_sales_paise),
-          Number(r.commission_paise),
-          Number(r.net_payout_paise),
-          Number(r.order_count),
-          ref,
-        ],
-      );
-      created.push({
-        id,
-        merchantId: String(r.merchant_id),
-        netPayoutPaise: Number(r.net_payout_paise),
-      });
-    }
-
-    await this.audit.record({
-      actorUserId: admin.id,
-      actorRole: admin.role,
-      action: 'SETTLEMENTS_GENERATED',
-      entityType: 'merchant_settlement',
-      entityId: 'batch',
-      after: { count: created.length },
-    });
-
-    return { generatedCount: created.length, settlements: created };
   }
 }

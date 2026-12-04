@@ -1,5 +1,6 @@
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { APP_FILTER } from '@nestjs/core';
+import { RateLimitMiddleware } from './common/rate-limit.middleware';
 import { DatabaseModule } from './database/database.module';
 import { AdminModule } from './modules/admin/admin.module';
 import { AuditModule } from './modules/audit/audit.module';
@@ -13,6 +14,7 @@ import { GlobalExceptionFilter } from './modules/observability/http-exception.fi
 import { ObservabilityModule } from './modules/observability/observability.module';
 import { RequestContextMiddleware } from './modules/observability/request-context.middleware';
 import { PaymentsModule } from './modules/payments/payments.module';
+import { PlatformModule } from './modules/platform/platform.module';
 import { QrCollectionModule } from './modules/qr-collection/qr-collection.module';
 import { ReservationsModule } from './modules/reservations/reservations.module';
 import { ReviewsModule } from './modules/reviews/reviews.module';
@@ -23,6 +25,7 @@ import { SupportModule } from './modules/support/support.module';
     DatabaseModule,
     ObservabilityModule,
     AuditModule,
+    PlatformModule,
     NotificationsModule,
     AuthModule,
     MerchantsModule,
@@ -45,6 +48,8 @@ import { SupportModule } from './modules/support/support.module';
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {
-    consumer.apply(RequestContextMiddleware).forRoutes('{*path}');
+    consumer
+      .apply(RequestContextMiddleware, RateLimitMiddleware)
+      .forRoutes('{*path}');
   }
 }

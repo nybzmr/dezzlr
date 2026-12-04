@@ -41,6 +41,7 @@ export const updateListingSchema = z.object({
   dietaryTags: z.array(z.enum(DIETARY_TAGS)).min(1).optional(),
   storageInstructions: z.string().trim().min(5).max(300).optional(),
   collectionInstructions: z.string().trim().min(5).max(300).optional(),
+  batchCode: z.string().trim().max(80).optional(),
 });
 
 function parseJsonArray(val: unknown): string[] {
@@ -83,6 +84,7 @@ export function mapListingRow(row: RowDataPacket) {
     dietaryTags: parseJsonArray(row.dietary_tags_json),
     storageInstructions: String(row.storage_instructions),
     collectionInstructions: String(row.collection_instructions),
+    batchCode: row.batch_code ? String(row.batch_code) : null,
     status: String(row.status),
     moderationReason: row.moderation_reason ? String(row.moderation_reason) : null,
     createdAt: row.created_at,
@@ -111,6 +113,27 @@ export class CatalogService {
     return rows.map(mapListingRow);
   }
 
+  private assertMerchantComplianceForActive(m: RowDataPacket): void {
+    if (m.verification_status !== 'VERIFIED') {
+      throw Errors.forbidden(
+        'MERCHANT_NOT_VERIFIED',
+        `Merchant status is ${m.verification_status}. Only VERIFIED merchants can publish ACTIVE listings (you may save as DRAFT).`,
+      );
+    }
+    if (m.fssai_status !== 'VERIFIED') {
+      throw Errors.forbidden(
+        'FSSAI_NOT_VERIFIED',
+        `FSSAI licence status is ${m.fssai_status}. Verified FSSAI registration is required to publish active food offers.`,
+      );
+    }
+    if (m.fssai_valid_until && new Date(m.fssai_valid_until).getTime() < Date.now() - 86400_000) {
+      throw Errors.forbidden(
+        'FSSAI_EXPIRED',
+        'Merchant FSSAI licence validity date has expired.',
+      );
+    }
+  }
+
   async createListing(
     user: AuthUser,
     input: CreateListingInput,
@@ -128,15 +151,11 @@ export class CatalogService {
     );
 
     const merchantRows = await this.db.query<RowDataPacket[]>(
-      'SELECT verification_status FROM merchants WHERE id = ? LIMIT 1',
+      'SELECT verification_status, fssai_status, fssai_valid_until FROM merchants WHERE id = ? LIMIT 1',
       [merchantId],
     );
-    const verificationStatus = merchantRows[0]?.verification_status;
-    if (input.publishImmediately && verificationStatus !== 'VERIFIED') {
-      throw Errors.forbidden(
-        'MERCHANT_NOT_VERIFIED',
-        `Merchant status is ${verificationStatus}. Only VERIFIED merchants can publish ACTIVE listings (you may save as DRAFT by setting publishImmediately=false).`,
-      );
+    if (input.publishImmediately && merchantRows[0]) {
+      this.assertMerchantComplianceForActive(merchantRows[0]);
     }
 
     const listingId = crypto.randomUUID();
@@ -147,8 +166,8 @@ export class CatalogService {
         (id, merchant_id, location_id, title, description, category, listing_type, image_url,
          original_price_paise, discounted_price_paise, total_qty, available_qty, reserved_qty, collected_qty,
          max_per_order, pickup_start, pickup_end, prepared_at, best_before,
-         allergens_json, dietary_tags_json, storage_instructions, collection_instructions, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         allergens_json, dietary_tags_json, storage_instructions, collection_instructions, batch_code, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         listingId,
         merchantId,
@@ -171,6 +190,7 @@ export class CatalogService {
         JSON.stringify(input.dietaryTags),
         input.storageInstructions,
         input.collectionInstructions,
+        input.batchCode ?? null,
         status,
       ],
     );
@@ -275,7 +295,7 @@ export class CatalogService {
              total_qty = ?, available_qty = ?, max_per_order = ?,
              pickup_start = ?, pickup_end = ?, prepared_at = ?, best_before = ?,
              allergens_json = ?, dietary_tags_json = ?,
-             storage_instructions = ?, collection_instructions = ?,
+             storage_instructions = ?, collection_instructions = ?, batch_code = ?,
              status = ?, version = version + 1
          WHERE id = ?`,
         [
@@ -297,6 +317,7 @@ export class CatalogService {
           input.dietaryTags ? JSON.stringify(input.dietaryTags) : existing.dietary_tags_json,
           input.storageInstructions ?? existing.storage_instructions,
           input.collectionInstructions ?? existing.collection_instructions,
+          input.batchCode ?? existing.batch_code,
           nextStatus,
           listingId,
         ],
@@ -337,7 +358,7 @@ export class CatalogService {
     const merchantId = await this.merchants.resolveMerchantIdForUser(user);
     return this.db.withTransaction(async (conn) => {
       const [rows] = await conn.query<RowDataPacket[]>(
-        `SELECT fl.*, m.verification_status
+        `SELECT fl.*, m.verification_status, m.fssai_status, m.fssai_valid_until
          FROM food_listings fl
          JOIN merchants m ON m.id = fl.merchant_id
          WHERE fl.id = ? AND fl.merchant_id = ? FOR UPDATE`,
@@ -353,11 +374,8 @@ export class CatalogService {
           'Blocked listings cannot be activated by merchants',
         );
       }
-      if (targetStatus === 'ACTIVE' && existing.verification_status !== 'VERIFIED') {
-        throw Errors.forbidden(
-          'MERCHANT_NOT_VERIFIED',
-          'Merchant must be VERIFIED before activating listings',
-        );
+      if (targetStatus === 'ACTIVE') {
+        this.assertMerchantComplianceForActive(existing);
       }
 
       const finalStatus =

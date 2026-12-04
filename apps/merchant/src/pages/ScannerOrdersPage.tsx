@@ -1,7 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import jsQR from 'jsqr';
-import { Camera, CheckCircle2, QrCode, RefreshCw, Upload, XCircle } from 'lucide-react';
-import { formatInr } from '@dezzlr/shared';
+import {
+  AlertTriangle,
+  Camera,
+  CheckCircle2,
+  QrCode,
+  RefreshCw,
+  ShieldAlert,
+  Upload,
+  XCircle,
+} from 'lucide-react';
+import { formatInr, OFFLINE_PAYMENT_METHODS, OfflinePaymentMethod } from '@dezzlr/shared';
 import { ApiError, apiFetch } from '../lib/api';
 
 interface MerchantOrder {
@@ -11,20 +20,49 @@ interface MerchantOrder {
   customerPhone: string | null;
   locationName: string;
   status: string;
-  totalPaise: number;
+  foodSubtotalPaise: number;
+  amountCollectedByDezzlrPaise: number;
+  merchantPaymentStatus: string;
+  merchantConfirmedPaymentMethod: string | null;
+  merchantConfirmedAmountPaise: number | null;
+  dezzlrReceiptNumber: string | null;
   confirmedAt: string | null;
   collectedAt: string | null;
   createdAt: string;
   items: Array<{ id: string; title: string; quantity: number }>;
 }
 
-interface ScanVerificationResult {
+interface QrInspectResult {
   orderId: string;
   orderNumber: string;
   status: string;
+  locationName: string;
+  customerName: string;
+  customerPhone: string | null;
+  foodPayableAtMerchantPaise: number;
+  reservationFeePaidPaise: number;
+  dezzlrReceiptNumber: string | null;
+  pickupCode: string;
+  items: Array<{
+    listingId: string;
+    title: string;
+    quantity: number;
+    lineTotalPaise: number;
+    foodSafety?: { allergens?: string[]; storageInstructions?: string };
+  }>;
+}
+
+interface CollectResult {
+  orderId: string;
+  orderNumber: string;
+  status: string;
+  merchantPaymentStatus: string;
+  offlinePaymentMethod: string;
+  merchantConfirmedAmountPaise: number;
+  paymentVerificationNote: string;
   collectedAt: string;
   customerName: string;
-  totalPaise: number;
+  foodPayableAtMerchantPaise: number;
   items: Array<{ listingId: string; title: string; quantity: number }>;
 }
 
@@ -32,8 +70,22 @@ export function ScannerOrdersPage() {
   const [orders, setOrders] = useState<MerchantOrder[]>([]);
   const [statusFilter, setStatusFilter] = useState('');
   const [tokenOrCode, setTokenOrCode] = useState('');
-  const [scanResult, setScanResult] = useState<ScanVerificationResult | null>(null);
+  const [inspected, setInspected] = useState<QrInspectResult | null>(null);
+  const [activeLookupPayload, setActiveLookupPayload] = useState<{
+    qrToken?: string;
+    pickupCode?: string;
+  } | null>(null);
+
+  const [paymentMethod, setPaymentMethod] = useState<OfflinePaymentMethod>('UPI');
+  const [confirmedRupees, setConfirmedRupees] = useState('');
+  const [paymentRef, setPaymentRef] = useState('');
+  const [paymentReceivedConfirmed, setPaymentReceivedConfirmed] = useState(false);
+  const [foodHandedOverConfirmed, setFoodHandedOverConfirmed] = useState(false);
+  const [collecting, setCollecting] = useState(false);
+
+  const [collectResult, setCollectResult] = useState<CollectResult | null>(null);
   const [scanError, setScanError] = useState('');
+  const [orderActionMsg, setOrderActionMsg] = useState('');
   const [cameraOn, setCameraOn] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -49,25 +101,99 @@ export function ScannerOrdersPage() {
     void loadOrders();
   }, [statusFilter]);
 
-  const submitVerify = async (rawValue: string) => {
+  const inspectQrCredential = async (rawValue: string) => {
     const trimmed = rawValue.trim();
     if (!trimmed) return;
     setScanError('');
-    setScanResult(null);
+    setCollectResult(null);
+    setInspected(null);
     const body = trimmed.startsWith('DZ1.')
       ? { qrToken: trimmed }
       : { pickupCode: trimmed.toUpperCase() };
     try {
-      const res = await apiFetch<ScanVerificationResult>('/merchant/qr/verify', {
+      const res = await apiFetch<QrInspectResult>('/merchant/qr/inspect', {
         method: 'POST',
         body: JSON.stringify(body),
       });
-      setScanResult(res);
-      setTokenOrCode('');
+      setInspected(res);
+      setActiveLookupPayload(body);
+      setConfirmedRupees(String(Math.round(res.foodPayableAtMerchantPaise / 100)));
+      setPaymentMethod('UPI');
+      setPaymentRef('');
+      setPaymentReceivedConfirmed(false);
+      setFoodHandedOverConfirmed(false);
       setCameraOn(false);
+    } catch (err) {
+      setScanError(
+        err instanceof ApiError ? `${err.code}: ${err.message}` : 'QR inspect failed',
+      );
+    }
+  };
+
+  const confirmDirectPaymentAndCollect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inspected || !activeLookupPayload) return;
+    setScanError('');
+    setCollecting(true);
+    try {
+      const confirmedAmountPaise = Math.round(Number(confirmedRupees) * 100);
+      const res = await apiFetch<CollectResult>('/merchant/qr/collect', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...activeLookupPayload,
+          offlinePaymentMethod: paymentMethod,
+          confirmedAmountPaise,
+          paymentReceivedConfirmed,
+          foodHandedOverConfirmed,
+          paymentReference: paymentRef.trim() || undefined,
+        }),
+      });
+      setCollectResult(res);
+      setInspected(null);
+      setActiveLookupPayload(null);
+      setTokenOrCode('');
       await loadOrders();
     } catch (err) {
-      setScanError(err instanceof ApiError ? `${err.code}: ${err.message}` : 'QR verification failed');
+      setScanError(
+        err instanceof ApiError
+          ? `${err.code}: ${err.message}`
+          : 'Failed to record direct payment & collection',
+      );
+    } finally {
+      setCollecting(false);
+    }
+  };
+
+  const handleMerchantCancel = async (order: MerchantOrder, unsafeFood: boolean) => {
+    const defaultReason = unsafeFood
+      ? 'Food batch did not pass freshness / temperature check prior to pickup'
+      : 'Store unable to fulfill surplus reservation';
+    const reason = window.prompt(
+      unsafeFood
+        ? 'Stop collection for UNSAFE FOOD (pauses listing + refunds Dezzlr reservation fee). Reason:'
+        : 'Cancel reservation & refund customer reservation fee. Reason:',
+      defaultReason,
+    );
+    if (!reason || reason.trim().length < 5) return;
+
+    setScanError('');
+    setOrderActionMsg('');
+    try {
+      const res = await apiFetch<{ status: string; refundQueued: boolean }>(
+        `/merchant/orders/${order.id}/cancel`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ reason: reason.trim(), unsafeFood }),
+        },
+      );
+      setOrderActionMsg(
+        `Order ${order.orderNumber} -> ${res.status} (${
+          res.refundQueued ? 'reservation fee refund queued' : 'no fee charged'
+        })`,
+      );
+      await loadOrders();
+    } catch (err) {
+      setScanError(err instanceof ApiError ? err.message : 'Cancellation failed');
     }
   };
 
@@ -102,7 +228,7 @@ export function ScannerOrdersPage() {
               const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
               const code = jsQR(img.data, img.width, img.height);
               if (code?.data) {
-                void submitVerify(code.data);
+                void inspectQrCredential(code.data);
                 return;
               }
             }
@@ -137,7 +263,7 @@ export function ScannerOrdersPage() {
       const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
       const decoded = jsQR(data.data, data.width, data.height);
       if (decoded?.data) {
-        void submitVerify(decoded.data);
+        void inspectQrCredential(decoded.data);
       } else {
         setScanError('No QR code detected inside uploaded image.');
       }
@@ -147,17 +273,17 @@ export function ScannerOrdersPage() {
 
   return (
     <div className="space-y-6">
-      {/* QR Verification Console */}
       <div className="rounded-2xl border border-emerald-200 bg-white p-5 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <QrCode className="h-5 w-5 text-emerald-800" />
             <div>
               <h2 className="text-base font-extrabold text-stone-900">
-                Single-Use QR Pickup Verifier
+                2-Step Counter Verification & Direct Payment Collector
               </h2>
               <p className="text-xs text-stone-500">
-                Scan via webcam, upload QR ticket image, or paste QR token / 6-char pickup code.
+                Step 1: Inspect customer QR to view food amount due. Step 2: Collect food
+                payment directly (UPI / cash) & confirm handover.
               </p>
             </div>
           </div>
@@ -198,7 +324,7 @@ export function ScannerOrdersPage() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            void submitVerify(tokenOrCode);
+            void inspectQrCredential(tokenOrCode);
           }}
           className="mt-4 flex gap-2"
         >
@@ -212,29 +338,155 @@ export function ScannerOrdersPage() {
             type="submit"
             className="rounded-xl bg-emerald-900 px-5 py-2.5 text-xs font-bold text-white hover:bg-emerald-800"
           >
-            Verify & Collect
+            Inspect QR
           </button>
         </form>
 
-        {scanResult && (
-          <div className="mt-4 flex items-start gap-3 rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-xs text-emerald-950">
-            <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" />
-            <div>
-              <div className="text-sm font-extrabold">
-                Verified & Collected — {scanResult.orderNumber}
+        {/* Step 2 confirmation form */}
+        {inspected && (
+          <form
+            onSubmit={confirmDirectPaymentAndCollect}
+            className="mt-4 space-y-4 rounded-2xl border-2 border-amber-400 bg-amber-50/70 p-4 text-xs"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <div className="text-sm font-extrabold text-stone-900">
+                  Reservation Verified for {inspected.customerName} ({inspected.orderNumber})
+                </div>
+                <div className="text-stone-600">
+                  Dezzlr Reservation Fee Paid:{' '}
+                  <strong>{formatInr(inspected.reservationFeePaidPaise)}</strong>{' '}
+                  {inspected.dezzlrReceiptNumber ? `(${inspected.dezzlrReceiptNumber})` : ''}
+                </div>
               </div>
-              <div className="mt-1">
-                Customer: <strong>{scanResult.customerName}</strong> · Paid:{' '}
-                <strong>{formatInr(scanResult.totalPaise)}</strong>
+              <div className="rounded-xl bg-amber-900 px-3 py-2 text-right text-white">
+                <div className="text-[10px] uppercase text-amber-200">Collect at Counter</div>
+                <div className="text-base font-extrabold">
+                  {formatInr(inspected.foodPayableAtMerchantPaise)}
+                </div>
               </div>
-              <ul className="mt-1 list-disc pl-4">
-                {scanResult.items.map((i) => (
-                  <li key={i.listingId}>
-                    {i.quantity} × {i.title}
+            </div>
+
+            <div className="rounded-xl bg-white p-3">
+              <div className="font-bold text-stone-700">Reserved Items & Food Safety</div>
+              <ul className="mt-1 space-y-1">
+                {inspected.items.map((item) => (
+                  <li key={item.listingId} className="flex justify-between">
+                    <span>
+                      {item.quantity} × {item.title}
+                      {item.foodSafety?.allergens?.length
+                        ? ` [Allergens: ${item.foodSafety.allergens.join(', ')}]`
+                        : ''}
+                    </span>
+                    <span className="font-semibold">{formatInr(item.lineTotalPaise)}</span>
                   </li>
                 ))}
               </ul>
             </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label className="font-bold text-stone-700">Direct Payment Method</label>
+                <select
+                  value={paymentMethod}
+                  onChange={(e) => setPaymentMethod(e.target.value as OfflinePaymentMethod)}
+                  className="mt-1 w-full rounded-xl border border-stone-300 bg-white p-2"
+                >
+                  {OFFLINE_PAYMENT_METHODS.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="font-bold text-stone-700">Confirmed Food Amount (₹)</label>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  value={confirmedRupees}
+                  onChange={(e) => setConfirmedRupees(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-stone-300 bg-white p-2"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-stone-700">UPI / Receipt Note (Optional)</label>
+                <input
+                  value={paymentRef}
+                  onChange={(e) => setPaymentRef(e.target.value)}
+                  placeholder="UTR / cash note"
+                  className="mt-1 w-full rounded-xl border border-stone-300 bg-white p-2"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2 rounded-xl bg-white p-3 font-semibold text-stone-800">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={paymentReceivedConfirmed}
+                  onChange={(e) => setPaymentReceivedConfirmed(e.target.checked)}
+                />
+                I confirm ₹{confirmedRupees} direct food payment was received at the store.
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={foodHandedOverConfirmed}
+                  onChange={(e) => setFoodHandedOverConfirmed(e.target.checked)}
+                />
+                I confirm the reserved food items were inspected and handed over to the customer.
+              </label>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                disabled={collecting || !paymentReceivedConfirmed || !foodHandedOverConfirmed}
+                className="rounded-xl bg-emerald-800 px-5 py-2.5 font-bold text-white disabled:opacity-50"
+              >
+                {collecting ? 'Recording...' : 'Confirm Payment & Mark Collected'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setInspected(null);
+                  setActiveLookupPayload(null);
+                }}
+                className="rounded-xl border border-stone-300 bg-white px-4 py-2.5 font-semibold text-stone-700"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
+
+        {collectResult && (
+          <div className="mt-4 flex items-start gap-3 rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-xs text-emerald-950">
+            <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" />
+            <div>
+              <div className="text-sm font-extrabold">
+                Collected — {collectResult.orderNumber}
+              </div>
+              <div className="mt-1">
+                Customer: <strong>{collectResult.customerName}</strong> · Direct Food Paid:{' '}
+                <strong>
+                  {formatInr(collectResult.merchantConfirmedAmountPaise)} (
+                  {collectResult.offlinePaymentMethod})
+                </strong>
+              </div>
+              <p className="mt-1 text-[11px] text-emerald-800">
+                {collectResult.paymentVerificationNote}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {orderActionMsg && (
+          <div className="mt-4 flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-semibold text-amber-950">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" />
+            <span>{orderActionMsg}</span>
           </div>
         )}
 
@@ -259,8 +511,10 @@ export function ScannerOrdersPage() {
               <option value="">All Statuses</option>
               <option value="CONFIRMED">CONFIRMED (Ready for Pickup)</option>
               <option value="COLLECTED">COLLECTED</option>
-              <option value="RESERVED">RESERVED (Hold)</option>
+              <option value="FEE_PENDING">FEE_PENDING</option>
               <option value="EXPIRED">EXPIRED</option>
+              <option value="MERCHANT_CANCELLED">MERCHANT_CANCELLED</option>
+              <option value="FOOD_SAFETY_BLOCKED">FOOD_SAFETY_BLOCKED</option>
               <option value="REFUNDED">REFUNDED</option>
             </select>
             <button
@@ -279,10 +533,11 @@ export function ScannerOrdersPage() {
               <tr>
                 <th className="py-2 pr-3">Order</th>
                 <th className="py-2 pr-3">Customer</th>
-                <th className="py-2 pr-3">Location</th>
                 <th className="py-2 pr-3">Items</th>
-                <th className="py-2 pr-3">Amount</th>
-                <th className="py-2">Status</th>
+                <th className="py-2 pr-3">Food Due (Store)</th>
+                <th className="py-2 pr-3">Fee (Dezzlr)</th>
+                <th className="py-2 pr-3">Status / Payment</th>
+                <th className="py-2">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-stone-100">
@@ -292,17 +547,44 @@ export function ScannerOrdersPage() {
                     {o.orderNumber}
                   </td>
                   <td className="py-2.5 pr-3">{o.customerName}</td>
-                  <td className="py-2.5 pr-3">{o.locationName}</td>
                   <td className="py-2.5 pr-3">
                     {o.items.map((i) => `${i.quantity}× ${i.title}`).join(', ')}
                   </td>
-                  <td className="py-2.5 pr-3 font-semibold">
-                    {formatInr(o.totalPaise)}
+                  <td className="py-2.5 pr-3 font-bold text-amber-900">
+                    {formatInr(o.foodSubtotalPaise)}
                   </td>
-                  <td className="py-2.5">
+                  <td className="py-2.5 pr-3 text-stone-600">
+                    {formatInr(o.amountCollectedByDezzlrPaise)}
+                  </td>
+                  <td className="py-2.5 pr-3">
                     <span className="rounded-full bg-stone-100 px-2 py-0.5 font-bold">
                       {o.status}
                     </span>
+                    {o.merchantConfirmedPaymentMethod && (
+                      <div className="mt-0.5 text-[10px] text-emerald-800">
+                        Paid {o.merchantConfirmedPaymentMethod}
+                      </div>
+                    )}
+                  </td>
+                  <td className="py-2.5">
+                    {o.status === 'CONFIRMED' && (
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleMerchantCancel(o, false)}
+                          className="rounded-lg border border-stone-300 px-2 py-1 text-[11px] font-semibold text-stone-700"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleMerchantCancel(o, true)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700"
+                        >
+                          <ShieldAlert className="h-3 w-3" /> Unsafe Stop
+                        </button>
+                      </div>
+                    )}
                   </td>
                 </tr>
               ))}

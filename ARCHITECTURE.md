@@ -2,64 +2,64 @@
 
 ## 1. High-Level Overview
 
-Dezzlr is a **pickup-only hyperlocal surplus food marketplace** built as a TypeScript monorepo containing:
-
-- **Backend Modular Monolith (`apps/api`)**: NestJS 11 REST API + transactional background worker (`FOR UPDATE SKIP LOCKED`), connecting to **MySQL 9.7 (InnoDB)**.
-- **Customer Mobile App (`apps/customer`)**: Mobile-first React 19 + TypeScript + Vite PWA (`:5173`).
-- **Merchant Dashboard (`apps/merchant`)**: Store operations, inventory & QR verification portal (`:5174`).
-- **Admin Dashboard (`apps/admin`)**: Platform governance, KYC approval, moderation, refunds & audit portal (`:5175`).
-- **Shared Domain Package (`packages/shared`)**: Canonical enums, state machine definitions, currency/paise math, allergen taxonomy, and Zod contracts.
+Dezzlr is a **pickup-only surplus-food reservation marketplace** built as a TypeScript monorepo with a **NestJS 11 modular monolith** backed by **MySQL (InnoDB)** — intentionally avoiding premature microservices, Redis, or Kafka while guaranteeing strict ACID correctness for inventory, reservation fees, single-use QR pickups, and asynchronous background jobs.
 
 ```mermaid
 flowchart LR
-  C["Customer PWA (:5173)"] --> API
-  M["Merchant Dashboard (:5174)"] --> API
-  A["Admin Dashboard (:5175)"] --> API
-  API["NestJS Modular Monolith (:3001)"]
-  GW["Razorpay / Simulated Gateway"] <-->|Signed Webhooks + Orders| API
-  API <-->|"ACID Transactions + SRID 4326 Spatial"| DB[("MySQL InnoDB")]
-  W["Background Worker Loop (SKIP LOCKED)"] <--> DB
-  API --- W
+  MApp["Customer Native App (Expo React Native)"] -->|Bearer JWT + Refresh JSON| API
+  WebC["Customer Web Fallback (:5173)"] -->|In-Memory JWT + HttpOnly Cookie| API
+  WebM["Merchant Dashboard (:5174)"] -->|In-Memory JWT + HttpOnly Cookie| API
+  WebA["Admin Console (:5175)"] -->|In-Memory JWT + HttpOnly Cookie| API
+
+  API["NestJS 11 Modular Monolith (:3001)"]
+  API <-->|"ACID Tx + FOR UPDATE + SRID 4326"| DB[("MySQL InnoDB")]
+  API <-->|"Reservation Fee Only (Orders & Webhooks)"| RZP["Razorpay Gateway"]
+  API -->|"Private KYC Files (chmod 0600)"| FS["Private Upload Dir"]
+  W["Job Worker (FOR UPDATE SKIP LOCKED)"] <--> DB
+  W -->|"Expo Push HTTP + DB Inbox"| EXPO["Expo Push API"]
 ```
 
 ## 2. Backend Module Boundaries (`apps/api/src/modules`)
 
 | Module | Responsibility | Key Invariants |
 |---|---|---|
-| `observability` | Request ID, JSON logs, `/health`, `/ready`, `/metrics` | Every response carries `X-Request-Id`; DB probe on `/ready` |
-| `database` | `mysql2/promise` pool, `withTransaction`, migrations | Strict connection pooling, parameterized SQL only |
-| `auth` | Registration, login, JWT access + rotating refresh tokens | `scrypt` per-user salted hashes; token reuse revokes family |
-| `merchants` | Onboarding, KYC docs, locations, staff scoping | Merchants only mutate their own locations and staff |
-| `catalog` | Listings CRUD, pause/withdraw, food safety & allergens | Verified merchant required for `ACTIVE`; `available + reserved + collected <= total` |
-| `discovery` | Hyperlocal radius search, filters, sorting | `SPATIAL INDEX` (`SRID 4326`) bounding box + `ST_Distance_Sphere` |
-| `reservations` | Single-location cart holds with 5-minute TTL | `SELECT ... FOR UPDATE` ordered by `listing_id ASC` |
-| `payments` | Checkout, webhook HMAC verification, refunds, settlements | `UNIQUE (provider, provider_event_id)` deduplication |
-| `qr-collection` | HMAC-SHA256 QR generation & single-use scan verification | Atomic `FOR UPDATE` transition `CONFIRMED -> COLLECTED` |
-| `jobs` | `EXPIRE_RESERVATION`, `AUTO_REFUND`, `NOTIFY_USER` | `FOR UPDATE SKIP LOCKED`, exponential backoff, `DEAD_LETTER` |
-| `reviews`, `support`, `notifications` | Post-collection reviews, support tickets, inbox | Reviews allowed only once per `COLLECTED` order |
-| `admin` & `audit` | KYC review, moderation, analytics, immutable `audit_logs` | All privileged mutations recorded atomically |
+| `observability` | Request IDs, structured JSON logs, `/health`, `/ready`, `/metrics` | DB ping probe on `/ready` |
+| `database` | `mysql2/promise` pool (`UTC +00:00`, optional SSL), forward-only SQL runner | Parameterized SQL only; transactions execute under `READ COMMITTED` |
+| `platform` | Runtime `platform_settings` (Lakhimpur launch area, fee formula, tax mode, cancellation policy, grievance contact) | `/config/public` exposes active fee rules & disclaimers; `PATCH /admin/settings` audits mutations |
+| `auth` | Customer/Merchant registration, login, rotating refresh tokens, phone OTP (`request-otp`/`verify-otp`), locale prefs | `scrypt` salted hashes; reuse revokes token family; web uses HttpOnly `dezzlr_refresh` cookie while mobile (`X-Client-Platform: mobile`) uses `expo-secure-store` |
+| `merchants` | Onboarding, private multipart KYC uploads (`PrivateStorageService`), multi-location CRUD, counter staff scoping, direct food collection analytics | Arbitrary external KYC URLs rejected (`400`); binary downloads restricted to owning merchant or admin |
+| `catalog` | Listings CRUD, pause/resume/withdraw, `batch_code`, allergen/dietary safety tags | Requires merchant `verification_status='VERIFIED'`, `fssai_status='VERIFIED'`, and unexpired `fssai_valid_until` to publish `ACTIVE` |
+| `discovery` | Spatial discovery around Lakhimpur (`27.9462, 80.7787`), filters, fee preview | `SPATIAL INDEX` bounding box (`MBRContains`) + `ST_Distance_Sphere`; excludes expired FSSAI listings |
+| `reservations` | Single-location reservations, snapshotted reservation fee calculation, customer & merchant cancellations | Locks `food_listings` in sorted `id ASC` order (`FOR UPDATE`); creates `FEE_PENDING` orders; snapshots `fee_config_snapshot_json` & `cancellation_policy_snapshot` |
+| `payments` | Idempotent fee checkout, Razorpay HMAC checkout/webhook verification, delayed capture auto-refund, reconciliation | Charges strictly `reservation_fee_paise + reservation_fee_tax_paise`; `UNIQUE (provider, provider_event_id)` deduplicates webhooks; simulation rejected in `production` / `staging` |
+| `qr-collection` | HMAC-SHA256 QR token signing + 2-step counter verification (`inspect` + `collect`) | Atomic `FOR UPDATE` `CONFIRMED -> COLLECTED` transition requiring explicit `offlinePaymentMethod`, `confirmedAmountPaise`, `paymentReceivedConfirmed=true`, and `foodHandedOverConfirmed=true` |
+| `jobs` | `EXPIRE_RESERVATION`, `AUTO_REFUND`, `NOTIFY_USER`, `RECONCILE_PAYMENT`, `PICKUP_REMINDER` | `FOR UPDATE SKIP LOCKED`, stale lease recovery, exponential backoff; unsupported job types throw so retries escalate to `DEAD_LETTER` |
+| `notifications`, `reviews`, `support` | Expo Push token lifecycle, persistent inbox, `COLLECTED`-gated reviews, support tickets & food safety incidents | Multi-channel notification fallback cleanly persists inbox rows even without Expo push tokens |
+| `admin` & `audit` | KYC/FSSAI verification, moderation, separated Dezzlr fee vs merchant direct food analytics, incident desk, immutable `audit_logs` | `POST /admin/settlements/generate` disabled with `410 Gone` |
 
-## 3. Core Order & Inventory State Machine
+## 3. Reservation-Fee & Pickup Lifecycle State Machine
 
 ```mermaid
 stateDiagram-v2
-  [*] --> RESERVED: Reserve stock (FOR UPDATE, +5m expiry job)
-  RESERVED --> PAYMENT_PENDING: Initiate checkout
-  RESERVED --> CANCELLED: Customer cancels (release stock)
-  PAYMENT_PENDING --> CANCELLED: Customer cancels (release stock)
-  RESERVED --> EXPIRED: 5m TTL + grace elapsed (release stock)
-  PAYMENT_PENDING --> EXPIRED: 5m TTL + grace elapsed (release stock)
-  RESERVED --> CONFIRMED: Payment captured (issue QR + pickup code)
-  PAYMENT_PENDING --> CONFIRMED: Payment captured (issue QR + pickup code)
-  EXPIRED --> REFUND_REQUIRED: Delayed capture after expiry (enqueue AUTO_REFUND)
-  REFUND_REQUIRED --> REFUNDED: Auto-refund settled
-  CONFIRMED --> COLLECTED: Authorized merchant scans single-use QR
-  CONFIRMED --> REFUNDED: Admin/Merchant issues refund
+  [*] --> FEE_PENDING: Create reservation (lock stock FOR UPDATE, hold 5m, snapshot fee)
+  FEE_PENDING --> PAYMENT_PENDING: Initiate reservation-fee checkout
+  FEE_PENDING --> EXPIRED: 5m TTL elapsed (release stock)
+  PAYMENT_PENDING --> EXPIRED: 5m TTL elapsed (release stock)
+  FEE_PENDING --> CANCELLED: Customer cancels prior to payment (release stock)
+  PAYMENT_PENDING --> CANCELLED: Payment failed / customer cancels (release stock)
+  FEE_PENDING --> CONFIRMED: Reservation fee captured (issue DZ-FEE receipt + QR token)
+  PAYMENT_PENDING --> CONFIRMED: Reservation fee captured (issue DZ-FEE receipt + QR token)
+  EXPIRED --> REFUND_REQUIRED: Delayed capture after expiry (queue AUTO_REFUND fee)
+  CONFIRMED --> COLLECTED: 2-step QR inspect + merchant confirms direct food pay & handover
+  CONFIRMED --> CANCELLED: Customer cancels inside non-refundable cutoff
+  CONFIRMED --> REFUND_REQUIRED: Customer cancels before cutoff / Merchant cancels / Unsafe food stop
+  CONFIRMED --> FOOD_SAFETY_BLOCKED: Audit event logged on unsafe food stop (flows to REFUND_REQUIRED)
+  REFUND_REQUIRED --> REFUNDED: AUTO_REFUND or Admin fee refund processed
 ```
 
-## 4. Concurrency & Correctness Guarantees
+## 4. Security & Privacy Hardening
 
-1. **Zero Overselling**: Reservations acquire InnoDB row locks (`SELECT ... FOR UPDATE`) in ascending `listing_id` order (preventing deadlocks), assert `available_qty >= qty`, decrement `available_qty`, increment `reserved_qty`, insert `orders` + `order_items`, and enqueue `EXPIRE_RESERVATION` in the **same transaction**.
-2. **Guaranteed Expiry Release**: No SQL-to-Redis dual-write race exists because `background_jobs` lives in the same InnoDB database. Additionally, reads and new payment attempts lazily honor `reservation_expires_at`.
-3. **Single-Use QR**: Scanning locks the order row (`FOR UPDATE`), verifies HMAC signature + nonce + merchant/location staff authorization + `status = 'CONFIRMED'` + pickup time window, then transitions atomically to `COLLECTED`. Concurrent duplicate scans return `409 Conflict`.
-4. **Idempotent Payments**: Every webhook validates `X-Razorpay-Signature` over raw bytes and inserts `(provider, event_id)` into `payment_webhook_events` before applying state transitions inside a transaction.
+- **Fail-Closed Startup Validation (`apps/api/src/config/env.ts`)**: When `NODE_ENV=production`, startup aborts if any signing secret / DB password matches dev placeholders or is shorter than 32 chars, if `PAYMENT_PROVIDER=simulated_razorpay`, or if `CORS_ORIGINS=*`.
+- **Web vs Mobile Auth Transport**: Web SPAs (`customer-web`, `merchant`, `admin`) hold access tokens only in JavaScript memory (mitigating XSS token theft) and authenticate refresh calls via `HttpOnly`, `SameSite=Lax` cookies. The native Expo app uses encrypted OS storage (`expo-secure-store`).
+- **Rate Limiting & Headers**: Fixed-window IP throttling protects auth (`RATE_LIMIT_AUTH_PER_MIN`), payment/webhook (`RATE_LIMIT_PAYMENT_PER_MIN`), QR verification (`RATE_LIMIT_QR_PER_MIN`), and global routes, paired with Helmet CSP headers and `X-Request-Id` tracing.
+- **Private KYC Uploads**: `POST /api/v1/merchant/documents/upload` inspects file magic bytes (PDF/JPEG/PNG/WEBP, max 5 MB), writes files with `0600` permissions outside static web directories (`PRIVATE_UPLOAD_DIR`), and streams binaries only to authenticated owners or admins.

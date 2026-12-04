@@ -2,17 +2,20 @@ import crypto from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import {
-  calculatePlatformSplit,
+  calculateReservationFee,
   CreateReservationInput,
   OrderStatus,
+  ReservationFeeConfig,
 } from '@dezzlr/shared';
 import { Errors } from '../../common/errors';
 import { AppConfig } from '../../config/env';
 import { APP_CONFIG, DatabaseService } from '../../database/database.service';
+import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../auth/auth.types';
 import { MerchantsService } from '../merchants/merchants.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ObservabilityService } from '../observability/observability.service';
+import { PlatformSettingsService } from '../platform/platform-settings.service';
 import { signQrToken } from '../qr-collection/qr-token.util';
 
 function formatOrderNumber(): string {
@@ -28,11 +31,12 @@ export class ReservationsService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(MerchantsService) private readonly merchants: MerchantsService,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
+    @Inject(PlatformSettingsService) private readonly settings: PlatformSettingsService,
+    @Inject(AuditService) private readonly audit: AuditService,
     @Inject(ObservabilityService) private readonly obs: ObservabilityService,
   ) {}
 
   async createReservation(customerId: string, input: CreateReservationInput) {
-    // Coalesce duplicate listing IDs and sort ascending to prevent InnoDB lock deadlocks
     const qtyByListing = new Map<string, number>();
     for (const item of input.items) {
       qtyByListing.set(
@@ -44,10 +48,21 @@ export class ReservationsService {
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([listingId, quantity]) => ({ listingId, quantity }));
 
+    const currentSettings = await this.settings.getSettings();
+    const feeConfig: ReservationFeeConfig = {
+      feePercentBps: currentSettings.feePercentBps,
+      feeMinPaise: currentSettings.feeMinPaise,
+      feeMaxPaise: currentSettings.feeMaxPaise,
+      feeRoundingMode: currentSettings.feeRoundingMode,
+      taxMode: currentSettings.taxMode,
+      taxRateBps: currentSettings.taxRateBps,
+    };
+
     try {
       const created = await this.db.withTransaction(async (conn) => {
         const [locRows] = await conn.query<RowDataPacket[]>(
-          `SELECT ml.id, ml.merchant_id, ml.name, ml.is_active, m.verification_status, m.commission_bps, m.business_name
+          `SELECT ml.id, ml.merchant_id, ml.name, ml.address_line1, ml.neighborhood, ml.city, ml.phone AS location_phone, ml.is_active,
+                  m.verification_status, m.fssai_status, m.fssai_valid_until, m.fssai_license_no, m.business_name, m.contact_phone
            FROM merchant_locations ml
            JOIN merchants m ON m.id = ml.merchant_id
            WHERE ml.id = ?
@@ -58,11 +73,17 @@ export class ReservationsService {
         if (!location || !location.is_active) {
           throw Errors.notFound('LOCATION_NOT_FOUND', 'Pickup location not found or inactive');
         }
-        if (location.verification_status !== 'VERIFIED') {
+        if (location.verification_status !== 'VERIFIED' || location.fssai_status !== 'VERIFIED') {
           throw Errors.forbidden(
             'MERCHANT_NOT_VERIFIED',
-            'Merchant is not verified to accept reservations',
+            'Merchant verification and valid FSSAI status are required to accept reservations',
           );
+        }
+        if (
+          location.fssai_valid_until &&
+          new Date(location.fssai_valid_until).getTime() < Date.now() - 86400_000
+        ) {
+          throw Errors.forbidden('FSSAI_EXPIRED', 'Merchant FSSAI licence has expired');
         }
 
         const listingIds = sortedItems.map((i) => i.listingId);
@@ -75,13 +96,11 @@ export class ReservationsService {
           listingIds,
         );
 
-        const listingMap = new Map(
-          listingRows.map((row) => [String(row.id), row]),
-        );
-
+        const listingMap = new Map(listingRows.map((row) => [String(row.id), row]));
         const nowMs = Date.now();
-        let subtotalPaise = 0;
-        let maxPickupEndMs = 0;
+        let foodSubtotalPaise = 0;
+        let slotStartMs = 0;
+        let slotEndMs = Number.MAX_SAFE_INTEGER;
 
         const preparedLines: Array<{
           listingId: string;
@@ -104,7 +123,7 @@ export class ReservationsService {
           if (String(listing.location_id) !== input.locationId) {
             throw Errors.badRequest(
               'SINGLE_LOCATION_ORDER_ONLY',
-              'All items in an order must belong to the same merchant pickup location',
+              'All items in a reservation must belong to the same merchant pickup location',
             );
           }
           if (listing.status !== 'ACTIVE') {
@@ -113,20 +132,23 @@ export class ReservationsService {
               `Listing "${listing.title}" is currently ${listing.status}`,
             );
           }
+          const pickupStartMs = new Date(listing.pickup_start).getTime();
           const pickupEndMs = new Date(listing.pickup_end).getTime();
-          if (pickupEndMs <= nowMs) {
+          const bestBeforeMs = new Date(listing.best_before).getTime();
+          if (pickupEndMs <= nowMs || bestBeforeMs <= nowMs) {
             throw Errors.conflict(
               'PICKUP_WINDOW_ENDED',
-              `Pickup window for "${listing.title}" has already ended`,
+              `Pickup window or freshness validity for "${listing.title}" has ended`,
             );
           }
-          maxPickupEndMs = Math.max(maxPickupEndMs, pickupEndMs);
+          slotStartMs = Math.max(slotStartMs, pickupStartMs);
+          slotEndMs = Math.min(slotEndMs, pickupEndMs);
 
           const maxPerOrder = Number(listing.max_per_order);
           if (reqItem.quantity > maxPerOrder) {
             throw Errors.badRequest(
               'MAX_PER_ORDER_EXCEEDED',
-              `Maximum ${maxPerOrder} units allowed per order for "${listing.title}"`,
+              `Maximum ${maxPerOrder} units allowed per reservation for "${listing.title}"`,
             );
           }
           const availableQty = Number(listing.available_qty);
@@ -153,7 +175,7 @@ export class ReservationsService {
           const unitOrig = Number(listing.original_price_paise);
           const unitDisc = Number(listing.discounted_price_paise);
           const lineTotal = unitDisc * reqItem.quantity;
-          subtotalPaise += lineTotal;
+          foodSubtotalPaise += lineTotal;
 
           preparedLines.push({
             listingId: reqItem.listingId,
@@ -173,17 +195,37 @@ export class ReservationsService {
                   : listing.dietary_tags_json,
               storageInstructions: listing.storage_instructions,
               collectionInstructions: listing.collection_instructions,
+              batchCode: listing.batch_code ?? null,
               preparedAt: listing.prepared_at,
               bestBefore: listing.best_before,
             },
           });
         }
 
-        const split = calculatePlatformSplit(
-          subtotalPaise,
-          Number(location.commission_bps),
-        );
+        if (slotEndMs <= slotStartMs) {
+          slotEndMs = Math.max(...listingRows.map((r) => new Date(r.pickup_end).getTime()));
+        }
 
+        let chosenStart = new Date(slotStartMs);
+        let chosenEnd = new Date(slotEndMs);
+        if (input.pickupSlotStart && input.pickupSlotEnd) {
+          const reqStart = new Date(input.pickupSlotStart);
+          const reqEnd = new Date(input.pickupSlotEnd);
+          if (
+            reqEnd.getTime() <= reqStart.getTime() ||
+            reqStart.getTime() < slotStartMs - 60_000 ||
+            reqEnd.getTime() > slotEndMs + 60_000
+          ) {
+            throw Errors.badRequest(
+              'INVALID_PICKUP_SLOT',
+              'Requested pickup slot falls outside the listing pickup window',
+            );
+          }
+          chosenStart = reqStart;
+          chosenEnd = reqEnd;
+        }
+
+        const feeBreakdown = calculateReservationFee(foodSubtotalPaise, feeConfig);
         const orderId = crypto.randomUUID();
         const orderNumber = formatOrderNumber();
         const expiresAt = new Date(
@@ -195,21 +237,29 @@ export class ReservationsService {
 
         await conn.execute(
           `INSERT INTO orders
-            (id, order_number, customer_id, merchant_id, location_id, status,
-             subtotal_paise, platform_fee_paise, merchant_payout_paise, total_paise,
-             reservation_expires_at)
-           VALUES (?, ?, ?, ?, ?, 'RESERVED', ?, ?, ?, ?, ?)`,
+            (id, order_number, customer_id, merchant_id, location_id,
+             status, reservation_fee_payment_status, merchant_payment_status,
+             subtotal_paise, food_subtotal_paise, reservation_fee_paise, reservation_fee_tax_paise,
+             fee_config_snapshot_json, platform_fee_paise, merchant_payout_paise, total_paise,
+             reservation_expires_at, pickup_slot_start, pickup_slot_end, cancellation_policy_snapshot)
+           VALUES (?, ?, ?, ?, ?, 'FEE_PENDING', 'UNPAID', 'UNPAID', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
           [
             orderId,
             orderNumber,
             customerId,
             location.merchant_id,
             input.locationId,
-            split.subtotalPaise,
-            split.platformFeePaise,
-            split.merchantPayoutPaise,
-            split.totalPaise,
+            feeBreakdown.foodSubtotalPaise,
+            feeBreakdown.foodSubtotalPaise,
+            feeBreakdown.reservationFeePaise,
+            feeBreakdown.reservationFeeTaxPaise,
+            JSON.stringify(feeBreakdown.configSnapshot),
+            feeBreakdown.payNowPaise,
+            feeBreakdown.payNowPaise,
             expiresAt,
+            chosenStart,
+            chosenEnd,
+            currentSettings.cancellationPolicyText,
           ],
         );
 
@@ -235,16 +285,21 @@ export class ReservationsService {
 
         await conn.execute(
           `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason, metadata_json)
-           VALUES (?, ?, NULL, 'RESERVED', 'CUSTOMER', ?, 'Inventory reserved for checkout', ?)`,
+           VALUES (?, ?, NULL, 'FEE_PENDING', 'CUSTOMER', ?, 'Inventory held awaiting reservation fee payment', ?)`,
           [
             crypto.randomUUID(),
             orderId,
             customerId,
-            JSON.stringify({ ttlSeconds: this.config.RESERVATION_TTL_SECONDS }),
+            JSON.stringify({
+              ttlSeconds: this.config.RESERVATION_TTL_SECONDS,
+              foodSubtotalPaise: feeBreakdown.foodSubtotalPaise,
+              reservationFeePaise: feeBreakdown.reservationFeePaise,
+              reservationFeeTaxPaise: feeBreakdown.reservationFeeTaxPaise,
+              payNowPaise: feeBreakdown.payNowPaise,
+            }),
           ],
         );
 
-        // Atomic transactional job scheduling — zero SQL/Redis dual-write race
         await conn.execute(
           `INSERT INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
            VALUES (?, 'EXPIRE_RESERVATION', ?, ?, 'PENDING', ?)`,
@@ -261,16 +316,27 @@ export class ReservationsService {
         return {
           id: orderId,
           orderNumber,
-          status: 'RESERVED' as OrderStatus,
+          status: 'FEE_PENDING' as OrderStatus,
+          reservationFeePaymentStatus: 'UNPAID',
+          merchantPaymentStatus: 'UNPAID',
           merchantId: String(location.merchant_id),
           businessName: String(location.business_name),
           locationId: input.locationId,
           locationName: String(location.name),
-          subtotalPaise: split.subtotalPaise,
-          totalPaise: split.totalPaise,
+          foodSubtotalPaise: feeBreakdown.foodSubtotalPaise,
+          payAtPickupPaise: feeBreakdown.payAtPickupPaise,
+          reservationFeePaise: feeBreakdown.reservationFeePaise,
+          reservationFeeTaxPaise: feeBreakdown.reservationFeeTaxPaise,
+          amountCollectedByDezzlrPaise: feeBreakdown.payNowPaise,
+          payNowPaise: feeBreakdown.payNowPaise,
+          totalPaise: feeBreakdown.payNowPaise,
+          feeConfigSnapshot: feeBreakdown.configSnapshot,
           currency: 'INR',
           reservationExpiresAt: expiresAt.toISOString(),
+          pickupSlotStart: chosenStart.toISOString(),
+          pickupSlotEnd: chosenEnd.toISOString(),
           ttlSeconds: this.config.RESERVATION_TTL_SECONDS,
+          cancellationPolicySnapshot: currentSettings.cancellationPolicyText,
           items: preparedLines,
         };
       });
@@ -282,17 +348,58 @@ export class ReservationsService {
     }
   }
 
-  /**
-   * Releases held inventory when a reservation expires or is cancelled.
-   * Safe to invoke multiple times (idempotent under row lock).
-   */
+  async restoreListingInventoryInTx(
+    conn: PoolConnection,
+    orderId: string,
+    skipRestock = false,
+  ): Promise<void> {
+    const [items] = await conn.query<RowDataPacket[]>(
+      'SELECT listing_id, quantity FROM order_items WHERE order_id = ? ORDER BY listing_id ASC',
+      [orderId],
+    );
+    if (items.length === 0) return;
+
+    const listingIds = items.map((i) => String(i.listing_id));
+    const placeholders = listingIds.map(() => '?').join(',');
+    const [listingRows] = await conn.query<RowDataPacket[]>(
+      `SELECT id, status, pickup_end, reserved_qty FROM food_listings WHERE id IN (${placeholders}) ORDER BY id ASC FOR UPDATE`,
+      listingIds,
+    );
+    const listingMap = new Map(listingRows.map((r) => [String(r.id), r]));
+
+    for (const item of items) {
+      const lid = String(item.listing_id);
+      const qty = Number(item.quantity);
+      const listing = listingMap.get(lid);
+      if (!listing) continue;
+      const releaseQty = Math.min(qty, Number(listing.reserved_qty));
+      const pickupOpen = new Date(listing.pickup_end).getTime() > Date.now();
+      const canReturnToPool = !skipRestock && listing.status !== 'MODERATED_BLOCKED';
+      const nextListingStatus =
+        canReturnToPool && listing.status === 'SOLD_OUT' && pickupOpen && releaseQty > 0
+          ? 'ACTIVE'
+          : String(listing.status);
+
+      await conn.execute(
+        `UPDATE food_listings
+         SET available_qty = available_qty + ?,
+             reserved_qty = reserved_qty - ?,
+             status = ?,
+             version = version + 1
+         WHERE id = ?`,
+        [canReturnToPool ? releaseQty : 0, releaseQty, nextListingStatus, lid],
+      );
+    }
+  }
+
   async releaseReservationInTx(
     conn: PoolConnection,
     orderId: string,
-    targetStatus: 'EXPIRED' | 'CANCELLED',
-    actorType: 'CUSTOMER' | 'SYSTEM' | 'WEBHOOK',
+    targetStatus: 'EXPIRED' | 'CANCELLED' | 'MERCHANT_CANCELLED' | 'FOOD_SAFETY_BLOCKED',
+    actorType: 'CUSTOMER' | 'MERCHANT' | 'ADMIN' | 'SYSTEM' | 'WEBHOOK',
     actorId: string | null,
     reason: string,
+    skipRestock = false,
   ): Promise<{ released: boolean; orderStatus: OrderStatus }> {
     const [orderRows] = await conn.query<RowDataPacket[]>(
       'SELECT * FROM orders WHERE id = ? FOR UPDATE',
@@ -304,52 +411,21 @@ export class ReservationsService {
     }
 
     const currentStatus = String(order.status) as OrderStatus;
-    if (currentStatus !== 'RESERVED' && currentStatus !== 'PAYMENT_PENDING') {
+    const isUnpaidHold =
+      currentStatus === 'FEE_PENDING' ||
+      currentStatus === 'RESERVED' ||
+      currentStatus === 'PAYMENT_PENDING';
+
+    if (!isUnpaidHold && currentStatus !== 'CONFIRMED') {
       return { released: false, orderStatus: currentStatus };
     }
 
-    const [items] = await conn.query<RowDataPacket[]>(
-      'SELECT listing_id, quantity FROM order_items WHERE order_id = ? ORDER BY listing_id ASC',
-      [orderId],
-    );
-
-    if (items.length > 0) {
-      const listingIds = items.map((i) => String(i.listing_id));
-      const placeholders = listingIds.map(() => '?').join(',');
-      const [listingRows] = await conn.query<RowDataPacket[]>(
-        `SELECT id, status, pickup_end, reserved_qty FROM food_listings WHERE id IN (${placeholders}) ORDER BY id ASC FOR UPDATE`,
-        listingIds,
-      );
-      const listingMap = new Map(listingRows.map((r) => [String(r.id), r]));
-
-      for (const item of items) {
-        const lid = String(item.listing_id);
-        const qty = Number(item.quantity);
-        const listing = listingMap.get(lid);
-        if (!listing) continue;
-        const restoreQty = Math.min(qty, Number(listing.reserved_qty));
-        const pickupOpen = new Date(listing.pickup_end).getTime() > Date.now();
-        const nextListingStatus =
-          listing.status === 'SOLD_OUT' && pickupOpen && restoreQty > 0
-            ? 'ACTIVE'
-            : String(listing.status);
-
-        await conn.execute(
-          `UPDATE food_listings
-           SET available_qty = available_qty + ?,
-               reserved_qty = reserved_qty - ?,
-               status = ?,
-               version = version + 1
-           WHERE id = ?`,
-          [restoreQty, restoreQty, nextListingStatus, lid],
-        );
-      }
-    }
+    await this.restoreListingInventoryInTx(conn, orderId, skipRestock);
 
     await conn.execute(
       `UPDATE orders
        SET status = ?,
-           cancelled_at = CASE WHEN ? = 'CANCELLED' THEN NOW(3) ELSE cancelled_at END,
+           cancelled_at = CASE WHEN ? IN ('CANCELLED', 'MERCHANT_CANCELLED', 'FOOD_SAFETY_BLOCKED') THEN NOW(3) ELSE cancelled_at END,
            cancellation_reason = ?
        WHERE id = ?`,
       [targetStatus, targetStatus, reason, orderId],
@@ -376,8 +452,19 @@ export class ReservationsService {
           userId: String(order.customer_id),
           type: 'RESERVATION_EXPIRED',
           title: `Reservation ${order.order_number} expired`,
-          body: 'Your 5-minute reservation window timed out and held items were released back to the store.',
+          body: 'Reservation fee was not completed within the hold window; items returned to the store.',
           metadata: { orderId },
+        },
+        conn,
+      );
+      await this.notifications.enqueueNotifyUserJob(
+        {
+          userId: String(order.customer_id),
+          type: 'RESERVATION_EXPIRED',
+          title: `Reservation ${order.order_number} expired`,
+          body: 'Reservation fee was not completed in time and held food was released.',
+          metadata: { orderId },
+          dedupeKey: `notify:expired:${orderId}`,
         },
         conn,
       );
@@ -394,7 +481,11 @@ export class ReservationsService {
       );
       const row = rows[0];
       if (!row) return false;
-      if (row.status !== 'RESERVED' && row.status !== 'PAYMENT_PENDING') {
+      if (
+        row.status !== 'FEE_PENDING' &&
+        row.status !== 'RESERVED' &&
+        row.status !== 'PAYMENT_PENDING'
+      ) {
         return false;
       }
       const deadlineMs =
@@ -409,47 +500,260 @@ export class ReservationsService {
         'EXPIRED',
         'SYSTEM',
         null,
-        'Reservation TTL elapsed',
+        'Reservation fee hold TTL elapsed',
       );
       return res.released;
     });
   }
 
   async cancelCustomerReservation(customerId: string, orderId: string) {
+    const currentSettings = await this.settings.getSettings();
     return this.db.withTransaction(async (conn) => {
       const [rows] = await conn.query<RowDataPacket[]>(
-        'SELECT customer_id, status FROM orders WHERE id = ? FOR UPDATE',
+        `SELECT o.*, m.owner_user_id FROM orders o
+         JOIN merchants m ON m.id = o.merchant_id
+         WHERE o.id = ? FOR UPDATE`,
         [orderId],
       );
       const order = rows[0];
       if (!order) throw Errors.notFound('ORDER_NOT_FOUND', 'Order not found');
       if (String(order.customer_id) !== customerId) {
-        throw Errors.forbidden('ORDER_ACCESS_DENIED', 'Cannot cancel another customer’s order');
+        throw Errors.forbidden('ORDER_ACCESS_DENIED', 'Cannot cancel another customer’s reservation');
       }
-      if (order.status !== 'RESERVED' && order.status !== 'PAYMENT_PENDING') {
+
+      if (
+        order.status === 'FEE_PENDING' ||
+        order.status === 'RESERVED' ||
+        order.status === 'PAYMENT_PENDING'
+      ) {
+        const res = await this.releaseReservationInTx(
+          conn,
+          orderId,
+          'CANCELLED',
+          'CUSTOMER',
+          customerId,
+          'Cancelled by customer prior to reservation fee payment',
+        );
+        return { id: orderId, status: res.orderStatus, refundEligible: false };
+      }
+
+      if (order.status !== 'CONFIRMED') {
         throw Errors.conflict(
           'ORDER_CANNOT_CANCEL',
-          `Cannot cancel order in status ${order.status}`,
+          `Cannot cancel reservation in status ${order.status}`,
         );
       }
-      const res = await this.releaseReservationInTx(
+
+      const pickupStartMs = order.pickup_slot_start
+        ? new Date(order.pickup_slot_start).getTime()
+        : Date.now();
+      const cutoffMs =
+        currentSettings.cancellationRefundCutoffMinutes * 60_000;
+      const refundEligible = Date.now() <= pickupStartMs - cutoffMs;
+
+      await this.releaseReservationInTx(
         conn,
         orderId,
         'CANCELLED',
         'CUSTOMER',
         customerId,
-        'Cancelled by customer prior to payment',
+        refundEligible
+          ? 'Cancelled by customer before cutoff window (reservation fee refundable)'
+          : 'Cancelled by customer inside non-refundable cutoff window',
       );
-      return { id: orderId, status: res.orderStatus };
+
+      if (refundEligible) {
+        await this.queueFeeRefundInTx(
+          conn,
+          order,
+          'Customer cancelled before refund cutoff',
+        );
+      }
+
+      await this.notifications.enqueueNotifyUserJob(
+        {
+          userId: String(order.owner_user_id),
+          type: 'MERCHANT_RESERVATION_CANCELLED',
+          title: `Reservation ${order.order_number} cancelled`,
+          body: 'Customer cancelled their reservation; items were released back to active stock.',
+          metadata: { orderId },
+          dedupeKey: `notify:merchant_cancel:${orderId}`,
+        },
+        conn,
+      );
+
+      return {
+        id: orderId,
+        status: refundEligible ? 'REFUND_REQUIRED' : 'CANCELLED',
+        refundEligible,
+        cutoffMinutes: currentSettings.cancellationRefundCutoffMinutes,
+      };
     });
   }
 
+  async merchantCancelReservation(
+    user: AuthUser,
+    orderId: string,
+    input: { reason: string; unsafeFood: boolean },
+    meta?: { ip?: string; requestId?: string },
+  ) {
+    const actorMerchantId = await this.merchants.resolveMerchantIdForUser(user);
+
+    return this.db.withTransaction(async (conn) => {
+      const [rows] = await conn.query<RowDataPacket[]>(
+        'SELECT * FROM orders WHERE id = ? FOR UPDATE',
+        [orderId],
+      );
+      const order = rows[0];
+      if (!order) throw Errors.notFound('ORDER_NOT_FOUND', 'Order not found');
+      if (String(order.merchant_id) !== actorMerchantId) {
+        throw Errors.forbidden('MERCHANT_ACCESS_DENIED', 'Order belongs to a different merchant');
+      }
+      await this.merchants.assertStaffCanOperateLocation(
+        user,
+        actorMerchantId,
+        String(order.location_id),
+      );
+
+      if (
+        order.status !== 'CONFIRMED' &&
+        order.status !== 'FEE_PENDING' &&
+        order.status !== 'RESERVED'
+      ) {
+        throw Errors.conflict(
+          'ORDER_CANNOT_CANCEL',
+          `Cannot cancel reservation in status ${order.status}`,
+        );
+      }
+
+      const wasPaid = order.reservation_fee_payment_status === 'PAID';
+      const targetStatus = input.unsafeFood
+        ? 'FOOD_SAFETY_BLOCKED'
+        : 'MERCHANT_CANCELLED';
+
+      await this.releaseReservationInTx(
+        conn,
+        orderId,
+        targetStatus,
+        'MERCHANT',
+        user.id,
+        input.reason,
+        input.unsafeFood,
+      );
+
+      if (input.unsafeFood) {
+        await conn.execute(
+          `UPDATE food_listings fl
+           JOIN order_items oi ON oi.listing_id = fl.id
+           SET fl.status = 'MODERATED_BLOCKED',
+               fl.moderation_reason = ?
+           WHERE oi.order_id = ?`,
+          [`Stopped due to food safety: ${input.reason}`, orderId],
+        );
+      }
+
+      if (wasPaid) {
+        await this.queueFeeRefundInTx(
+          conn,
+          order,
+          `Merchant cancelled (${input.reason})`,
+        );
+      }
+
+      await this.notifications.create(
+        {
+          userId: String(order.customer_id),
+          type: 'MERCHANT_CANCELLED_REFUND',
+          title: `Reservation ${order.order_number} cancelled by merchant`,
+          body: wasPaid
+            ? `Merchant cancelled (${input.reason}). Your Dezzlr reservation fee will be refunded automatically.`
+            : `Merchant cancelled (${input.reason}).`,
+          metadata: { orderId },
+        },
+        conn,
+      );
+
+      await this.notifications.enqueueNotifyUserJob(
+        {
+          userId: String(order.customer_id),
+          type: 'MERCHANT_CANCELLED_REFUND',
+          title: `Reservation ${order.order_number} cancelled by merchant`,
+          body: wasPaid
+            ? `Refund initiated for your reservation fee (${input.reason}).`
+            : input.reason,
+          metadata: { orderId },
+          dedupeKey: `notify:m_cancel_cust:${orderId}`,
+        },
+        conn,
+      );
+
+      await this.audit.record(
+        {
+          actorUserId: user.id,
+          actorRole: user.role,
+          action: input.unsafeFood
+            ? 'RESERVATION_STOPPED_FOOD_SAFETY'
+            : 'RESERVATION_MERCHANT_CANCELLED',
+          entityType: 'order',
+          entityId: orderId,
+          after: { targetStatus, reason: input.reason, refundQueued: wasPaid },
+          ipAddress: meta?.ip,
+          requestId: meta?.requestId,
+        },
+        conn,
+      );
+
+      return {
+        id: orderId,
+        status: wasPaid ? 'REFUND_REQUIRED' : targetStatus,
+        refundQueued: wasPaid,
+      };
+    });
+  }
+
+  private async queueFeeRefundInTx(
+    conn: PoolConnection,
+    order: RowDataPacket,
+    reason: string,
+  ): Promise<void> {
+    const [attemptRows] = await conn.query<RowDataPacket[]>(
+      `SELECT id, amount_paise FROM payment_attempts
+       WHERE order_id = ? AND status = 'CAPTURED'
+       ORDER BY created_at DESC LIMIT 1`,
+      [order.id],
+    );
+    const attempt = attemptRows[0];
+    if (!attempt) return;
+
+    const refundId = crypto.randomUUID();
+    await conn.execute(
+      `INSERT INTO refunds (id, order_id, payment_attempt_id, amount_paise, reason, status)
+       VALUES (?, ?, ?, ?, ?, 'PENDING')`,
+      [refundId, order.id, attempt.id, Number(attempt.amount_paise), reason],
+    );
+    await conn.execute(
+      `UPDATE orders
+       SET status = 'REFUND_REQUIRED',
+           reservation_fee_payment_status = 'REFUND_PENDING'
+       WHERE id = ?`,
+      [order.id],
+    );
+    await conn.execute(
+      `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
+       VALUES (?, 'AUTO_REFUND', ?, ?, 'PENDING', NOW(3))`,
+      [
+        crypto.randomUUID(),
+        `autorefund:${refundId}`,
+        JSON.stringify({ refundId, orderId: order.id, reason }),
+      ],
+    );
+  }
+
   async listCustomerOrders(customerId: string) {
-    // Reap any stale unpaid holds for this customer before rendering
     const staleRows = await this.db.query<RowDataPacket[]>(
       `SELECT id FROM orders
        WHERE customer_id = ?
-         AND status IN ('RESERVED', 'PAYMENT_PENDING')
+         AND status IN ('FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING')
          AND reservation_expires_at < DATE_SUB(NOW(3), INTERVAL ? SECOND)`,
       [customerId, this.config.RESERVATION_EXPIRY_GRACE_SECONDS],
     );
@@ -458,7 +762,8 @@ export class ReservationsService {
     }
 
     const orders = await this.db.query<RowDataPacket[]>(
-      `SELECT o.*, m.business_name, ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.pickup_instructions,
+      `SELECT o.*, m.business_name, m.contact_phone, m.fssai_license_no,
+              ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.city, ml.phone AS location_phone, ml.pickup_instructions,
               (SELECT COUNT(*) FROM reviews rv WHERE rv.order_id = o.id) AS has_review
        FROM orders o
        JOIN merchants m ON m.id = o.merchant_id
@@ -489,14 +794,17 @@ export class ReservationsService {
       itemsByOrder.set(oid, arr);
     }
 
-    return orders.map((o) => this.serializeOrder(o, itemsByOrder.get(String(o.id)) ?? [], true));
+    return orders.map((o) =>
+      this.serializeOrder(o, itemsByOrder.get(String(o.id)) ?? [], true),
+    );
   }
 
   async getCustomerOrderDetail(customerId: string, orderId: string) {
     await this.expireOrderIfPastDeadline(orderId);
 
     const rows = await this.db.query<RowDataPacket[]>(
-      `SELECT o.*, m.business_name, ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.pickup_instructions,
+      `SELECT o.*, m.business_name, m.contact_phone, m.fssai_license_no,
+              ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.city, ml.phone AS location_phone, ml.pickup_instructions,
               CAST(ml.lat AS DOUBLE) AS lat, CAST(ml.lng AS DOUBLE) AS lng,
               (SELECT COUNT(*) FROM reviews rv WHERE rv.order_id = o.id) AS has_review
        FROM orders o
@@ -554,7 +862,6 @@ export class ReservationsService {
     const where: string[] = ['o.merchant_id = ?'];
     const params: unknown[] = [merchantId];
 
-    // If counter staff is location-scoped, enforce location filter
     if (user.role === 'MERCHANT_STAFF') {
       const staffRows = await this.db.query<RowDataPacket[]>(
         'SELECT location_id FROM merchant_staff WHERE user_id = ? AND merchant_id = ? AND is_active = 1 LIMIT 1',
@@ -581,7 +888,8 @@ export class ReservationsService {
     }
 
     const orders = await this.db.query<RowDataPacket[]>(
-      `SELECT o.*, m.business_name, ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.pickup_instructions,
+      `SELECT o.*, m.business_name, m.contact_phone, m.fssai_license_no,
+              ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.city, ml.phone AS location_phone, ml.pickup_instructions,
               u.full_name AS customer_name, u.phone AS customer_phone
        FROM orders o
        JOIN merchants m ON m.id = o.merchant_id
@@ -645,24 +953,63 @@ export class ReservationsService {
       );
     }
 
+    const foodSubtotalPaise = Number(o.food_subtotal_paise || o.subtotal_paise);
+    const reservationFeePaise = Number(o.reservation_fee_paise || 0);
+    const reservationFeeTaxPaise = Number(o.reservation_fee_tax_paise || 0);
+    const payNowPaise = reservationFeePaise + reservationFeeTaxPaise;
+
     return {
       id: String(o.id),
       orderNumber: String(o.order_number),
       customerId: String(o.customer_id),
       merchantId: String(o.merchant_id),
       businessName: String(o.business_name),
+      fssaiLicenseNo: o.fssai_license_no ? String(o.fssai_license_no) : null,
+      merchantContactPhone: o.location_phone
+        ? String(o.location_phone)
+        : o.contact_phone
+          ? String(o.contact_phone)
+          : null,
       locationId: String(o.location_id),
       locationName: String(o.location_name),
       addressLine1: String(o.address_line1),
       neighborhood: String(o.neighborhood),
+      city: o.city ? String(o.city) : '',
       pickupInstructions: String(o.pickup_instructions),
       status,
-      subtotalPaise: Number(o.subtotal_paise),
-      platformFeePaise: Number(o.platform_fee_paise),
-      merchantPayoutPaise: Number(o.merchant_payout_paise),
-      totalPaise: Number(o.total_paise),
+      reservationFeePaymentStatus: String(o.reservation_fee_payment_status ?? 'UNPAID'),
+      merchantPaymentStatus: String(o.merchant_payment_status ?? 'UNPAID'),
+      merchantConfirmedAmountPaise:
+        o.merchant_confirmed_amount_paise !== null && o.merchant_confirmed_amount_paise !== undefined
+          ? Number(o.merchant_confirmed_amount_paise)
+          : null,
+      merchantConfirmedPaymentMethod: o.merchant_confirmed_payment_method
+        ? String(o.merchant_confirmed_payment_method)
+        : null,
+      merchantPaymentRef: o.merchant_payment_ref ? String(o.merchant_payment_ref) : null,
+      merchantPaymentConfirmedAt: o.merchant_payment_confirmed_at ?? null,
+      foodHandedOverAt: o.food_handed_over_at ?? null,
+      foodSubtotalPaise,
+      payAtPickupPaise: foodSubtotalPaise,
+      reservationFeePaise,
+      reservationFeeTaxPaise,
+      amountCollectedByDezzlrPaise: payNowPaise,
+      payNowPaise,
+      totalPaise: payNowPaise,
+      feeConfigSnapshot:
+        typeof o.fee_config_snapshot_json === 'string'
+          ? JSON.parse(o.fee_config_snapshot_json)
+          : o.fee_config_snapshot_json ?? null,
+      dezzlrReceiptNumber: o.dezzlr_receipt_number
+        ? String(o.dezzlr_receipt_number)
+        : null,
+      cancellationPolicySnapshot: o.cancellation_policy_snapshot
+        ? String(o.cancellation_policy_snapshot)
+        : null,
       currency: String(o.currency),
       reservationExpiresAt: o.reservation_expires_at,
+      pickupSlotStart: o.pickup_slot_start ?? null,
+      pickupSlotEnd: o.pickup_slot_end ?? null,
       confirmedAt: o.confirmed_at,
       collectedAt: o.collected_at,
       cancelledAt: o.cancelled_at,

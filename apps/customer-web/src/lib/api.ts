@@ -1,32 +1,31 @@
 export interface StoredSession {
   accessToken: string;
-  refreshToken: string;
   user: {
     id: string;
     email: string;
     fullName: string;
     phone: string | null;
+    phoneVerified: boolean;
+    preferredLocale: 'en' | 'hi';
     role: string;
   };
 }
 
-const STORAGE_KEY = 'dezzlr_customer_auth';
+// Access tokens live strictly in memory (XSS-safe); refresh tokens use HttpOnly cookies.
+let memorySession: StoredSession | null = null;
+let sessionListener: ((s: StoredSession | null) => void) | null = null;
 
-export function getStoredSession(): StoredSession | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as StoredSession) : null;
-  } catch {
-    return null;
-  }
+export function bindSessionListener(cb: (s: StoredSession | null) => void) {
+  sessionListener = cb;
 }
 
-export function setStoredSession(session: StoredSession | null): void {
-  if (!session) {
-    localStorage.removeItem(STORAGE_KEY);
-  } else {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
-  }
+export function getMemorySession(): StoredSession | null {
+  return memorySession;
+}
+
+export function setMemorySession(session: StoredSession | null): void {
+  memorySession = session;
+  sessionListener?.(session);
 }
 
 export class ApiError extends Error {
@@ -40,19 +39,24 @@ export class ApiError extends Error {
   }
 }
 
-async function tryRefresh(refreshToken: string): Promise<StoredSession | null> {
-  const res = await fetch('/api/v1/auth/refresh', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ refreshToken }),
-  });
-  if (!res.ok) {
-    setStoredSession(null);
+export async function refreshViaCookie(): Promise<StoredSession | null> {
+  try {
+    const res = await fetch('/api/v1/auth/refresh', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    if (!res.ok) {
+      setMemorySession(null);
+      return null;
+    }
+    const data = (await res.json()) as StoredSession;
+    setMemorySession(data);
+    return data;
+  } catch {
     return null;
   }
-  const data = (await res.json()) as StoredSession;
-  setStoredSession(data);
-  return data;
 }
 
 export async function apiFetch<T>(
@@ -60,11 +64,12 @@ export async function apiFetch<T>(
   options: RequestInit & { auth?: boolean } = {},
 ): Promise<T> {
   const { auth = true, headers, ...rest } = options;
-  let session = auth ? getStoredSession() : null;
+  let session = auth ? memorySession : null;
 
   const exec = async (token?: string) =>
     fetch(`/api/v1${path}`, {
       ...rest,
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -74,8 +79,8 @@ export async function apiFetch<T>(
 
   let res = await exec(session?.accessToken);
 
-  if (res.status === 401 && auth && session?.refreshToken) {
-    const refreshed = await tryRefresh(session.refreshToken);
+  if (res.status === 401 && auth) {
+    const refreshed = await refreshViaCookie();
     if (refreshed) {
       session = refreshed;
       res = await exec(refreshed.accessToken);

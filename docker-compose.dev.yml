@@ -1,0 +1,35 @@
+# Local development Docker override (MySQL 8.4 LTS on 127.0.0.1:3307 + sandbox payments)
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: dezzlr_dev_root_password
+      MYSQL_DATABASE: dezzlr
+      MYSQL_USER: dezzlr
+      MYSQL_PASSWORD: dezzlr_dev_password
+    ports:
+      - "127.0.0.1:3307:3306"
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --max-connections=250
+      - --default-time-zone=+00:00
+
+  api:
+    environment:
+      NODE_ENV: development
+      TRUST_PROXY: "false"
+      COOKIE_SECURE: "false"
+      CORS_ORIGINS: http://localhost:5173,http://localhost:5174,http://localhost:5175
+      DB_USER: dezzlr
+      DB_PASSWORD: dezzlr_dev_password
+      JWT_ACCESS_SECRET: dev-only-access-secret-change-in-production-min-32-chars
+      JWT_REFRESH_SECRET: dev-only-refresh-secret-change-in-production-min-32-chars
+      QR_SIGNING_SECRET: dev-only-qr-hmac-secret-change-in-production-min-32-chars
+      DOCUMENT_SIGNING_SECRET: dev-only-doc-signing-secret-change-in-production
+      PAYMENT_PROVIDER: simulated_razorpay
+      RAZORPAY_KEY_ID: rzp_test_simulated_key
+      RAZORPAY_KEY_SECRET: rzp_test_simulated_secret_change_me
+      RAZORPAY_WEBHOOK_SECRET: whsec_simulated_razorpay_secret_change_me
+    ports:
+      - "3001:3001"

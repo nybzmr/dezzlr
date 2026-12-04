@@ -2,94 +2,104 @@
 
 Base URL: `http://127.0.0.1:3001/api/v1`  
 Interactive Swagger UI: `http://127.0.0.1:3001/docs`  
-Health & Metrics: `/health`, `/ready`, `/metrics`
+Operational Probes: `GET /health`, `GET /ready`, `GET /metrics`
 
-All error responses follow a uniform JSON envelope:
+All error responses return a uniform JSON envelope:
 
 ```json
 {
   "statusCode": 409,
   "code": "INSUFFICIENT_INVENTORY",
-  "message": "Only 1 remaining for \"Artisan Country Sourdough Loaf (700g)\"",
+  "message": "Only 1 remaining for \"Fresh Sourdough Boule\"",
   "requestId": "uuid",
   "path": "/api/v1/reservations",
   "timestamp": "2026-12-04T00:00:00.000Z"
 }
 ```
 
-## Authentication & RBAC (`/auth`)
+Rate-limited endpoints emit `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` headers and return `429 RATE_LIMIT_EXCEEDED` when exceeded.
 
-| Method | Path | Auth | Description |
-|---|---|---|---|
-| `POST` | `/auth/register/customer` | Public | Register a Customer account and issue access + refresh tokens |
-| `POST` | `/auth/register/merchant` | Public | Register Merchant Owner + business + initial geospatial location (`PENDING` KYC) |
-| `POST` | `/auth/login` | Public | Email/password login |
-| `POST` | `/auth/refresh` | Public | Rotate refresh token (with token-family reuse detection) |
-| `POST` | `/auth/logout` | Public | Revoke refresh token family |
-| `GET` | `/auth/me` | Bearer | Current user profile & merchant verification context |
-
-## Discovery (`/discovery`) — Customer Public
+## Public Platform Configuration
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/discovery/listings` | Spatial search (`lat`, `lng`, `radiusKm`, `q`, `category`, `listingType`, `dietary`, `excludeAllergen`, `maxPricePaise`, `pickupWithinHours`, `sort`) |
-| `GET` | `/discovery/listings/:id` | Full listing detail, food safety/allergens, pickup instructions & location reviews |
+| `GET` | `/config/public` | Active reservation fee formula, tax mode notice, cancellation/no-show copy, grievance officer contact, and Lakhimpur locality presets |
 
-## Customer Orders, Payments, Reviews & Support
+## Authentication, OTP & Locale (`/auth`)
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| `POST` | `/auth/register/customer` | Public | Register Customer; issues access token + sets HttpOnly `dezzlr_refresh` cookie (plus body `refreshToken` for mobile) |
+| `POST` | `/auth/register/merchant` | Public | Register Merchant Owner + store + first pickup location (`PENDING` KYC; no commission fields) |
+| `POST` | `/auth/login` | Public | Email/password login (`X-Client-Platform: mobile` marks native refresh behavior) |
+| `POST` | `/auth/refresh` | Public | Rotate refresh token from cookie or body; reuse revokes entire token family |
+| `POST` | `/auth/logout` | Public | Revoke refresh token family & clear `dezzlr_refresh` cookie |
+| `GET` | `/auth/me` | Bearer | Current user profile, `phoneVerified`, `preferredLocale`, merchant status |
+| `POST` | `/auth/phone/request-otp` | Bearer | Generate hashed 6-digit phone OTP (`devOtpPreview` returned only outside production) |
+| `POST` | `/auth/phone/verify-otp` | Bearer | Verify 6-digit OTP and mark `phone_verified_at` |
+| `PATCH` | `/auth/preferences` | Bearer | Persist user `preferredLocale` (`en` or `hi`) |
+
+## Hyperlocal Discovery (`/discovery`)
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/discovery/listings` | Spatial search defaulting to Lakhimpur (`27.9462, 80.7787`, `8 km`), excluding expired FSSAI listings; returns `estimatedReservationFeePaise` and `estimatedPayAtPickupPaise` |
+| `GET` | `/discovery/listings/:id` | Listing detail, safety/allergen tags, pickup instructions, fees, and location reviews |
+
+## Customer Reservations, Reservation-Fee Payments, Notifications & Safety
 
 | Method | Path | Role | Description |
 |---|---|---|---|
-| `POST` | `/reservations` | `CUSTOMER` | Atomically reserve 1+ listings from a single merchant location (5-min hold) |
-| `GET` | `/orders/my` | `CUSTOMER` | Customer booking history & active QR tickets |
-| `GET` | `/orders/:id` | `CUSTOMER` | Order detail, countdown, event timeline & signed QR token (when `CONFIRMED`) |
-| `POST` | `/orders/:id/cancel` | `CUSTOMER` | Cancel unpaid reservation and release inventory immediately |
-| `POST` | `/orders/:orderId/payment/initiate` | `CUSTOMER` | Idempotent Razorpay checkout order creation |
-| `POST` | `/orders/:orderId/payment/verify` | `CUSTOMER` | HMAC-SHA256 checkout signature verification & QR issuance |
-| `POST` | `/orders/:orderId/payment/simulate` | `CUSTOMER` | Dev-mode Razorpay simulation (`success`, `failure`, `duplicate_webhook`, `delayed_after_expiry`) |
-| `POST` | `/payments/webhooks/razorpay` | Public (HMAC) | Raw-body HMAC-verified, deduplicated Razorpay webhook receiver |
-| `POST` | `/reviews` | `CUSTOMER` | Submit verified rating/comment for a `COLLECTED` order |
-| `POST` | `/support/tickets` | Authenticated | Open complaint, refund request, or order support ticket |
-| `GET` | `/support/tickets/my` | Authenticated | View user's support tickets |
-| `GET` | `/notifications` | Authenticated | List in-app notifications |
+| `POST` | `/reservations` | `CUSTOMER` | Atomically hold single-location items (`FEE_PENDING`), calculate backend reservation fee in paise, store fee & policy snapshot |
+| `GET` | `/orders/my` | `CUSTOMER` | Reservation history with separated `payNowPaise` (Dezzlr fee) and `payAtPickupPaise` (store due), `dezzlrReceiptNumber`, QR when `CONFIRMED` |
+| `GET` | `/orders/:id` | `CUSTOMER` | Single reservation detail, countdown, event history, and signed QR token |
+| `POST` | `/orders/:id/cancel` | `CUSTOMER` | Cancel reservation; queues reservation-fee refund automatically if `CONFIRMED` before configurable cutoff window |
+| `POST` | `/orders/:orderId/payment/initiate` | `CUSTOMER` | Create Razorpay order strictly for `reservation_fee_paise + tax` (idempotent) |
+| `POST` | `/orders/:orderId/payment/verify` | `CUSTOMER` | Verify HMAC checkout signature, capture fee, generate `DZ-FEE-*` receipt & QR, enqueue pickup reminder |
+| `POST` | `/orders/:orderId/payment/simulate` | `CUSTOMER` | Test/dev-only fee payment simulator (`403` in `production`/`staging`) |
+| `POST` | `/payments/webhooks/razorpay` | Public (HMAC) | Verify `X-Razorpay-Signature` over raw bytes, deduplicate event ID, handle `payment.captured` (incl. delayed refund) & `payment.failed` stock release |
+| `POST` | `/reviews` | `CUSTOMER` | Submit verified rating/comment for `COLLECTED` reservation |
+| `POST` | `/support/tickets` | Authenticated | Create customer/order support ticket |
+| `GET` | `/support/tickets/my` | Authenticated | List current user's tickets |
+| `POST` | `/incidents` | Authenticated | Report a food safety incident against a merchant/listing/order |
+| `GET` | `/notifications` | Authenticated | Fetch persistent in-app notification inbox |
 | `PATCH` | `/notifications/:id/read` | Authenticated | Mark notification read |
+| `POST` | `/notifications/push-tokens` | Authenticated | Register Expo push token (`ios`, `android`, `web`) |
+| `DELETE` | `/notifications/push-tokens` | Authenticated | Deactivate Expo push token (e.g., on logout) |
 
 ## Merchant Dashboard (`/merchant`)
 
 | Method | Path | Role | Description |
 |---|---|---|---|
-| `GET` | `/merchant/me` | Owner / Staff | Merchant profile, verification status, locations, docs, staff |
-| `PATCH` | `/merchant/me` | Owner | Update business info / masked payout account |
-| `POST` | `/merchant/documents` | Owner | Submit FSSAI / registration KYC document |
-| `POST` | `/merchant/locations` | Owner | Add additional store pickup location (`SRID 4326`) |
-| `PATCH` | `/merchant/locations/:locationId/status` | Owner | Activate / deactivate location |
-| `POST` | `/merchant/staff` | Owner | Add counter staff (optionally scoped to one location) |
-| `GET` | `/merchant/listings` | Owner / Staff | List merchant food listings and live inventory counters |
-| `POST` | `/merchant/listings` | Owner / Staff | Create surplus food listing (requires `VERIFIED` merchant for `ACTIVE`) |
-| `PATCH` | `/merchant/listings/:id` | Owner / Staff | Update price, quantity (`>= reserved + collected`), window, food safety |
-| `POST` | `/merchant/listings/:id/pause` | Owner / Staff | Pause active listing |
-| `POST` | `/merchant/listings/:id/resume` | Owner / Staff | Resume paused listing |
-| `POST` | `/merchant/listings/:id/withdraw` | Owner / Staff | Withdraw listing from sale |
-| `GET` | `/merchant/orders` | Owner / Staff | View location-scoped customer bookings |
-| `POST` | `/merchant/qr/verify` | Owner / Staff | Single-use atomic QR token or 6-char pickup code collection verification |
-| `GET` | `/merchant/analytics` | Owner / Staff | Revenue, food saved (kg), CO2 avoided, top listings |
-| `GET` | `/merchant/settlements` | Owner / Staff | Settled payouts & pending earned balance |
+| `GET` | `/merchant/me` | Owner / Staff | Merchant profile, FSSAI validity/status, locations, private KYC doc metadata, staff |
+| `PATCH` | `/merchant/me` | Owner | Update business details, `fssaiValidUntil`, `contactPhone` |
+| `POST` | `/merchant/documents/upload` | Owner | Multipart private KYC upload (PDF/JPEG/PNG/WEBP, magic-byte checked, max 5 MB) |
+| `POST` | `/merchant/documents` | Owner | Disabled (`400 PUBLIC_URL_DOC_REJECTED`); arbitrary external URLs rejected |
+| `GET` | `/merchant/documents/:docId/file` | Owner | Stream private uploaded KYC file for own merchant (`404` across tenants) |
+| `POST` | `/merchant/locations` | Owner | Add store location (`SRID 4326`) |
+| `PATCH` | `/merchant/locations/:locationId/status` | Owner | Toggle active state |
+| `POST` | `/merchant/staff` | Owner | Add counter staff (optionally locked to one `locationId`) |
+| `GET/POST/PATCH` | `/merchant/listings` | Owner / Staff | Manage surplus listings (`fssai_status='VERIFIED'` and active expiry required for `ACTIVE`) |
+| `POST` | `/merchant/listings/:id/{pause,resume,withdraw}` | Owner / Staff | Transition listing availability |
+| `GET` | `/merchant/orders` | Owner / Staff | Location-scoped reservation queue |
+| `POST` | `/merchant/orders/:id/cancel` | Owner / Staff | Cancel reservation & queue customer fee refund; `unsafeFood=true` blocks listing and logs incident |
+| `POST` | `/merchant/qr/inspect` | Owner / Staff | Step 1 at pickup: verify QR/code read-only and return reserved items, allergens, and offline food balance due |
+| `POST` | `/merchant/qr/collect` | Owner / Staff | Step 2 at pickup (alias `/merchant/qr/verify`): atomically transition `CONFIRMED -> COLLECTED` with required `offlinePaymentMethod`, `confirmedAmountPaise`, `paymentReceivedConfirmed=true`, `foodHandedOverConfirmed=true` |
+| `GET` | `/merchant/analytics` | Owner / Staff | Direct food collection stats (`UPI`/`CASH`/`CARD_OTHER` totals), waste impact, top listings |
+| `GET` | `/merchant/settlements` | Owner / Staff | **Deprecated** read-only historical notice (`settlements` retired) |
 
-## Admin Dashboard (`/admin` & Refunds)
+## Admin Governance (`/admin` & Refunds)
 
 | Method | Path | Role | Description |
 |---|---|---|---|
-| `GET` | `/admin/analytics` | `ADMIN` | Platform GMV, rescued units, KYC queue, dead-letter jobs |
-| `GET` | `/admin/merchants` | `ADMIN` | List merchants with KYC docs and locations |
-| `POST` | `/admin/merchants/:id/verify` | `ADMIN` | Approve, reject, or suspend merchant |
-| `GET` | `/admin/listings` | `ADMIN` | List all listings across merchants |
-| `POST` | `/admin/listings/:id/moderate` | `ADMIN` | Block or restore listing |
-| `GET` | `/admin/orders` | `ADMIN` | Search/inspect all platform orders |
-| `POST` | `/orders/:orderId/refund` | `ADMIN` / Owner | Issue refund and record audit trail |
-| `GET` | `/admin/users` | `ADMIN` | List users |
-| `PATCH` | `/admin/users/:id/status` | `ADMIN` | Suspend or activate user |
-| `GET` | `/admin/tickets` | `ADMIN` | Support complaints queue |
-| `PATCH` | `/admin/tickets/:id` | `ADMIN` | Update ticket status & resolution notes |
-| `GET` | `/admin/jobs` | `ADMIN` | Background queue & dead-letter monitor |
-| `POST` | `/admin/jobs/:id/retry` | `ADMIN` | Retry failed / dead-letter job |
-| `GET` | `/admin/audit-logs` | `ADMIN` | Immutable administrative audit log explorer |
-| `POST` | `/admin/settlements/generate` | `ADMIN` | Batch settle `COLLECTED` merchant earnings |
+| `GET` | `/admin/analytics` | `ADMIN` | Separated `dezzlrRevenue` (reservation fees & tax) vs `merchantDirectFoodMetrics`, FSSAI alerts, operations queue |
+| `GET/PATCH` | `/admin/settings` | `ADMIN` | Update reservation fee formula, tax mode, cancellation cutoff/copy, and grievance officer contact |
+| `GET` | `/admin/merchants` | `ADMIN` | Merchant list with KYC doc metadata & FSSAI status |
+| `GET` | `/admin/documents/:docId/file` | `ADMIN` | Privately stream uploaded merchant KYC file |
+| `POST` | `/admin/merchants/:id/verify` | `ADMIN` | Approve (`VERIFIED`), `REJECTED`, or `SUSPENDED` + update `fssaiValidUntil` |
+| `GET` | `/admin/listings` & `POST /admin/listings/:id/moderate` | `ADMIN` | Inspect & block/restore listings |
+| `GET` | `/admin/orders` | `ADMIN` | Search reservations showing fee collected vs pay-at-store value |
+| `POST` | `/orders/:orderId/refund` | `ADMIN` / Owner | Refund Dezzlr reservation fee (with immutable audit record) |
+| `GET` & `PATCH /admin/incidents/:id` | `ADMIN` | Investigate food safety incidents & optionally block offending listing |
+| `GET/PATCH` | `/admin/tickets`, `/admin/users`, `/admin/jobs`, `/admin/audit-logs` | `ADMIN` | Ticket resolution, user status, background job monitoring/retry, immutable audit log |
+| `POST` | `/admin/settlements/generate` | `ADMIN` | **Permanently Disabled (`410 SETTLEMENTS_DEPRECATED`)** |

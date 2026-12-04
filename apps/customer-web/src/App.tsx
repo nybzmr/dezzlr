@@ -7,7 +7,7 @@ import { InboxSupportPage } from './pages/InboxSupportPage';
 import { OrdersPage } from './pages/OrdersPage';
 
 function Shell() {
-  const { session } = useAuthCart();
+  const { session, bootstrapping } = useAuthCart();
   const navClass = ({ isActive }: { isActive: boolean }) =>
     `flex flex-1 flex-col items-center gap-0.5 py-2 text-[11px] font-semibold ${
       isActive ? 'text-emerald-800' : 'text-stone-500'
@@ -25,11 +25,13 @@ function Shell() {
               Dezzlr
             </div>
             <div className="text-[10px] font-medium text-emerald-700">
-              Pickup-only surplus food
+              Pickup-only reservations · Lakhimpur
             </div>
           </div>
         </div>
-        {session ? (
+        {bootstrapping ? (
+          <span className="text-[11px] font-medium text-stone-400">...</span>
+        ) : session ? (
           <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
             {session.user.fullName.split(' ')[0]}
           </span>
@@ -44,12 +46,18 @@ function Shell() {
       </header>
 
       <main className="p-4">
-        <Routes>
-          <Route path="/" element={<DiscoverPage />} />
-          <Route path="/orders" element={<OrdersPage />} />
-          <Route path="/inbox" element={<InboxSupportPage />} />
-          <Route path="/account" element={<AuthPage />} />
-        </Routes>
+        {bootstrapping ? (
+          <div className="rounded-2xl border border-stone-200 bg-white p-6 text-center text-xs text-stone-500">
+            Restoring session...
+          </div>
+        ) : (
+          <Routes>
+            <Route path="/" element={<DiscoverPage />} />
+            <Route path="/orders" element={<OrdersPage />} />
+            <Route path="/inbox" element={<InboxSupportPage />} />
+            <Route path="/account" element={<AuthPage />} />
+          </Routes>
+        )}
       </main>
 
       <nav className="fixed right-0 bottom-0 left-0 z-30 mx-auto flex max-w-md border-t border-stone-200 bg-white">

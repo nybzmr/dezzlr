@@ -1,7 +1,23 @@
-import { Body, Controller, Get, Inject, Param, Patch, Post, Req } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Header,
+  Inject,
+  Param,
+  Patch,
+  Post,
+  Req,
+  Res,
+  UploadedFile,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { ApiBearerAuth, ApiConsumes, ApiTags } from '@nestjs/swagger';
+import { Response } from 'express';
 import { z } from 'zod';
-import { createLocationSchema, submitDocumentSchema } from '@dezzlr/shared';
+import { createLocationSchema } from '@dezzlr/shared';
 import { ZodValidationPipe } from '../../common/zod-pipe';
 import { CurrentUser, Roles } from '../auth/auth.decorators';
 import { AuthUser } from '../auth/auth.types';
@@ -10,6 +26,7 @@ import {
   createStaffSchema,
   MerchantsService,
   updateMerchantSchema,
+  uploadDocFieldsSchema,
 } from './merchants.service';
 
 const toggleLocationSchema = z.object({ isActive: z.boolean() });
@@ -42,16 +59,60 @@ export class MerchantsController {
   }
 
   @Roles('MERCHANT_OWNER')
-  @Post('documents')
-  submitDocument(
+  @Post('documents/upload')
+  @ApiConsumes('multipart/form-data')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 5 * 1024 * 1024 },
+    }),
+  )
+  uploadPrivateDocument(
     @CurrentUser() user: AuthUser,
-    @Body(new ZodValidationPipe(submitDocumentSchema)) body: z.infer<typeof submitDocumentSchema>,
+    @Body(new ZodValidationPipe(uploadDocFieldsSchema))
+    body: z.infer<typeof uploadDocFieldsSchema>,
+    @UploadedFile()
+    file:
+      | { originalname: string; mimetype: string; buffer: Buffer }
+      | undefined,
     @Req() req: RequestWithContext,
   ) {
-    return this.merchantsService.submitDocument(user, body, {
+    if (!file) {
+      throw new BadRequestException({
+        code: 'FILE_REQUIRED',
+        message: 'A PDF, JPEG, PNG, or WebP document file is required',
+      });
+    }
+    return this.merchantsService.uploadPrivateDocument(user, body, file, {
       ip: req.ip,
       requestId: req.requestId,
     });
+  }
+
+  @Roles('MERCHANT_OWNER')
+  @Post('documents')
+  rejectLegacyUrlDocument() {
+    throw new BadRequestException({
+      code: 'PUBLIC_URL_DOC_REJECTED',
+      message:
+        'Submitting arbitrary public file URLs is disabled for security. Upload KYC documents privately via POST /api/v1/merchant/documents/upload.',
+    });
+  }
+
+  @Roles('MERCHANT_OWNER')
+  @Get('documents/:docId/file')
+  @Header('Cache-Control', 'private, no-store')
+  async downloadOwnDocument(
+    @CurrentUser() user: AuthUser,
+    @Param('docId') docId: string,
+    @Res() res: Response,
+  ) {
+    const file = await this.merchantsService.readMerchantDocumentBinary(user, docId);
+    res.setHeader('Content-Type', file.mimeType);
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="${file.fileName.replace(/"/g, '')}"`,
+    );
+    res.send(file.buffer);
   }
 
   @Roles('MERCHANT_OWNER')
@@ -95,8 +156,11 @@ export class MerchantsController {
     return this.merchantsService.getAnalytics(user);
   }
 
+  /**
+   * @deprecated Food-order settlements have been retired under the reservation-fee business model.
+   */
   @Get('settlements')
   getSettlements(@CurrentUser() user: AuthUser) {
-    return this.merchantsService.getSettlements(user);
+    return this.merchantsService.getHistoricalSettlementsDeprecated(user);
   }
 }

@@ -18,14 +18,16 @@
     "db:migrate": "npm run db:migrate --workspace=@dezzlr/api",
     "db:seed": "npm run db:seed --workspace=@dezzlr/api",
     "build:shared": "npm run build --workspace=@dezzlr/shared",
-    "build": "npm run build:shared && npm run build --workspace=@dezzlr/api && npm run build --workspace=@dezzlr/customer && npm run build --workspace=@dezzlr/merchant && npm run build --workspace=@dezzlr/admin",
+    "build": "npm run build:shared && npm run build --workspace=@dezzlr/api && npm run build --workspace=@dezzlr/customer-web && npm run build --workspace=@dezzlr/merchant && npm run build --workspace=@dezzlr/admin",
     "dev:api": "npm run dev --workspace=@dezzlr/api",
-    "dev:customer": "npm run dev --workspace=@dezzlr/customer",
+    "dev:customer": "npm run dev --workspace=@dezzlr/customer-web",
+    "dev:customer-web": "npm run dev --workspace=@dezzlr/customer-web",
+    "dev:customer-mobile": "npm run start --workspace=@dezzlr/customer-mobile",
     "dev:merchant": "npm run dev --workspace=@dezzlr/merchant",
     "dev:admin": "npm run dev --workspace=@dezzlr/admin",
     "test:unit": "npm run test:unit --workspace=@dezzlr/shared && npm run test:unit --workspace=@dezzlr/api",
     "test:integration": "npm run test:integration --workspace=@dezzlr/api",
     "test:bench": "npm run test:bench --workspace=@dezzlr/api",
-    "typecheck": "npm run typecheck --workspace=@dezzlr/shared && npm run typecheck --workspace=@dezzlr/api && npm run typecheck --workspace=@dezzlr/customer && npm run typecheck --workspace=@dezzlr/merchant && npm run typecheck --workspace=@dezzlr/admin"
+    "typecheck": "npm run typecheck --workspace=@dezzlr/shared && npm run typecheck --workspace=@dezzlr/api && npm run typecheck --workspace=@dezzlr/customer-web && npm run typecheck --workspace=@dezzlr/customer-mobile && npm run typecheck --workspace=@dezzlr/merchant && npm run typecheck --workspace=@dezzlr/admin"
   }
 }

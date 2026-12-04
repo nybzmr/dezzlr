@@ -1,6 +1,6 @@
 # ADR-002: Mobile-First Customer React PWA vs React Native (Expo)
 
-- **Status**: Accepted
+- **Status**: Superseded in Phase 2 by [ADR-007](ADR-007-reservation-fee-and-expo-native-app.md) (`apps/customer` renamed to `apps/customer-web`; native `apps/customer-mobile` added on Expo SDK 58)
 - **Date**: 2026-12-04
 - **Context**: The brief prefers React Native with Expo for the Customer Mobile Application and React for Merchant and Admin web dashboards. Inspection of the local environment shows neither Xcode (iOS Simulator) nor Android Studio / `adb` (Android Emulator) is installed.
 

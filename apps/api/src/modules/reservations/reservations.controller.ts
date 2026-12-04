@@ -1,10 +1,14 @@
-import { Body, Controller, Get, Inject, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Inject, Param, Post, Query, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
-import { createReservationSchema } from '@dezzlr/shared';
+import {
+  createReservationSchema,
+  merchantCancelOrderSchema,
+} from '@dezzlr/shared';
 import { ZodValidationPipe } from '../../common/zod-pipe';
 import { CurrentUser, Roles } from '../auth/auth.decorators';
 import { AuthUser } from '../auth/auth.types';
+import { RequestWithContext } from '../observability/request-context.middleware';
 import { ReservationsService } from './reservations.service';
 
 @ApiTags('orders')
@@ -59,5 +63,20 @@ export class ReservationsController {
     @Query('q') q?: string,
   ) {
     return this.reservations.listMerchantOrders(user, { status, locationId, q });
+  }
+
+  @Roles('MERCHANT_OWNER', 'MERCHANT_STAFF')
+  @Post('merchant/orders/:id/cancel')
+  merchantCancelReservation(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(merchantCancelOrderSchema))
+    body: z.infer<typeof merchantCancelOrderSchema>,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.reservations.merchantCancelReservation(user, id, body, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
   }
 }

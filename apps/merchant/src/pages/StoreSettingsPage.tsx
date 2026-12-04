@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
-import { DOCUMENT_TYPES, formatInr } from '@dezzlr/shared';
-import { ApiError, apiFetch } from '../lib/api';
+import { useState } from 'react';
+import { DOCUMENT_TYPES } from '@dezzlr/shared';
+import { ApiError, apiFetch, apiUploadFormData, fetchProtectedBlob } from '../lib/api';
 
 interface MerchantProfilePayload {
   merchant: {
@@ -8,9 +8,11 @@ interface MerchantProfilePayload {
     businessName: string;
     businessType: string;
     fssaiLicenseNo: string;
+    fssaiValidUntil: string | null;
+    fssaiStatus: string;
+    contactPhone: string | null;
     verificationStatus: string;
     verificationNotes: string | null;
-    payoutAccountMasked: string | null;
   };
   locations: Array<{
     id: string;
@@ -25,6 +27,9 @@ interface MerchantProfilePayload {
     docType: string;
     documentNumber: string;
     fileName: string;
+    mimeType?: string | null;
+    fileSizeBytes?: number | null;
+    hasPrivateFile?: boolean;
     status: string;
   }>;
   staff: Array<{
@@ -36,27 +41,6 @@ interface MerchantProfilePayload {
   }>;
 }
 
-interface SettlementsPayload {
-  summary: {
-    totalCollectedGrossPaise: number;
-    totalCommissionPaise: number;
-    totalEarnedNetPaise: number;
-    settledNetPaise: number;
-    unsettledNetPaise: number;
-    collectedOrderCount: number;
-  };
-  settlements: Array<{
-    id: string;
-    grossSalesPaise: number;
-    platformCommissionPaise: number;
-    netPayoutPaise: number;
-    orderCount: number;
-    status: string;
-    payoutReference: string | null;
-    settledAt: string | null;
-  }>;
-}
-
 export function StoreSettingsPage({
   profile,
   onReload,
@@ -64,10 +48,16 @@ export function StoreSettingsPage({
   profile: MerchantProfilePayload;
   onReload: () => Promise<void>;
 }) {
-  const [settlements, setSettlements] = useState<SettlementsPayload | null>(null);
   const [docType, setDocType] = useState('FSSAI_LICENSE');
   const [docNum, setDocNum] = useState('');
-  const [docUrl, setDocUrl] = useState('https://files.dezzlr.local/docs/kyc.pdf');
+  const [docFile, setDocFile] = useState<File | null>(null);
+  const [fssaiValidUntil, setFssaiValidUntil] = useState(
+    profile.merchant.fssaiValidUntil
+      ? String(profile.merchant.fssaiValidUntil).slice(0, 10)
+      : '',
+  );
+  const [contactPhone, setContactPhone] = useState(profile.merchant.contactPhone ?? '');
+
   const [staffName, setStaffName] = useState('');
   const [staffEmail, setStaffEmail] = useState('');
   const [staffPassword, setStaffPassword] = useState('');
@@ -75,36 +65,64 @@ export function StoreSettingsPage({
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
-  useEffect(() => {
-    apiFetch<SettlementsPayload>('/merchant/settlements')
-      .then(setSettlements)
-      .catch(() => null);
-  }, []);
-
-  const submitDoc = async (e: React.FormEvent) => {
+  const updateFssaiContact = async (e: React.FormEvent) => {
     e.preventDefault();
     setErr('');
+    setMsg('');
     try {
-      await apiFetch('/merchant/documents', {
-        method: 'POST',
+      await apiFetch('/merchant/me', {
+        method: 'PATCH',
         body: JSON.stringify({
-          docType,
-          documentNumber: docNum,
-          fileName: `${docType.toLowerCase()}.pdf`,
-          fileUrl: docUrl,
+          ...(fssaiValidUntil ? { fssaiValidUntil } : {}),
+          ...(contactPhone.trim() ? { contactPhone: contactPhone.trim() } : {}),
         }),
       });
-      setDocNum('');
-      setMsg('Verification document submitted for Admin review.');
+      setMsg('Store FSSAI & contact details saved.');
       await onReload();
     } catch (e2) {
-      setErr(e2 instanceof ApiError ? e2.message : 'Document submit failed');
+      setErr(e2 instanceof ApiError ? e2.message : 'Profile update failed');
+    }
+  };
+
+  const uploadPrivateDoc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!docFile) {
+      setErr('Please choose a PDF, JPEG, PNG, or WEBP document file to upload.');
+      return;
+    }
+    setErr('');
+    setMsg('');
+    try {
+      const formData = new FormData();
+      formData.append('docType', docType);
+      formData.append('documentNumber', docNum);
+      formData.append('file', docFile);
+
+      await apiUploadFormData('/merchant/documents/upload', formData);
+      setDocNum('');
+      setDocFile(null);
+      setMsg('Private KYC document uploaded securely for Admin review.');
+      await onReload();
+    } catch (e2) {
+      setErr(e2 instanceof ApiError ? e2.message : 'Document upload failed');
+    }
+  };
+
+  const viewPrivateDoc = async (docId: string) => {
+    setErr('');
+    try {
+      const blob = await fetchProtectedBlob(`/merchant/documents/${docId}/file`);
+      const url = URL.createObjectURL(blob);
+      window.open(url, '_blank', 'noopener,noreferrer');
+    } catch (e2) {
+      setErr(e2 instanceof ApiError ? e2.message : 'Unable to view document');
     }
   };
 
   const addStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     setErr('');
+    setMsg('');
     try {
       await apiFetch('/merchant/staff', {
         method: 'POST',
@@ -137,67 +155,68 @@ export function StoreSettingsPage({
         <div className="rounded-xl bg-red-50 p-3 text-xs text-red-700">{err}</div>
       )}
 
-      {/* Settlements */}
-      {settlements && (
-        <div className="rounded-2xl border border-stone-200 bg-white p-5">
-          <h2 className="text-base font-extrabold text-stone-900">
-            Settlements & Payout Ledger
-          </h2>
-          <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
-            <div className="rounded-xl bg-stone-50 p-3">
-              <div className="text-stone-500">Collected Gross</div>
-              <div className="mt-1 text-base font-extrabold">
-                {formatInr(settlements.summary.totalCollectedGrossPaise)}
-              </div>
-            </div>
-            <div className="rounded-xl bg-stone-50 p-3">
-              <div className="text-stone-500">Platform Fee (15%)</div>
-              <div className="mt-1 text-base font-extrabold">
-                {formatInr(settlements.summary.totalCommissionPaise)}
-              </div>
-            </div>
-            <div className="rounded-xl bg-emerald-50 p-3 text-emerald-950">
-              <div className="text-emerald-700">Unsettled Net Due</div>
-              <div className="mt-1 text-base font-extrabold">
-                {formatInr(settlements.summary.unsettledNetPaise)}
-              </div>
-            </div>
-            <div className="rounded-xl bg-stone-50 p-3">
-              <div className="text-stone-500">Settled to Date</div>
-              <div className="mt-1 text-base font-extrabold">
-                {formatInr(settlements.summary.settledNetPaise)}
-              </div>
-            </div>
-          </div>
-
-          {settlements.settlements.length > 0 && (
-            <div className="mt-3 space-y-1.5 text-xs">
-              {settlements.settlements.map((s) => (
-                <div
-                  key={s.id}
-                  className="flex justify-between rounded-lg border border-stone-100 p-2"
-                >
-                  <span className="font-mono">{s.payoutReference ?? s.id}</span>
-                  <span>{s.orderCount} orders</span>
-                  <span className="font-bold text-emerald-800">
-                    {formatInr(s.netPayoutPaise)} ({s.status})
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+      <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-950">
+        <strong>Direct Pickup Settlement Notice:</strong> Food-order commission and
+        payout settlements are retired. Customers pay food prices directly to your counter
+        via UPI, cash, or card during pickup. Dezzlr collects only its reservation fee online.
+      </div>
 
       {/* KYC Documents & Staff */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <div className="rounded-2xl border border-stone-200 bg-white p-5 space-y-3">
-          <h3 className="text-base font-extrabold">KYC & FSSAI Verification</h3>
-          <div className="text-xs text-stone-600">
-            Status: <strong>{profile.merchant.verificationStatus}</strong> ·{' '}
-            {profile.merchant.verificationNotes ?? 'No notes'}
+        <div className="space-y-4 rounded-2xl border border-stone-200 bg-white p-5">
+          <div>
+            <h3 className="text-base font-extrabold">KYC & FSSAI Verification</h3>
+            <div className="mt-1 text-xs text-stone-600">
+              KYC Status: <strong>{profile.merchant.verificationStatus}</strong> · FSSAI:{' '}
+              <strong>{profile.merchant.fssaiStatus}</strong> (License{' '}
+              {profile.merchant.fssaiLicenseNo})
+            </div>
+            {profile.merchant.verificationNotes && (
+              <div className="mt-1 text-xs text-stone-500">
+                Note: {profile.merchant.verificationNotes}
+              </div>
+            )}
           </div>
-          <form onSubmit={submitDoc} className="space-y-2 text-xs">
+
+          <form
+            onSubmit={updateFssaiContact}
+            className="grid grid-cols-1 gap-2 border-t border-stone-100 pt-3 text-xs sm:grid-cols-3"
+          >
+            <div>
+              <label className="font-semibold text-stone-600">FSSAI Valid Until</label>
+              <input
+                type="date"
+                value={fssaiValidUntil}
+                onChange={(e) => setFssaiValidUntil(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-stone-300 p-2"
+              />
+            </div>
+            <div>
+              <label className="font-semibold text-stone-600">Store Contact Phone</label>
+              <input
+                value={contactPhone}
+                onChange={(e) => setContactPhone(e.target.value)}
+                placeholder="+91..."
+                className="mt-1 w-full rounded-xl border border-stone-300 p-2"
+              />
+            </div>
+            <div className="flex items-end">
+              <button
+                type="submit"
+                className="w-full rounded-xl border border-stone-300 bg-stone-900 py-2 font-bold text-white"
+              >
+                Update Details
+              </button>
+            </div>
+          </form>
+
+          <form
+            onSubmit={uploadPrivateDoc}
+            className="space-y-2 border-t border-stone-100 pt-3 text-xs"
+          >
+            <div className="font-bold text-stone-700">
+              Upload Private Verification File (PDF, JPG, PNG, WEBP · Max 5MB)
+            </div>
             <select
               value={docType}
               onChange={(e) => setDocType(e.target.value)}
@@ -217,38 +236,47 @@ export function StoreSettingsPage({
               className="w-full rounded-xl border border-stone-300 p-2"
             />
             <input
+              type="file"
               required
-              value={docUrl}
-              onChange={(e) => setDocUrl(e.target.value)}
-              placeholder="Document URL"
+              accept=".pdf,image/jpeg,image/png,image/webp"
+              onChange={(e) => setDocFile(e.target.files?.[0] ?? null)}
               className="w-full rounded-xl border border-stone-300 p-2"
             />
             <button
               type="submit"
               className="rounded-xl bg-emerald-800 px-4 py-2 font-bold text-white"
             >
-              Submit KYC Document
+              Upload KYC Document
             </button>
           </form>
 
           <div className="space-y-1.5 border-t border-stone-100 pt-2 text-xs">
             {profile.documents.map((d) => (
-              <div key={d.id} className="flex justify-between">
+              <div key={d.id} className="flex items-center justify-between gap-2">
                 <span>
-                  {d.docType} ({d.documentNumber})
+                  {d.docType} ({d.documentNumber}) ·{' '}
+                  <span className="font-bold">{d.status}</span>
                 </span>
-                <span className="font-bold">{d.status}</span>
+                {d.hasPrivateFile && (
+                  <button
+                    type="button"
+                    onClick={() => void viewPrivateDoc(d.id)}
+                    className="rounded-lg border border-stone-300 px-2 py-0.5 text-[11px] font-semibold text-emerald-800"
+                  >
+                    View File
+                  </button>
+                )}
               </div>
             ))}
           </div>
         </div>
 
-        <div className="rounded-2xl border border-stone-200 bg-white p-5 space-y-3">
+        <div className="space-y-3 rounded-2xl border border-stone-200 bg-white p-5">
           <h3 className="text-base font-extrabold">Store Locations & Counter Staff</h3>
           <div className="space-y-1.5 text-xs">
             {profile.locations.map((l) => (
               <div key={l.id} className="rounded-lg bg-stone-50 p-2">
-                <strong>{l.name}</strong> — {l.addressLine1}, {l.neighborhood}
+                <strong>{l.name}</strong> — {l.addressLine1}, {l.neighborhood}, {l.city}
               </div>
             ))}
           </div>

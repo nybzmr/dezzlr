@@ -2,12 +2,14 @@ import crypto from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
+import { DOCUMENT_TYPES } from '@dezzlr/shared';
 import { hashPassword } from '../../common/crypto';
 import { Errors } from '../../common/errors';
+import { PrivateStorageService } from '../../common/storage.service';
 import { DatabaseService, pointWkt } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../auth/auth.types';
-import { createLocationSchema, submitDocumentSchema } from '@dezzlr/shared';
+import { createLocationSchema } from '@dezzlr/shared';
 
 export const createStaffSchema = z.object({
   email: z.string().email().max(190),
@@ -21,7 +23,13 @@ export const createStaffSchema = z.object({
 export const updateMerchantSchema = z.object({
   businessName: z.string().trim().min(2).max(160).optional(),
   legalName: z.string().trim().min(2).max(180).optional(),
-  payoutAccountMasked: z.string().trim().min(4).max(80).optional(),
+  contactPhone: z.string().trim().min(8).max(20).optional(),
+  fssaiValidUntil: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+});
+
+export const uploadDocFieldsSchema = z.object({
+  docType: z.enum(DOCUMENT_TYPES),
+  documentNumber: z.string().trim().min(3).max(80),
 });
 
 @Injectable()
@@ -29,6 +37,7 @@ export class MerchantsService {
   constructor(
     @Inject(DatabaseService) private readonly db: DatabaseService,
     @Inject(AuditService) private readonly audit: AuditService,
+    @Inject(PrivateStorageService) private readonly storage: PrivateStorageService,
   ) {}
 
   async resolveMerchantIdForUser(user: AuthUser): Promise<string> {
@@ -125,11 +134,12 @@ export class MerchantsService {
         legalName: m.legal_name,
         businessType: m.business_type,
         fssaiLicenseNo: m.fssai_license_no,
+        fssaiValidUntil: m.fssai_valid_until,
+        fssaiStatus: m.fssai_status,
         gstNo: m.gst_no,
+        contactPhone: m.contact_phone,
         verificationStatus: m.verification_status,
         verificationNotes: m.verification_notes,
-        commissionBps: Number(m.commission_bps),
-        payoutAccountMasked: m.payout_account_masked,
         verifiedAt: m.verified_at,
         createdAt: m.created_at,
       },
@@ -153,7 +163,9 @@ export class MerchantsService {
         docType: d.doc_type,
         documentNumber: d.document_number,
         fileName: d.file_name,
-        fileUrl: d.file_url,
+        mimeType: d.mime_type,
+        fileSizeBytes: d.file_size_bytes ? Number(d.file_size_bytes) : null,
+        hasPrivateFile: Boolean(d.storage_key),
         status: d.status,
         notes: d.notes,
         reviewedAt: d.reviewed_at,
@@ -190,10 +202,15 @@ export class MerchantsService {
       fields.push('legal_name = ?');
       params.push(input.legalName);
     }
-    if (input.payoutAccountMasked !== undefined) {
-      fields.push('payout_account_masked = ?');
-      params.push(input.payoutAccountMasked);
+    if (input.contactPhone !== undefined) {
+      fields.push('contact_phone = ?');
+      params.push(input.contactPhone);
     }
+    if (input.fssaiValidUntil !== undefined) {
+      fields.push('fssai_valid_until = ?');
+      params.push(input.fssaiValidUntil);
+    }
+
     if (fields.length > 0) {
       params.push(merchantId);
       await this.db.execute(
@@ -214,26 +231,36 @@ export class MerchantsService {
     return this.getMerchantDashboardProfile(user);
   }
 
-  async submitDocument(
+  async uploadPrivateDocument(
     user: AuthUser,
-    input: z.infer<typeof submitDocumentSchema>,
+    fields: z.infer<typeof uploadDocFieldsSchema>,
+    file: { originalname: string; mimetype: string; buffer: Buffer },
     meta?: { ip?: string; requestId?: string },
   ) {
     const merchantId = await this.resolveMerchantIdForUser(user);
-    const docId = crypto.randomUUID();
+    const saved = await this.storage.savePrivateDocument({
+      merchantId,
+      originalName: file.originalname,
+      declaredMimeType: file.mimetype,
+      buffer: file.buffer,
+    });
 
+    const docId = crypto.randomUUID();
     await this.db.withTransaction(async (conn) => {
       await conn.execute(
         `INSERT INTO merchant_documents
-          (id, merchant_id, doc_type, document_number, file_name, file_url, status)
-         VALUES (?, ?, ?, ?, ?, ?, 'PENDING')`,
+          (id, merchant_id, doc_type, document_number, file_name, storage_key, mime_type, file_size_bytes, sha256_hex, file_url, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'PENDING')`,
         [
           docId,
           merchantId,
-          input.docType,
-          input.documentNumber,
-          input.fileName,
-          input.fileUrl,
+          fields.docType,
+          fields.documentNumber,
+          file.originalname.slice(0, 180),
+          saved.storageKey,
+          saved.mimeType,
+          saved.fileSizeBytes,
+          saved.sha256Hex,
         ],
       );
 
@@ -251,10 +278,15 @@ export class MerchantsService {
         {
           actorUserId: user.id,
           actorRole: user.role,
-          action: 'MERCHANT_DOCUMENT_SUBMITTED',
+          action: 'MERCHANT_DOCUMENT_UPLOADED',
           entityType: 'merchant_document',
           entityId: docId,
-          after: { merchantId, docType: input.docType, documentNumber: input.documentNumber },
+          after: {
+            merchantId,
+            docType: fields.docType,
+            mimeType: saved.mimeType,
+            fileSizeBytes: saved.fileSizeBytes,
+          },
           ipAddress: meta?.ip,
           requestId: meta?.requestId,
         },
@@ -262,7 +294,32 @@ export class MerchantsService {
       );
     });
 
-    return { id: docId, status: 'PENDING' };
+    return {
+      id: docId,
+      docType: fields.docType,
+      documentNumber: fields.documentNumber,
+      mimeType: saved.mimeType,
+      fileSizeBytes: saved.fileSizeBytes,
+      status: 'PENDING',
+    };
+  }
+
+  async readMerchantDocumentBinary(user: AuthUser, docId: string) {
+    const merchantId = await this.resolveMerchantIdForUser(user);
+    const rows = await this.db.query<RowDataPacket[]>(
+      'SELECT * FROM merchant_documents WHERE id = ? AND merchant_id = ? LIMIT 1',
+      [docId, merchantId],
+    );
+    const doc = rows[0];
+    if (!doc || !doc.storage_key) {
+      throw Errors.notFound('DOCUMENT_NOT_FOUND', 'Document file not found');
+    }
+    const buffer = await this.storage.readPrivateDocument(String(doc.storage_key));
+    return {
+      buffer,
+      mimeType: String(doc.mime_type || 'application/octet-stream'),
+      fileName: String(doc.file_name || 'document'),
+    };
   }
 
   async createLocation(
@@ -391,12 +448,15 @@ export class MerchantsService {
            COUNT(*) AS total_orders,
            SUM(CASE WHEN status = 'COLLECTED' THEN 1 ELSE 0 END) AS collected_orders,
            SUM(CASE WHEN status = 'CONFIRMED' THEN 1 ELSE 0 END) AS pending_pickup_orders,
-           SUM(CASE WHEN status IN ('RESERVED', 'PAYMENT_PENDING') THEN 1 ELSE 0 END) AS active_reservations,
+           SUM(CASE WHEN status IN ('FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING') THEN 1 ELSE 0 END) AS active_holds,
            SUM(CASE WHEN status = 'EXPIRED' THEN 1 ELSE 0 END) AS expired_orders,
+           SUM(CASE WHEN status = 'MERCHANT_CANCELLED' THEN 1 ELSE 0 END) AS merchant_cancelled_orders,
            SUM(CASE WHEN status = 'REFUNDED' THEN 1 ELSE 0 END) AS refunded_orders,
-           COALESCE(SUM(CASE WHEN status IN ('CONFIRMED', 'COLLECTED') THEN subtotal_paise ELSE 0 END), 0) AS gross_revenue_paise,
-           COALESCE(SUM(CASE WHEN status IN ('CONFIRMED', 'COLLECTED') THEN platform_fee_paise ELSE 0 END), 0) AS commission_paise,
-           COALESCE(SUM(CASE WHEN status IN ('CONFIRMED', 'COLLECTED') THEN merchant_payout_paise ELSE 0 END), 0) AS net_payout_paise
+           COALESCE(SUM(CASE WHEN status = 'COLLECTED' THEN COALESCE(merchant_confirmed_amount_paise, food_subtotal_paise) ELSE 0 END), 0) AS direct_food_collected_paise,
+           COALESCE(SUM(CASE WHEN status = 'COLLECTED' AND merchant_confirmed_payment_method = 'UPI' THEN COALESCE(merchant_confirmed_amount_paise, food_subtotal_paise) ELSE 0 END), 0) AS direct_upi_paise,
+           COALESCE(SUM(CASE WHEN status = 'COLLECTED' AND merchant_confirmed_payment_method = 'CASH' THEN COALESCE(merchant_confirmed_amount_paise, food_subtotal_paise) ELSE 0 END), 0) AS direct_cash_paise,
+           COALESCE(SUM(CASE WHEN status = 'COLLECTED' AND merchant_confirmed_payment_method = 'CARD_OTHER' THEN COALESCE(merchant_confirmed_amount_paise, food_subtotal_paise) ELSE 0 END), 0) AS direct_card_other_paise,
+           COALESCE(SUM(CASE WHEN status IN ('CONFIRMED', 'COLLECTED') THEN food_subtotal_paise ELSE 0 END), 0) AS reserved_food_value_paise
          FROM orders
          WHERE merchant_id = ?`,
         [merchantId],
@@ -429,18 +489,24 @@ export class MerchantsService {
     const rescuedUnits = Number(inv.rescued_units ?? 0);
 
     return {
+      businessModel: 'RESERVATION_FEE_MARKETPLACE',
       orders: {
         totalOrders: Number(os.total_orders ?? 0),
         collectedOrders: Number(os.collected_orders ?? 0),
         pendingPickupOrders: Number(os.pending_pickup_orders ?? 0),
-        activeReservations: Number(os.active_reservations ?? 0),
+        activeReservations: Number(os.active_holds ?? 0),
         expiredOrders: Number(os.expired_orders ?? 0),
+        merchantCancelledOrders: Number(os.merchant_cancelled_orders ?? 0),
         refundedOrders: Number(os.refunded_orders ?? 0),
       },
-      financials: {
-        grossRevenuePaise: Number(os.gross_revenue_paise ?? 0),
-        commissionPaise: Number(os.commission_paise ?? 0),
-        netPayoutPaise: Number(os.net_payout_paise ?? 0),
+      directFoodCollection: {
+        merchantReportedCollectedPaise: Number(os.direct_food_collected_paise ?? 0),
+        upiConfirmedPaise: Number(os.direct_upi_paise ?? 0),
+        cashConfirmedPaise: Number(os.direct_cash_paise ?? 0),
+        cardOtherConfirmedPaise: Number(os.direct_card_other_paise ?? 0),
+        reservedFoodBasketValuePaise: Number(os.reserved_food_value_paise ?? 0),
+        disclaimer:
+          'Food proceeds are collected directly by your store at pickup (UPI/cash/card). Dezzlr never collects or holds food-order funds.',
       },
       inventory: {
         totalListings: Number(inv.total_listings ?? 0),
@@ -467,56 +533,30 @@ export class MerchantsService {
     };
   }
 
-  async getSettlements(user: AuthUser) {
+  /**
+   * Deprecated food-order settlement endpoint retained read-only for historical records.
+   */
+  async getHistoricalSettlementsDeprecated(user: AuthUser) {
     const merchantId = await this.resolveMerchantIdForUser(user);
-    const [settlementRows, pendingRows] = await Promise.all([
-      this.db.query<RowDataPacket[]>(
-        'SELECT * FROM merchant_settlements WHERE merchant_id = ? ORDER BY created_at DESC',
-        [merchantId],
-      ),
-      this.db.query<RowDataPacket[]>(
-        `SELECT
-           COUNT(*) AS order_count,
-           COALESCE(SUM(subtotal_paise), 0) AS gross_sales_paise,
-           COALESCE(SUM(platform_fee_paise), 0) AS commission_paise,
-           COALESCE(SUM(merchant_payout_paise), 0) AS net_payout_paise
-         FROM orders
-         WHERE merchant_id = ? AND status = 'COLLECTED'`,
-        [merchantId],
-      ),
-    ]);
-
-    const unsettled = (pendingRows[0] ?? {}) as Record<string, unknown>;
-    const settledSum = settlementRows.reduce(
-      (acc, r) => acc + Number(r.net_payout_paise),
-      0,
+    const settlementRows = await this.db.query<RowDataPacket[]>(
+      'SELECT * FROM merchant_settlements WHERE merchant_id = ? ORDER BY created_at DESC',
+      [merchantId],
     );
 
     return {
-      summary: {
-        totalCollectedGrossPaise: Number(unsettled.gross_sales_paise ?? 0),
-        totalCommissionPaise: Number(unsettled.commission_paise ?? 0),
-        totalEarnedNetPaise: Number(unsettled.net_payout_paise ?? 0),
-        settledNetPaise: settledSum,
-        unsettledNetPaise: Math.max(
-          0,
-          Number(unsettled.net_payout_paise ?? 0) - settledSum,
-        ),
-        collectedOrderCount: Number(unsettled.order_count ?? 0),
-      },
-      settlements: settlementRows.map((s) => ({
+      deprecated: true,
+      notice:
+        'Food-order settlements are retired. Customers pay food amounts directly to merchants at pickup; Dezzlr collects only its reservation fee.',
+      historicalSettlements: settlementRows.map((s) => ({
         id: s.id,
         periodStart: s.period_start,
         periodEnd: s.period_end,
         grossSalesPaise: Number(s.gross_sales_paise),
-        platformCommissionPaise: Number(s.platform_commission_paise),
-        refundsPaise: Number(s.refunds_paise),
         netPayoutPaise: Number(s.net_payout_paise),
         orderCount: Number(s.order_count),
         status: s.status,
         payoutReference: s.payout_reference,
         settledAt: s.settled_at,
-        createdAt: s.created_at,
       })),
     };
   }

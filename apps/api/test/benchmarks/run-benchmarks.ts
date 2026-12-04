@@ -42,6 +42,7 @@ async function main() {
     'audit_logs',
     'background_jobs',
     'food_listings',
+    'food_safety_incidents',
     'merchant_documents',
     'merchant_locations',
     'merchant_settlements',
@@ -53,6 +54,8 @@ async function main() {
     'orders',
     'payment_attempts',
     'payment_webhook_events',
+    'phone_verification_otps',
+    'push_tokens',
     'refresh_tokens',
     'refunds',
     'reviews',
@@ -61,9 +64,14 @@ async function main() {
   ]) {
     await conn.query(`TRUNCATE TABLE ${t}`);
   }
+  await conn.execute(
+    `UPDATE platform_settings
+     SET fee_percent_bps = 500, fee_min_paise = 500, fee_max_paise = 1500, tax_mode = 'UNCONFIGURED_PENDING_CA_REVIEW', tax_rate_bps = 0
+     WHERE id = 'default'`,
+  );
   await conn.query('SET FOREIGN_KEY_CHECKS = 1');
 
-  // Seed 25 merchants, 50 locations, and 500 active listings around Bengaluru
+  // Seed 25 merchants, 50 locations, and 500 active listings around Lakhimpur, UP (27.9462, 80.7787)
   const pw = hashPassword('BenchPass123!');
   const now = new Date();
   const pickupStart = new Date(now.getTime() - 600_000);
@@ -80,25 +88,25 @@ async function main() {
     const email = `bench-m-${m}@test.local`;
     if (m === 0) firstOwnerEmail = email;
     await conn.execute(
-      `INSERT INTO users (id, email, phone, password_hash, full_name, role, status)
-       VALUES (?, ?, '+919900000000', ?, ?, 'MERCHANT_OWNER', 'ACTIVE')`,
+      `INSERT INTO users (id, email, phone, phone_verified_at, password_hash, full_name, role, status)
+       VALUES (?, ?, '+919900000000', NOW(3), ?, ?, 'MERCHANT_OWNER', 'ACTIVE')`,
       [uid, email, pw, `Bench Owner ${m}`],
     );
     await conn.execute(
-      `INSERT INTO merchants (id, owner_user_id, business_name, business_type, fssai_license_no, verification_status, commission_bps)
-       VALUES (?, ?, ?, 'BAKERY', ?, 'VERIFIED', 1500)`,
-      [mid, uid, `Bench Bakery ${m}`, `11223344${m}`],
+      `INSERT INTO merchants (id, owner_user_id, business_name, business_type, fssai_license_no, fssai_valid_until, fssai_status, verification_status, commission_bps, is_demo_fixture)
+       VALUES (?, ?, ?, 'BAKERY', ?, '2028-12-31', 'VERIFIED', 'VERIFIED', 0, 1)`,
+      [mid, uid, `Bench Bakery ${m}`, `127240000${m}`],
     );
     merchantIds.push(mid);
 
     for (let l = 0; l < 2; l++) {
       const lid = crypto.randomUUID();
-      const lat = 12.92 + ((m * 2 + l) % 10) * 0.012;
-      const lng = 77.58 + Math.floor((m * 2 + l) / 10) * 0.015;
+      const lat = 27.91 + ((m * 2 + l) % 10) * 0.008;
+      const lng = 80.74 + Math.floor((m * 2 + l) / 10) * 0.01;
       await conn.execute(
         `INSERT INTO merchant_locations
           (id, merchant_id, name, address_line1, neighborhood, city, postal_code, lat, lng, location, pickup_instructions, is_active)
-         VALUES (?, ?, ?, '100ft Rd', 'Indiranagar', 'Bengaluru', '560038', ?, ?, ST_GeomFromText(?, 4326, 'axis-order=long-lat'), 'Counter', 1)`,
+         VALUES (?, ?, ?, 'Station Road', 'Sadar Bazar', 'Lakhimpur', '262701', ?, ?, ST_GeomFromText(?, 4326, 'axis-order=long-lat'), 'Counter', 1)`,
         [lid, mid, `Branch ${m}-${l}`, lat, lng, pointWkt(lng, lat)],
       );
       locationIds.push(lid);
@@ -120,9 +128,9 @@ async function main() {
         (id, merchant_id, location_id, title, description, category, listing_type, image_url,
          original_price_paise, discounted_price_paise, total_qty, available_qty, reserved_qty, collected_qty,
          max_per_order, pickup_start, pickup_end, prepared_at, best_before,
-         allergens_json, dietary_tags_json, storage_instructions, collection_instructions, status)
-       VALUES (?, ?, ?, ?, 'Fresh surplus batch', 'BAKERY', 'ITEM', 'https://images.unsplash.com/photo-1585478259715-876acc5be8eb?w=800',
-               30000, 14900, ?, ?, 0, 0, 5, ?, ?, ?, ?, '["GLUTEN"]', '["VEG"]', 'Cool dry place', 'Counter 1', 'ACTIVE')`,
+         allergens_json, dietary_tags_json, storage_instructions, collection_instructions, status, is_demo_fixture)
+       VALUES (?, ?, ?, ?, 'Fresh surplus batch', 'BAKERY', 'ITEM', '/assets/food-bakery.svg',
+               30000, 15000, ?, ?, 0, 0, 5, ?, ?, ?, ?, '["GLUTEN"]', '["VEG"]', 'Cool dry place', 'Counter 1', 'ACTIVE', 1)`,
       [
         flId,
         mid,
@@ -139,7 +147,7 @@ async function main() {
   }
 
   const [explainRows] = await conn.query<any[]>(
-    `EXPLAIN SELECT fl.id, ST_Distance_Sphere(ml.location, ST_GeomFromText('POINT(77.62 12.97)', 4326, 'axis-order=long-lat')) AS d
+    `EXPLAIN SELECT fl.id, ST_Distance_Sphere(ml.location, ST_GeomFromText('POINT(80.7787 27.9462)', 4326, 'axis-order=long-lat')) AS d
      FROM food_listings fl
      JOIN merchants m ON m.id = fl.merchant_id
      JOIN merchant_locations ml ON ml.id = fl.location_id
@@ -148,7 +156,7 @@ async function main() {
        AND fl.status = 'ACTIVE'
        AND fl.available_qty > 0
        AND fl.pickup_end > NOW(3)
-       AND MBRContains(ST_GeomFromText('POLYGON((77.57 12.92, 77.67 12.92, 77.67 13.02, 77.57 13.02, 77.57 12.92))', 4326, 'axis-order=long-lat'), ml.location)
+       AND MBRContains(ST_GeomFromText('POLYGON((80.72 27.90, 80.83 27.90, 80.83 27.99, 80.72 27.99, 80.72 27.90))', 4326, 'axis-order=long-lat'), ml.location)
      ORDER BY d ASC
      LIMIT 30`,
   );
@@ -162,10 +170,10 @@ async function main() {
   const address = app.getHttpServer().address() as { port: number };
   const baseUrl = `http://127.0.0.1:${address.port}/api/v1`;
 
-  // Warmup
-  await fetch(`${baseUrl}/discovery/listings?lat=12.97&lng=77.62&radiusKm=8&sort=distance`);
+  await fetch(
+    `${baseUrl}/discovery/listings?lat=27.9462&lng=80.7787&radiusKm=8&sort=distance`,
+  );
 
-  // 1. Discovery benchmark: 100 requests (concurrency 10)
   const discLatencies: number[] = [];
   const discStart = performance.now();
   for (let batch = 0; batch < 10; batch++) {
@@ -173,7 +181,7 @@ async function main() {
       Array.from({ length: 10 }, async () => {
         const t0 = performance.now();
         const r = await fetch(
-          `${baseUrl}/discovery/listings?lat=12.97&lng=77.62&radiusKm=8&sort=distance`,
+          `${baseUrl}/discovery/listings?lat=27.9462&lng=80.7787&radiusKm=8&sort=distance`,
         );
         if (r.status !== 200) throw new Error(`Discovery failed ${r.status}`);
         await r.json();
@@ -184,7 +192,6 @@ async function main() {
   const discTotalMs = performance.now() - discStart;
   discLatencies.sort((a, b) => a - b);
 
-  // Register 20 customers
   const custTokens: string[] = [];
   for (let c = 0; c < 20; c++) {
     const r = await fetch(`${baseUrl}/auth/register/customer`, {
@@ -200,7 +207,6 @@ async function main() {
     custTokens.push(body.accessToken);
   }
 
-  // 2. Reservation storm: 200 concurrent reservations for 20 units (across 2 waves of 100 within macOS backlog)
   const resLatencies: number[] = [];
   const resStart = performance.now();
   const resResults: Array<{ status: number; body: any }> = [];
@@ -233,7 +239,6 @@ async function main() {
   const succeededOrders = resResults.filter((r) => r.status === 201);
   const conflictedOrders = resResults.filter((r) => r.status === 409);
 
-  // Pay first succeeded order & storm 50 QR scans
   const firstOrderId = succeededOrders[0]!.body.id as string;
   const firstCustIdx = resResults.findIndex((r) => r.status === 201);
   const payResp = await fetch(`${baseUrl}/orders/${firstOrderId}/payment/simulate`, {
@@ -264,13 +269,19 @@ async function main() {
   const qrResults = await Promise.all(
     Array.from({ length: 50 }, async () => {
       const t0 = performance.now();
-      const r = await fetch(`${baseUrl}/merchant/qr/verify`, {
+      const r = await fetch(`${baseUrl}/merchant/qr/collect`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${ownerBody.accessToken}`,
         },
-        body: JSON.stringify({ qrToken: payBody.qrToken }),
+        body: JSON.stringify({
+          qrToken: payBody.qrToken,
+          offlinePaymentMethod: 'UPI',
+          confirmedAmountPaise: 15000,
+          paymentReceivedConfirmed: true,
+          foodHandedOverConfirmed: true,
+        }),
       });
       const b = await r.json();
       qrLatencies.push(performance.now() - t0);
@@ -282,15 +293,11 @@ async function main() {
 
   const qrCollected = qrResults.filter((x) => x.status === 200).length;
   const qrConflicts = qrResults.filter((x) => x.status === 409).length;
-  const qrOther = qrResults.filter((x) => x.status !== 200 && x.status !== 409);
-  if (qrOther.length > 0) {
-    console.error('Unexpected QR status sample:', qrOther[0]);
-  }
 
   console.log(
     JSON.stringify(
       {
-        dataset: { merchants: 25, locations: 50, listings: 500 },
+        dataset: { city: 'Lakhimpur', merchants: 25, locations: 50, listings: 500 },
         discovery: {
           requests: discLatencies.length,
           totalMs: Number(discTotalMs.toFixed(1)),

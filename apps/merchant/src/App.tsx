@@ -11,8 +11,11 @@ import {
 import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom';
 import {
   apiFetch,
+  bindMerchantSessionListener,
   getMerchantSession,
+  logoutMerchantSession,
   MerchantSession,
+  refreshMerchantCookie,
   setMerchantSession,
 } from './lib/api';
 import { AuthMerchantPage } from './pages/AuthMerchantPage';
@@ -22,10 +25,17 @@ import { ScannerOrdersPage } from './pages/ScannerOrdersPage';
 import { StoreSettingsPage } from './pages/StoreSettingsPage';
 
 export function App() {
+  const [bootstrapping, setBootstrapping] = useState(true);
   const [session, setSession] = useState<MerchantSession | null>(() =>
     getMerchantSession(),
   );
   const [profile, setProfile] = useState<any>(null);
+
+  useEffect(() => {
+    bindMerchantSessionListener((next) => setSession(next));
+    void refreshMerchantCookie().finally(() => setBootstrapping(false));
+    return () => bindMerchantSessionListener(() => {});
+  }, []);
 
   const loadProfile = async () => {
     if (!session) return;
@@ -40,6 +50,14 @@ export function App() {
   useEffect(() => {
     void loadProfile();
   }, [session]);
+
+  if (bootstrapping) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-stone-50 text-xs font-semibold text-stone-500">
+        Restoring merchant session...
+      </div>
+    );
+  }
 
   if (!session) {
     return (
@@ -78,7 +96,7 @@ export function App() {
                   {profile?.merchant?.businessName ?? 'Dezzlr Merchant'}
                 </div>
                 <div className="text-[11px] text-stone-500">
-                  {session.user.fullName} · {session.user.role}
+                  {session.user.fullName} · {session.user.role} · Direct-Pay Pickup Portal
                 </div>
               </div>
             </div>
@@ -95,15 +113,12 @@ export function App() {
               </NavLink>
               {session.user.role === 'MERCHANT_OWNER' && (
                 <NavLink to="/store" className={linkClass}>
-                  <Settings className="h-4 w-4" /> Store & Settlements
+                  <Settings className="h-4 w-4" /> Store, KYC & Staff
                 </NavLink>
               )}
               <button
                 type="button"
-                onClick={() => {
-                  setMerchantSession(null);
-                  setSession(null);
-                }}
+                onClick={() => void logoutMerchantSession()}
                 className="ml-2 inline-flex items-center gap-1 rounded-xl border border-stone-200 px-3 py-2 text-xs font-semibold text-stone-600 hover:bg-stone-100"
               >
                 <LogOut className="h-3.5 w-3.5" /> Logout
@@ -118,9 +133,9 @@ export function App() {
               <AlertCircle className="h-5 w-5 shrink-0 text-amber-600" />
               <div>
                 <strong>Account Verification Status: {verificationStatus}.</strong>{' '}
-                Upload your FSSAI / business registration documents in{' '}
-                <strong>Store & Settlements</strong>. Admin verification is required
-                before listings can go live.
+                Upload your FSSAI certificate and ID proof in{' '}
+                <strong>Store, KYC & Staff</strong>. Admin verification and active FSSAI
+                validity are required before listings can go live.
               </div>
             </div>
           )}

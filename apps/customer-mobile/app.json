@@ -1,0 +1,55 @@
+{
+  "expo": {
+    "name": "Dezzlr",
+    "slug": "dezzlr-customer",
+    "scheme": "dezzlr",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "backgroundColor": "#064e3b"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.dezzlr.customer",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "Dezzlr uses your approximate location optionally to find surplus food offers within walking or short driving distance."
+      }
+    },
+    "android": {
+      "package": "com.dezzlr.customer",
+      "adaptiveIcon": {
+        "backgroundColor": "#064e3b",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "POST_NOTIFICATIONS"
+      ],
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow Dezzlr to find surplus food offers nearby."
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#064e3b"
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

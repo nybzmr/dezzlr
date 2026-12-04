@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import mysql from 'mysql2/promise';
@@ -11,27 +14,29 @@ import { DatabaseService } from '../../src/database/database.service';
 import { runMigrations } from '../../src/database/migrator';
 import { JobsWorkerService } from '../../src/modules/jobs/jobs-worker.service';
 
-describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
+describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', () => {
   let app: INestApplication;
   let db: DatabaseService;
   let jobsWorker: JobsWorkerService;
   let adminToken: string;
   let config: ReturnType<typeof getAppConfig>;
+  let uploadTmpDir: string;
 
   const prefix = '/api/v1';
 
   beforeAll(async () => {
+    uploadTmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'dezzlr-it-uploads-'));
     process.env.NODE_ENV = 'test';
     process.env.DB_NAME = 'dezzlr_test';
     process.env.DB_POOL_SIZE = '40';
     process.env.JOB_WORKER_ENABLED = 'false';
     process.env.RESERVATION_TTL_SECONDS = '300';
     process.env.RESERVATION_EXPIRY_GRACE_SECONDS = '0';
+    process.env.PRIVATE_UPLOAD_DIR = uploadTmpDir;
 
     config = getAppConfig(true);
     await runMigrations(config);
 
-    // Wipe test database cleanly before suite
     const conn = await mysql.createConnection({
       host: config.DB_HOST,
       port: config.DB_PORT,
@@ -46,6 +51,7 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
         'audit_logs',
         'background_jobs',
         'food_listings',
+        'food_safety_incidents',
         'merchant_documents',
         'merchant_locations',
         'merchant_settlements',
@@ -57,6 +63,8 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
         'orders',
         'payment_attempts',
         'payment_webhook_events',
+        'phone_verification_otps',
+        'push_tokens',
         'refresh_tokens',
         'refunds',
         'reviews',
@@ -66,12 +74,22 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
       for (const t of tables) {
         await conn.query(`TRUNCATE TABLE ${t}`);
       }
+      // Restore default Lakhimpur / 5% [₹5..₹15] fee config cleanly
+      await conn.execute(
+        `UPDATE platform_settings
+         SET fee_percent_bps = 500,
+             fee_min_paise = 500,
+             fee_max_paise = 1500,
+             tax_mode = 'UNCONFIGURED_PENDING_CA_REVIEW',
+             tax_rate_bps = 0,
+             cancellation_refund_cutoff_minutes = 30
+         WHERE id = 'default'`,
+      );
       await conn.query('SET FOREIGN_KEY_CHECKS = 1');
 
-      // Seed test Admin
       await conn.execute(
-        `INSERT INTO users (id, email, phone, password_hash, full_name, role, status)
-         VALUES (?, 'admin@test.local', '+919900000001', ?, 'Test Admin', 'ADMIN', 'ACTIVE')`,
+        `INSERT INTO users (id, email, phone, phone_verified_at, password_hash, full_name, role, status)
+         VALUES (?, 'admin@test.local', '+919900000001', NOW(3), ?, 'Test Admin', 'ADMIN', 'ACTIVE')`,
         [crypto.randomUUID(), hashPassword('AdminTest123!')],
       );
     } finally {
@@ -100,9 +118,16 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
     if (app) {
       await app.close();
     }
+    if (uploadTmpDir) {
+      await fs.rm(uploadTmpDir, { recursive: true, force: true });
+    }
   });
 
-  async function registerVerifiedMerchant(tag: string, lat = 12.9784, lng = 77.6408) {
+  async function registerVerifiedMerchant(
+    tag: string,
+    lat = 27.9462,
+    lng = 80.7787,
+  ) {
     const regRes = await request(app.getHttpServer())
       .post(`${prefix}/auth/register/merchant`)
       .send({
@@ -112,16 +137,17 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
         phone: '+919800112233',
         businessName: `Bakery ${tag}`,
         businessType: 'BAKERY',
-        fssaiLicenseNo: `1122334455${tag.slice(0, 4)}`,
+        fssaiLicenseNo: `1272400000${tag.slice(0, 4)}`,
+        fssaiValidUntil: '2028-12-31',
         location: {
-          name: `Main Branch ${tag}`,
-          addressLine1: '100 Feet Road, Indiranagar',
-          neighborhood: 'Indiranagar',
-          city: 'Bengaluru',
-          postalCode: '560038',
+          name: `Sadar Bazar Branch ${tag}`,
+          addressLine1: 'Station Road, Sadar Bazar',
+          neighborhood: 'Sadar Bazar',
+          city: 'Lakhimpur',
+          postalCode: '262701',
           lat,
           lng,
-          pickupInstructions: 'Counter 1',
+          pickupInstructions: 'Counter 1 — pay food amount directly',
         },
       })
       .expect(201);
@@ -135,24 +161,34 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
       .expect(200);
     const locationId = meRes.body.locations[0].id as string;
 
-    await request(app.getHttpServer())
-      .post(`${prefix}/merchant/documents`)
+    // Upload private KYC PDF via multipart endpoint
+    const uploadRes = await request(app.getHttpServer())
+      .post(`${prefix}/merchant/documents/upload`)
       .set('Authorization', `Bearer ${token}`)
-      .send({
-        docType: 'FSSAI_LICENSE',
-        documentNumber: '11223344556677',
-        fileName: 'fssai.pdf',
-        fileUrl: 'https://files.dezzlr.local/fssai.pdf',
+      .field('docType', 'FSSAI_LICENSE')
+      .field('documentNumber', `FSSAI-${tag}`)
+      .attach('file', Buffer.from('%PDF-1.7\n%dezzlr-kyc\n', 'utf8'), {
+        filename: 'fssai-cert.pdf',
+        contentType: 'application/pdf',
       })
       .expect(201);
 
     await request(app.getHttpServer())
       .post(`${prefix}/admin/merchants/${merchantId}/verify`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ status: 'VERIFIED', notes: 'KYC checked' })
+      .send({
+        status: 'VERIFIED',
+        notes: 'FSSAI verified',
+        fssaiValidUntil: '2028-12-31',
+      })
       .expect(201);
 
-    return { token, merchantId, locationId };
+    return {
+      token,
+      merchantId,
+      locationId,
+      docId: uploadRes.body.id as string,
+    };
   }
 
   async function registerCustomer(tag: string) {
@@ -183,13 +219,13 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
       .set('Authorization', `Bearer ${merchantToken}`)
       .send({
         locationId,
-        title: 'Sourdough Boule',
+        title: 'Sadar Sourdough Boule',
         description: 'Freshly baked surplus country sourdough loaf',
         category: 'BAKERY',
         listingType: 'ITEM',
-        imageUrl: 'https://images.unsplash.com/photo-1585478259715-876acc5be8eb?w=800',
+        imageUrl: '/assets/food-bakery.svg',
         originalPricePaise: 30000,
-        discountedPricePaise: 14000,
+        discountedPricePaise: 15000, // ₹150 food price -> ₹8 reservation fee!
         totalQty: 5,
         maxPerOrder: 3,
         pickupStart: new Date(now - 10 * 60_000).toISOString(),
@@ -199,7 +235,8 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
         allergens: ['GLUTEN'],
         dietaryTags: ['VEG', 'VEGAN'],
         storageInstructions: 'Keep in dry paper bag',
-        collectionInstructions: 'Show QR at side window',
+        collectionInstructions: 'Show QR at side window and pay food balance via UPI/cash',
+        batchCode: 'BATCH-LMP-01',
         publishImmediately: true,
         ...overrides,
       })
@@ -207,7 +244,7 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
     return res.body;
   }
 
-  test('1. End-to-end journey: KYC gate -> publish -> spatial discover -> reserve -> pay -> QR collect -> review', async () => {
+  test('1. E2E reservation-fee workflow: KYC gate -> Lakhimpur discover -> FEE_PENDING -> pay fee ONLY -> 2-step QR inspect & offline collect -> review -> no settlements', async () => {
     const unverifiedReg = await request(app.getHttpServer())
       .post(`${prefix}/auth/register/merchant`)
       .send({
@@ -215,18 +252,19 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
         password: 'MerchantPass123!',
         fullName: 'Pending Owner',
         phone: '+919800009999',
-        businessName: 'Pending Cafe',
+        businessName: 'Pending Civil Lines Cafe',
         businessType: 'CAFE',
-        fssaiLicenseNo: '112200334455',
+        fssaiLicenseNo: '12724009990001',
+        fssaiValidUntil: '2028-12-31',
         location: {
-          name: 'Indiranagar Spot',
-          addressLine1: '12th Main Indiranagar',
-          neighborhood: 'Indiranagar',
-          city: 'Bengaluru',
-          postalCode: '560038',
-          lat: 12.9784,
-          lng: 77.6408,
-          pickupInstructions: 'Bar counter',
+          name: 'Civil Lines Spot',
+          addressLine1: 'Hospital Road, Civil Lines',
+          neighborhood: 'Civil Lines',
+          city: 'Lakhimpur',
+          postalCode: '262701',
+          lat: 27.951,
+          lng: 80.7815,
+          pickupInstructions: 'Counter desk',
         },
       })
       .expect(201);
@@ -239,6 +277,18 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
       .expect(200);
     const pendingLocId = pendingMe.body.locations[0].id as string;
 
+    // Legacy arbitrary public URL KYC submission must be rejected
+    await request(app.getHttpServer())
+      .post(`${prefix}/merchant/documents`)
+      .set('Authorization', `Bearer ${pendingToken}`)
+      .send({
+        docType: 'FSSAI_LICENSE',
+        documentNumber: '123456',
+        fileName: 'evil.pdf',
+        fileUrl: 'https://evil.example/evil.pdf',
+      })
+      .expect(400);
+
     // Unverified merchant cannot publish ACTIVE listing
     const now = Date.now();
     await request(app.getHttpServer())
@@ -249,7 +299,7 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
         title: 'Blocked Until Verified',
         description: 'Should fail until KYC approved',
         category: 'CAFE',
-        imageUrl: 'https://images.unsplash.com/photo-1528735602780-2552fd46c7af?w=800',
+        imageUrl: '/assets/food-cafe.svg',
         originalPricePaise: 20000,
         discountedPricePaise: 10000,
         totalQty: 5,
@@ -269,46 +319,61 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
     await request(app.getHttpServer())
       .post(`${prefix}/admin/merchants/${pendingMerchantId}/verify`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ status: 'VERIFIED', notes: 'Approved for E2E' })
+      .send({
+        status: 'VERIFIED',
+        notes: 'Approved for Lakhimpur E2E',
+        fssaiValidUntil: '2028-12-31',
+      })
       .expect(201);
 
-    // Merchant publishes listing now
+    // Publish ₹150 listing -> reservation fee should be ₹8 (800 paise)
     const listing = await publishListing(pendingToken, pendingLocId, {
       title: 'E2E Croissant Box',
+      discountedPricePaise: 15000,
       totalQty: 5,
       allergens: ['GLUTEN', 'DAIRY'],
     });
 
-    // Customer discovers nearby + allergen filter
+    // Customer discovers in Lakhimpur (using default coords & radius) + allergen exclusion
     const cust = await registerCustomer('e2e');
     const discOk = await request(app.getHttpServer())
-      .get(`${prefix}/discovery/listings?lat=12.9784&lng=77.6408&radiusKm=5&excludeAllergen=PEANUTS`)
+      .get(`${prefix}/discovery/listings?excludeAllergen=PEANUTS`)
       .expect(200);
-    expect(discOk.body.items.some((i: any) => i.id === listing.id)).toBe(true);
+    const found = discOk.body.items.find((i: any) => i.id === listing.id);
+    expect(found).toBeDefined();
+    expect(found.estimatedReservationFeePaise).toBe(800);
+    expect(found.estimatedPayAtPickupPaise).toBe(15000);
 
     const discFilteredOut = await request(app.getHttpServer())
-      .get(`${prefix}/discovery/listings?lat=12.9784&lng=77.6408&radiusKm=5&excludeAllergen=GLUTEN`)
+      .get(`${prefix}/discovery/listings?excludeAllergen=GLUTEN`)
       .expect(200);
     expect(discFilteredOut.body.items.some((i: any) => i.id === listing.id)).toBe(false);
 
-    // Customer reserves 2 units
+    // Reserve 1 unit (₹150 food price -> ₹8 reservation fee = 800 paise)
     const resOrder = await request(app.getHttpServer())
       .post(`${prefix}/reservations`)
       .set('Authorization', `Bearer ${cust.token}`)
       .send({
         locationId: pendingLocId,
-        items: [{ listingId: listing.id, quantity: 2 }],
+        items: [{ listingId: listing.id, quantity: 1 }],
       })
       .expect(201);
-    const orderId = resOrder.body.id as string;
-    expect(resOrder.body.status).toBe('RESERVED');
 
-    // Customer initiates & completes HMAC-verified Razorpay checkout
+    const orderId = resOrder.body.id as string;
+    expect(resOrder.body.status).toBe('FEE_PENDING');
+    expect(resOrder.body.foodSubtotalPaise).toBe(15000);
+    expect(resOrder.body.payAtPickupPaise).toBe(15000);
+    expect(resOrder.body.reservationFeePaise).toBe(800);
+    expect(resOrder.body.amountCollectedByDezzlrPaise).toBe(800);
+
+    // Payment gateway charges strictly ₹8 (800 paise) reservation fee, NEVER ₹150 food price!
     const initPay = await request(app.getHttpServer())
       .post(`${prefix}/orders/${orderId}/payment/initiate`)
       .set('Authorization', `Bearer ${cust.token}`)
       .send({ idempotencyKey: `idem-${orderId}` })
       .expect(201);
+    expect(initPay.body.amountPaise).toBe(800);
+    expect(initPay.body.payAtPickupPaise).toBe(15000);
 
     const gwPaymentId = `pay_e2e_${crypto.randomBytes(4).toString('hex')}`;
     const sig = hmacSha256Hex(
@@ -327,39 +392,87 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
       .expect(200);
 
     expect(verifyPay.body.status).toBe('CONFIRMED');
+    expect(verifyPay.body.payNowPaise).toBe(800);
+    expect(verifyPay.body.payAtPickupPaise).toBe(15000);
+    expect(verifyPay.body.dezzlrReceiptNumber).toMatch(/^DZ-FEE-/);
     expect(verifyPay.body.qrToken).toMatch(/^DZ1\./);
     const qrToken = verifyPay.body.qrToken as string;
 
-    // Merchant scans QR -> order marked COLLECTED
-    const scanRes = await request(app.getHttpServer())
-      .post(`${prefix}/merchant/qr/verify`)
+    // Step 1: Merchant inspects QR -> sees ₹150 due at store
+    const inspectRes = await request(app.getHttpServer())
+      .post(`${prefix}/merchant/qr/inspect`)
       .set('Authorization', `Bearer ${pendingToken}`)
       .send({ qrToken })
       .expect(200);
-    expect(scanRes.body.status).toBe('COLLECTED');
+    expect(inspectRes.body.foodPayableAtMerchantPaise).toBe(15000);
+    expect(inspectRes.body.reservationFeePaidPaise).toBe(800);
 
-    // Second scan fails with 409 Conflict
+    // Step 2: Merchant collection MUST fail without explicit offline payment confirmation + handover
     await request(app.getHttpServer())
-      .post(`${prefix}/merchant/qr/verify`)
+      .post(`${prefix}/merchant/qr/collect`)
       .set('Authorization', `Bearer ${pendingToken}`)
       .send({ qrToken })
+      .expect(400);
+
+    // Merchant confirms UPI ₹150 direct payment & handover -> COLLECTED
+    const collectRes = await request(app.getHttpServer())
+      .post(`${prefix}/merchant/qr/collect`)
+      .set('Authorization', `Bearer ${pendingToken}`)
+      .send({
+        qrToken,
+        offlinePaymentMethod: 'UPI',
+        confirmedAmountPaise: 15000,
+        paymentReceivedConfirmed: true,
+        foodHandedOverConfirmed: true,
+        paymentReference: 'UPI-E2E-1234',
+      })
+      .expect(200);
+    expect(collectRes.body.status).toBe('COLLECTED');
+    expect(collectRes.body.merchantPaymentStatus).toBe('CONFIRMED_BY_MERCHANT');
+    expect(collectRes.body.offlinePaymentMethod).toBe('UPI');
+    expect(collectRes.body.merchantConfirmedAmountPaise).toBe(15000);
+
+    // Second QR collection fails with 409 Conflict
+    await request(app.getHttpServer())
+      .post(`${prefix}/merchant/qr/collect`)
+      .set('Authorization', `Bearer ${pendingToken}`)
+      .send({
+        qrToken,
+        offlinePaymentMethod: 'CASH',
+        confirmedAmountPaise: 15000,
+        paymentReceivedConfirmed: true,
+        foodHandedOverConfirmed: true,
+      })
       .expect(409);
 
     // Customer submits review
     const reviewRes = await request(app.getHttpServer())
       .post(`${prefix}/reviews`)
       .set('Authorization', `Bearer ${cust.token}`)
-      .send({ orderId, rating: 5, comment: 'Warm and crisp pastries!' })
+      .send({ orderId, rating: 5, comment: 'Warm pastries and smooth direct UPI pickup!' })
       .expect(201);
     expect(reviewRes.body.locationAvgRating).toBe(5);
 
-    // Analytics & inventory check
+    // Merchant analytics reflects direct food collection (NOT payouts)
     const analytics = await request(app.getHttpServer())
       .get(`${prefix}/merchant/analytics`)
       .set('Authorization', `Bearer ${pendingToken}`)
       .expect(200);
-    expect(analytics.body.orders.collectedOrders).toBe(1);
-    expect(analytics.body.inventory.rescuedUnits).toBe(2);
+    expect(analytics.body.businessModel).toBe('RESERVATION_FEE_MARKETPLACE');
+    expect(analytics.body.directFoodCollection.merchantReportedCollectedPaise).toBe(15000);
+    expect(analytics.body.directFoodCollection.upiConfirmedPaise).toBe(15000);
+    expect(analytics.body.inventory.rescuedUnits).toBe(1);
+
+    // Food-order settlement generation is permanently retired (410 Gone) & 0 settlement rows created
+    await request(app.getHttpServer())
+      .post(`${prefix}/admin/settlements/generate`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(410);
+
+    const [settlementCountRow] = await db.query<any[]>(
+      'SELECT COUNT(*) AS cnt FROM merchant_settlements',
+    );
+    expect(Number(settlementCountRow.cnt)).toBe(0);
   });
 
   test('2. High concurrency reservations: 80 concurrent buyers vs 5 units yields 0 oversell', async () => {
@@ -370,7 +483,6 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
       maxPerOrder: 1,
     });
 
-    // Create 10 distinct customers and fire 80 simultaneous reservation requests
     const customers = await Promise.all(
       Array.from({ length: 10 }, (_, idx) => registerCustomer(`cr-${idx}`)),
     );
@@ -401,10 +513,11 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
     expect(row.status).toBe('SOLD_OUT');
   });
 
-  test('3. High concurrency QR scans: 35 simultaneous scans -> exactly 1 collected, 34 rejected', async () => {
+  test('3. High concurrency QR scans: 35 simultaneous collects -> 1 collected, 34 rejected', async () => {
     const merchant = await registerVerifiedMerchant('conc-qr');
     const listing = await publishListing(merchant.token, merchant.locationId, {
       title: 'Single-Use QR Item',
+      discountedPricePaise: 20000, // ₹200 -> ₹10 fee
       totalQty: 3,
     });
     const cust = await registerCustomer('cqr');
@@ -417,6 +530,7 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
         items: [{ listingId: listing.id, quantity: 1 }],
       })
       .expect(201);
+    expect(res.body.reservationFeePaise).toBe(1000);
 
     const simPay = await request(app.getHttpServer())
       .post(`${prefix}/orders/${res.body.id}/payment/simulate`)
@@ -428,34 +542,56 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
     const scanResponses = await Promise.all(
       Array.from({ length: 35 }, () =>
         request(app.getHttpServer())
-          .post(`${prefix}/merchant/qr/verify`)
+          .post(`${prefix}/merchant/qr/collect`)
           .set('Authorization', `Bearer ${merchant.token}`)
-          .send({ qrToken }),
+          .send({
+            qrToken,
+            offlinePaymentMethod: 'CASH',
+            confirmedAmountPaise: 20000,
+            paymentReceivedConfirmed: true,
+            foodHandedOverConfirmed: true,
+          }),
       ),
     );
 
-    const collected = scanResponses.filter((r) => r.status === 200);
-    const alreadyUsed = scanResponses.filter((r) => r.status === 409);
-    expect(collected.length).toBe(1);
-    expect(alreadyUsed.length).toBe(34);
+    expect(scanResponses.filter((r) => r.status === 200).length).toBe(1);
+    expect(scanResponses.filter((r) => r.status === 409).length).toBe(34);
   });
 
-  test('4. Cross-merchant and location-scoped staff isolation', async () => {
+  test('4. Cross-merchant, location-scoped staff, and private KYC document isolation', async () => {
     const m1 = await registerVerifiedMerchant('iso-1');
     const m2 = await registerVerifiedMerchant('iso-2');
 
-    // Add second location to m1 and staff scoped strictly to location 1
+    // Merchant 2 MUST NOT download Merchant 1's private KYC document
+    await request(app.getHttpServer())
+      .get(`${prefix}/merchant/documents/${m1.docId}/file`)
+      .set('Authorization', `Bearer ${m2.token}`)
+      .expect(404);
+
+    // Owner and Admin CAN download Merchant 1's private KYC PDF
+    const ownDoc = await request(app.getHttpServer())
+      .get(`${prefix}/merchant/documents/${m1.docId}/file`)
+      .set('Authorization', `Bearer ${m1.token}`)
+      .expect(200);
+    expect(ownDoc.headers['content-type']).toContain('application/pdf');
+
+    await request(app.getHttpServer())
+      .get(`${prefix}/admin/documents/${m1.docId}/file`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+
+    // Add second Lakhimpur location to m1 and staff scoped strictly to location 1
     const loc2Res = await request(app.getHttpServer())
       .post(`${prefix}/merchant/locations`)
       .set('Authorization', `Bearer ${m1.token}`)
       .send({
-        name: 'Koramangala Branch',
-        addressLine1: '80 Feet Road',
-        neighborhood: 'Koramangala',
-        city: 'Bengaluru',
-        postalCode: '560034',
-        lat: 12.9352,
-        lng: 77.6245,
+        name: 'Gola Gokaran Nath Road Branch',
+        addressLine1: 'Gola Road',
+        neighborhood: 'LRP Crossing',
+        city: 'Lakhimpur',
+        postalCode: '262701',
+        lat: 27.9438,
+        lng: 80.7642,
         pickupInstructions: 'Side desk',
       })
       .expect(201);
@@ -479,11 +615,17 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
       .expect(200);
     const loc1StaffToken = staffLogin.body.accessToken as string;
 
-    const listingLoc2 = await publishListing(m1.token, loc2Id, { title: 'Loc2 Cake', totalQty: 2 });
+    const listingLoc2 = await publishListing(m1.token, loc2Id, {
+      title: 'Loc2 Cake',
+      totalQty: 2,
+    });
     const cust = await registerCustomer('iso-c');
 
-    // Rule #2: Cannot combine items across two locations in one order
-    const listingLoc1 = await publishListing(m1.token, m1.locationId, { title: 'Loc1 Bread', totalQty: 2 });
+    // Cannot combine items across two locations in one reservation
+    const listingLoc1 = await publishListing(m1.token, m1.locationId, {
+      title: 'Loc1 Bread',
+      totalQty: 2,
+    });
     await request(app.getHttpServer())
       .post(`${prefix}/reservations`)
       .set('Authorization', `Bearer ${cust.token}`)
@@ -511,37 +653,85 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
       .send({ outcome: 'success' })
       .expect(200);
 
-    // Merchant 2 cannot scan Merchant 1's QR
+    // Merchant 2 cannot inspect or collect Merchant 1's QR
     await request(app.getHttpServer())
-      .post(`${prefix}/merchant/qr/verify`)
+      .post(`${prefix}/merchant/qr/collect`)
       .set('Authorization', `Bearer ${m2.token}`)
-      .send({ qrToken: paid.body.qrToken })
+      .send({
+        qrToken: paid.body.qrToken,
+        offlinePaymentMethod: 'UPI',
+        confirmedAmountPaise: 15000,
+        paymentReceivedConfirmed: true,
+        foodHandedOverConfirmed: true,
+      })
       .expect(403);
 
-    // Location 1 staff cannot scan Location 2's QR
+    // Location 1 staff cannot collect Location 2's QR
     await request(app.getHttpServer())
-      .post(`${prefix}/merchant/qr/verify`)
+      .post(`${prefix}/merchant/qr/collect`)
       .set('Authorization', `Bearer ${loc1StaffToken}`)
-      .send({ qrToken: paid.body.qrToken })
+      .send({
+        qrToken: paid.body.qrToken,
+        offlinePaymentMethod: 'UPI',
+        confirmedAmountPaise: 15000,
+        paymentReceivedConfirmed: true,
+        foodHandedOverConfirmed: true,
+      })
       .expect(403);
 
-    // Merchant 1 owner CAN scan Location 2's QR
+    // Merchant 1 owner CAN collect Location 2's QR
     await request(app.getHttpServer())
-      .post(`${prefix}/merchant/qr/verify`)
+      .post(`${prefix}/merchant/qr/collect`)
       .set('Authorization', `Bearer ${m1.token}`)
-      .send({ qrToken: paid.body.qrToken })
+      .send({
+        qrToken: paid.body.qrToken,
+        offlinePaymentMethod: 'UPI',
+        confirmedAmountPaise: 15000,
+        paymentReceivedConfirmed: true,
+        foodHandedOverConfirmed: true,
+      })
       .expect(200);
   });
 
-  test('5. Reservation expiry via SKIP LOCKED worker releases inventory back to ACTIVE', async () => {
-    const merchant = await registerVerifiedMerchant('exp');
+  test('5. Reservation expiry, payment failure release, customer cancellation & merchant unsafe-food refund flows', async () => {
+    const merchant = await registerVerifiedMerchant('cancel');
     const listing = await publishListing(merchant.token, merchant.locationId, {
-      title: 'Expiring Hold Tart',
-      totalQty: 2,
+      title: 'Refund & Expiry Tart',
+      originalPricePaise: 60000,
+      discountedPricePaise: 30000, // ₹300 -> capped at ₹15 fee (1500 paise)
+      totalQty: 4,
+      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
+      pickupEnd: new Date(Date.now() + 5 * 3600_000).toISOString(),
+      bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
-    const cust = await registerCustomer('exp-c');
+    const cust = await registerCustomer('cancel-c');
 
-    const res = await request(app.getHttpServer())
+    // 5a: Payment failure releases inventory immediately
+    const failOrder = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        locationId: merchant.locationId,
+        items: [{ listingId: listing.id, quantity: 1 }],
+      })
+      .expect(201);
+    expect(failOrder.body.reservationFeePaise).toBe(1500);
+
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${failOrder.body.id}/payment/simulate`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ outcome: 'failure' })
+      .expect(200);
+
+    const [afterFail] = await db.query<any[]>(
+      'SELECT available_qty, reserved_qty FROM food_listings WHERE id = ?',
+      [listing.id],
+    );
+    expect(Number(afterFail.available_qty)).toBe(4);
+    expect(Number(afterFail.reserved_qty)).toBe(0);
+
+    // 5b: Expiry worker releases unpaid hold
+    const expOrder = await request(app.getHttpServer())
       .post(`${prefix}/reservations`)
       .set('Authorization', `Bearer ${cust.token}`)
       .send({
@@ -550,42 +740,99 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
       })
       .expect(201);
 
-    const [soldOutRow] = await db.query<any[]>(
-      'SELECT available_qty, reserved_qty, status FROM food_listings WHERE id = ?',
-      [listing.id],
-    );
-    expect(Number(soldOutRow.available_qty)).toBe(0);
-    expect(soldOutRow.status).toBe('SOLD_OUT');
-
-    // Fast-forward DB deadline to simulate 5 minutes elapsing
     await db.execute(
       'UPDATE orders SET reservation_expires_at = DATE_SUB(NOW(3), INTERVAL 5 SECOND) WHERE id = ?',
-      [res.body.id],
+      [expOrder.body.id],
     );
     await db.execute(
-      "UPDATE background_jobs SET run_at = DATE_SUB(NOW(3), INTERVAL 5 SECOND) WHERE dedupe_key = ?",
-      [`expire:${res.body.id}`],
+      'UPDATE background_jobs SET run_at = DATE_SUB(NOW(3), INTERVAL 5 SECOND) WHERE dedupe_key = ?',
+      [`expire:${expOrder.body.id}`],
     );
 
-    const processed = await jobsWorker.runOnce();
-    expect(processed).toBeGreaterThanOrEqual(1);
+    await jobsWorker.runOnce();
+    const [expOrderRow] = await db.query<any[]>(
+      'SELECT status FROM orders WHERE id = ?',
+      [expOrder.body.id],
+    );
+    expect(expOrderRow.status).toBe('EXPIRED');
 
-    const [restoredRow] = await db.query<any[]>(
-      'SELECT available_qty, reserved_qty, status FROM food_listings WHERE id = ?',
+    // 5c: Customer cancels before 30-min cutoff -> fee refund queued & processed
+    const custCancelOrder = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        locationId: merchant.locationId,
+        items: [{ listingId: listing.id, quantity: 1 }],
+      })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${custCancelOrder.body.id}/payment/simulate`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ outcome: 'success' })
+      .expect(200);
+
+    const cancelRes = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${custCancelOrder.body.id}/cancel`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .expect(201);
+    expect(cancelRes.body.refundEligible).toBe(true);
+
+    await jobsWorker.runOnce();
+    const [cancelledRefunded] = await db.query<any[]>(
+      'SELECT status, reservation_fee_payment_status FROM orders WHERE id = ?',
+      [custCancelOrder.body.id],
+    );
+    expect(cancelledRefunded.status).toBe('REFUNDED');
+    expect(cancelledRefunded.reservation_fee_payment_status).toBe('REFUNDED');
+
+    // 5d: Merchant stops collection for unsafeFood -> refunds fee, blocks listing, logs incident
+    const unsafeOrder = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        locationId: merchant.locationId,
+        items: [{ listingId: listing.id, quantity: 1 }],
+      })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${unsafeOrder.body.id}/payment/simulate`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ outcome: 'success' })
+      .expect(200);
+
+    const unsafeRes = await request(app.getHttpServer())
+      .post(`${prefix}/merchant/orders/${unsafeOrder.body.id}/cancel`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .send({
+        reason: 'Warm tray found out of cold holding temperature',
+        unsafeFood: true,
+      })
+      .expect(201);
+    expect(unsafeRes.body.status).toBe('REFUND_REQUIRED');
+    expect(unsafeRes.body.refundQueued).toBe(true);
+    const [safetyEvent] = await db.query<any[]>(
+      "SELECT to_status FROM order_events WHERE order_id = ? AND to_status = 'FOOD_SAFETY_BLOCKED'",
+      [unsafeOrder.body.id],
+    );
+    expect(safetyEvent?.to_status).toBe('FOOD_SAFETY_BLOCKED');
+
+    const [blockedListing] = await db.query<any[]>(
+      'SELECT status FROM food_listings WHERE id = ?',
       [listing.id],
     );
-    expect(Number(restoredRow.available_qty)).toBe(2);
-    expect(Number(restoredRow.reserved_qty)).toBe(0);
-    expect(restoredRow.status).toBe('ACTIVE');
+    expect(blockedListing.status).toBe('MODERATED_BLOCKED');
 
-    const [orderRow] = await db.query<any[]>(
+    await jobsWorker.runOnce();
+    const [unsafeRefunded] = await db.query<any[]>(
       'SELECT status FROM orders WHERE id = ?',
-      [res.body.id],
+      [unsafeOrder.body.id],
     );
-    expect(orderRow.status).toBe('EXPIRED');
+    expect(unsafeRefunded.status).toBe('REFUNDED');
   });
 
-  test('6. Duplicate webhooks, invalid webhook signature & delayed capture auto-refund', async () => {
+  test('6. Duplicate webhooks, delayed capture auto-refund & unsupported job type dead-lettering', async () => {
     const merchant = await registerVerifiedMerchant('wh');
     const listing = await publishListing(merchant.token, merchant.locationId, {
       title: 'Webhook Resilience Bag',
@@ -593,7 +840,6 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
     });
     const cust = await registerCustomer('wh-c');
 
-    // 6a: Duplicate webhook storm
     const res1 = await request(app.getHttpServer())
       .post(`${prefix}/reservations`)
       .set('Authorization', `Bearer ${cust.token}`)
@@ -626,7 +872,6 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
     const raw = JSON.stringify(webhookBody);
     const validSig = hmacSha256Hex(config.RAZORPAY_WEBHOOK_SECRET, raw);
 
-    // Invalid signature rejected
     await request(app.getHttpServer())
       .post(`${prefix}/payments/webhooks/razorpay`)
       .set('X-Razorpay-Signature', 'tampered_sig')
@@ -634,7 +879,6 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
       .send(webhookBody)
       .expect(401);
 
-    // 10 concurrent identical webhooks -> 1 processed, 9 deduplicated
     const whResponses = await Promise.all(
       Array.from({ length: 10 }, () =>
         request(app.getHttpServer())
@@ -646,12 +890,10 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
       ),
     );
     expect(whResponses.every((r) => r.status === 200)).toBe(true);
-    const nonDupes = whResponses.filter((r) => r.body.deduplicated === false);
-    const dupes = whResponses.filter((r) => r.body.deduplicated === true);
-    expect(nonDupes.length).toBe(1);
-    expect(dupes.length).toBe(9);
+    expect(whResponses.filter((r) => r.body.deduplicated === false).length).toBe(1);
+    expect(whResponses.filter((r) => r.body.deduplicated === true).length).toBe(9);
 
-    // 6b: Delayed capture arriving AFTER reservation already expired -> AUTO_REFUND without oversell
+    // Delayed capture arriving AFTER reservation already expired -> AUTO_REFUND fee
     const res2 = await request(app.getHttpServer())
       .post(`${prefix}/reservations`)
       .set('Authorization', `Bearer ${cust.token}`)
@@ -674,12 +916,88 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
       [res2.body.id],
     );
     expect(refundedOrder.status).toBe('REFUNDED');
+
+    // Unsupported job type MUST fail & dead-letter (never silently succeed)
+    const badJobId = crypto.randomUUID();
+    await db.execute(
+      `INSERT INTO background_jobs (id, job_type, payload_json, status, attempts, max_attempts, run_at)
+       VALUES (?, 'NOTIFY_USER', '{}', 'PENDING', 0, 1, NOW(3))`,
+      [badJobId],
+    );
+    await expect(
+      jobsWorker.executeJob('NON_EXISTENT_JOB', {}),
+    ).rejects.toThrow(/Unsupported job type/);
+
+    await jobsWorker.runOnce();
+    const [deadRow] = await db.query<any[]>(
+      'SELECT status, last_error FROM background_jobs WHERE id = ?',
+      [badJobId],
+    );
+    expect(deadRow.status).toBe('DEAD_LETTER');
+    expect(String(deadRow.last_error)).toContain('incomplete');
   });
 
-  test('7. Refresh token rotation and reuse detection revokes compromised token family', async () => {
-    const cust = await registerCustomer('rt');
-    const r1 = cust.refreshToken;
+  test('7. Admin fee config snapshot isolation, phone OTP verification, refresh token rotation & rate limiting', async () => {
+    const merchant = await registerVerifiedMerchant('cfg');
+    const listing = await publishListing(merchant.token, merchant.locationId, {
+      title: 'Dynamic Fee Snapshot Bag',
+      discountedPricePaise: 20000, // ₹200
+      totalQty: 5,
+    });
+    const cust = await registerCustomer('cfg-c');
 
+    // Phone OTP verification
+    const otpReq = await request(app.getHttpServer())
+      .post(`${prefix}/auth/phone/request-otp`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ phone: '+919876543210' })
+      .expect(201);
+    expect(otpReq.body.devOtpPreview).toMatch(/^\d{6}$/);
+
+    const otpVerify = await request(app.getHttpServer())
+      .post(`${prefix}/auth/phone/verify-otp`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ phone: '+919876543210', otp: otpReq.body.devOtpPreview })
+      .expect(200);
+    expect(otpVerify.body.phoneVerified).toBe(true);
+
+    // Reservation 1 under 5% -> ₹10 (1000 paise)
+    const order1 = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        locationId: merchant.locationId,
+        items: [{ listingId: listing.id, quantity: 1 }],
+      })
+      .expect(201);
+    expect(order1.body.reservationFeePaise).toBe(1000);
+
+    // Admin updates fee to 10% (1000 bps) min ₹10 max ₹25
+    await request(app.getHttpServer())
+      .patch(`${prefix}/admin/settings`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ feePercentBps: 1000, feeMinPaise: 1000, feeMaxPaise: 2500 })
+      .expect(200);
+
+    // Reservation 2 gets new fee ₹20 (2000 paise); Reservation 1 keeps snapshot ₹10
+    const order2 = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        locationId: merchant.locationId,
+        items: [{ listingId: listing.id, quantity: 1 }],
+      })
+      .expect(201);
+    expect(order2.body.reservationFeePaise).toBe(2000);
+
+    const order1Reload = await request(app.getHttpServer())
+      .get(`${prefix}/orders/${order1.body.id}`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .expect(200);
+    expect(order1Reload.body.reservationFeePaise).toBe(1000);
+
+    // Refresh token rotation + reuse revocation
+    const r1 = cust.refreshToken;
     const refreshRes = await request(app.getHttpServer())
       .post(`${prefix}/auth/refresh`)
       .send({ refreshToken: r1 })
@@ -687,16 +1005,27 @@ describe('Dezzlr Marketplace Integration & Concurrency Suite', () => {
     const r2 = refreshRes.body.refreshToken as string;
     expect(r2).not.toBe(r1);
 
-    // Replaying revoked R1 triggers family revocation
     await request(app.getHttpServer())
       .post(`${prefix}/auth/refresh`)
       .send({ refreshToken: r1 })
       .expect(401);
-
-    // Even R2 is now revoked!
     await request(app.getHttpServer())
       .post(`${prefix}/auth/refresh`)
       .send({ refreshToken: r2 })
       .expect(401);
+
+    // Rate limiting enforcement check (with explicit test header)
+    let hit429 = false;
+    for (let i = 0; i < config.RATE_LIMIT_AUTH_PER_MIN + 2; i++) {
+      const rlRes = await request(app.getHttpServer())
+        .post(`${prefix}/auth/login`)
+        .set('x-enforce-rate-limit', 'true')
+        .send({ email: 'nonexistent@test.local', password: 'bad' });
+      if (rlRes.status === 429) {
+        hit429 = true;
+        break;
+      }
+    }
+    expect(hit429).toBe(true);
   });
 });

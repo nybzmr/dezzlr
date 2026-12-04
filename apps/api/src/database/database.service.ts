@@ -25,6 +25,12 @@ export class DatabaseService implements OnModuleDestroy {
       dateStrings: false,
       multipleStatements: false,
       allowPublicKeyRetrieval: true,
+      ssl:
+        cfg.DB_SSL_MODE === 'required'
+          ? { rejectUnauthorized: true }
+          : cfg.DB_SSL_MODE === 'preferred'
+            ? { rejectUnauthorized: false }
+            : undefined,
     });
     this.pool.on('connection', (connection) => {
       connection.query("SET time_zone = '+00:00'");

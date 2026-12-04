@@ -4,17 +4,21 @@ import { z } from 'zod';
 import {
   ALLERGENS,
   calculateDiscountPercent,
+  calculateReservationFee,
   DIETARY_TAGS,
   LISTING_CATEGORIES,
   LISTING_TYPES,
 } from '@dezzlr/shared';
 import { Errors } from '../../common/errors';
-import { DatabaseService, pointWkt } from '../../database/database.service';
+import { AppConfig } from '../../config/env';
+import { APP_CONFIG, DatabaseService, pointWkt } from '../../database/database.service';
+import { PlatformSettingsService } from '../platform/platform-settings.service';
 
 export const discoveryQuerySchema = z.object({
-  lat: z.coerce.number().min(-90).max(90).default(12.9756),
-  lng: z.coerce.number().min(-180).max(180).default(77.61),
-  radiusKm: z.coerce.number().min(0.5).max(50).default(10),
+  lat: z.coerce.number().min(-90).max(90).optional(),
+  lng: z.coerce.number().min(-180).max(180).optional(),
+  radiusKm: z.coerce.number().min(0.5).max(50).optional(),
+  city: z.string().trim().max(80).optional(),
   q: z.string().trim().max(100).optional(),
   category: z.enum(LISTING_CATEGORIES).optional(),
   listingType: z.enum(LISTING_TYPES).optional(),
@@ -56,24 +60,40 @@ function parseJsonArray(val: unknown): string[] {
 
 @Injectable()
 export class DiscoveryService {
-  constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
+  constructor(
+    @Inject(DatabaseService) private readonly db: DatabaseService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(PlatformSettingsService) private readonly settings: PlatformSettingsService,
+  ) {}
 
   async searchListings(query: DiscoveryQuery) {
-    const polygon = boundingPolygonWkt(query.lat, query.lng, query.radiusKm);
-    const originPoint = pointWkt(query.lng, query.lat);
-    const radiusMeters = query.radiusKm * 1000;
+    const feeConfig = await this.settings.getSettings();
+    const lat = query.lat ?? this.config.DEFAULT_LAT;
+    const lng = query.lng ?? this.config.DEFAULT_LNG;
+    const radiusKm = query.radiusKm ?? this.config.DEFAULT_RADIUS_KM;
+
+    const polygon = boundingPolygonWkt(lat, lng, radiusKm);
+    const originPoint = pointWkt(lng, lat);
+    const radiusMeters = radiusKm * 1000;
 
     const where: string[] = [
       "m.verification_status = 'VERIFIED'",
+      "m.fssai_status = 'VERIFIED'",
+      '(m.fssai_valid_until IS NULL OR m.fssai_valid_until >= CURDATE())',
       'ml.is_active = 1',
       "fl.status = 'ACTIVE'",
       'fl.available_qty > 0',
       'fl.pickup_end > NOW(3)',
+      'fl.best_before > NOW(3)',
       "MBRContains(ST_GeomFromText(?, 4326, 'axis-order=long-lat'), ml.location)",
       "ST_Distance_Sphere(ml.location, ST_GeomFromText(?, 4326, 'axis-order=long-lat')) <= ?",
     ];
     const params: unknown[] = [polygon, originPoint, radiusMeters];
 
+    if (query.city && query.city.length > 0) {
+      where.push('LOWER(ml.city) = LOWER(?)');
+      params.push(query.city);
+    }
     if (query.q && query.q.length > 0) {
       const like = `%${query.q}%`;
       where.push(
@@ -129,9 +149,9 @@ export class DiscoveryService {
         fl.available_qty, fl.max_per_order,
         fl.pickup_start, fl.pickup_end, fl.prepared_at, fl.best_before,
         fl.allergens_json, fl.dietary_tags_json,
-        fl.storage_instructions, fl.collection_instructions,
-        m.business_name, m.business_type,
-        ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.city,
+        fl.storage_instructions, fl.collection_instructions, fl.batch_code,
+        m.business_name, m.business_type, m.fssai_license_no, m.fssai_valid_until, m.contact_phone,
+        ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.city, ml.phone AS location_phone,
         CAST(ml.lat AS DOUBLE) AS lat, CAST(ml.lng AS DOUBLE) AS lng,
         ml.pickup_instructions, CAST(ml.avg_rating AS DOUBLE) AS avg_rating, ml.review_count,
         ROUND(ST_Distance_Sphere(ml.location, ST_GeomFromText(?, 4326, 'axis-order=long-lat'))) AS distance_meters
@@ -151,76 +171,95 @@ export class DiscoveryService {
     ]);
 
     return {
-      center: { lat: query.lat, lng: query.lng, radiusKm: query.radiusKm },
+      center: {
+        city: this.config.DEFAULT_CITY,
+        state: this.config.DEFAULT_STATE,
+        lat,
+        lng,
+        radiusKm,
+      },
       count: rows.length,
-      items: rows.map((r) => ({
-        id: String(r.id),
-        merchantId: String(r.merchant_id),
-        locationId: String(r.location_id),
-        title: String(r.title),
-        description: String(r.description),
-        category: String(r.category),
-        listingType: String(r.listing_type),
-        imageUrl: String(r.image_url),
-        originalPricePaise: Number(r.original_price_paise),
-        discountedPricePaise: Number(r.discounted_price_paise),
-        discountPercent: calculateDiscountPercent(
-          Number(r.original_price_paise),
-          Number(r.discounted_price_paise),
-        ),
-        currency: String(r.currency),
-        availableQty: Number(r.available_qty),
-        maxPerOrder: Number(r.max_per_order),
-        pickupStart: r.pickup_start,
-        pickupEnd: r.pickup_end,
-        preparedAt: r.prepared_at,
-        bestBefore: r.best_before,
-        allergens: parseJsonArray(r.allergens_json),
-        dietaryTags: parseJsonArray(r.dietary_tags_json),
-        storageInstructions: String(r.storage_instructions),
-        collectionInstructions: String(r.collection_instructions),
-        merchant: {
-          businessName: String(r.business_name),
-          businessType: String(r.business_type),
-        },
-        location: {
-          id: String(r.location_id),
-          name: String(r.location_name),
-          addressLine1: String(r.address_line1),
-          neighborhood: String(r.neighborhood),
-          city: String(r.city),
-          lat: Number(r.lat),
-          lng: Number(r.lng),
-          pickupInstructions: String(r.pickup_instructions),
-          avgRating: Number(r.avg_rating),
-          reviewCount: Number(r.review_count),
-          distanceMeters: Number(r.distance_meters),
-        },
-      })),
+      items: rows.map((r) => {
+        const discountedPaise = Number(r.discounted_price_paise);
+        const feePreview = calculateReservationFee(discountedPaise, feeConfig);
+        return {
+          id: String(r.id),
+          merchantId: String(r.merchant_id),
+          locationId: String(r.location_id),
+          title: String(r.title),
+          description: String(r.description),
+          category: String(r.category),
+          listingType: String(r.listing_type),
+          imageUrl: String(r.image_url),
+          originalPricePaise: Number(r.original_price_paise),
+          discountedPricePaise: discountedPaise,
+          discountPercent: calculateDiscountPercent(
+            Number(r.original_price_paise),
+            discountedPaise,
+          ),
+          estimatedReservationFeePaise: feePreview.payNowPaise,
+          estimatedPayAtPickupPaise: feePreview.payAtPickupPaise,
+          currency: String(r.currency),
+          availableQty: Number(r.available_qty),
+          maxPerOrder: Number(r.max_per_order),
+          pickupStart: r.pickup_start,
+          pickupEnd: r.pickup_end,
+          preparedAt: r.prepared_at,
+          bestBefore: r.best_before,
+          allergens: parseJsonArray(r.allergens_json),
+          dietaryTags: parseJsonArray(r.dietary_tags_json),
+          storageInstructions: String(r.storage_instructions),
+          collectionInstructions: String(r.collection_instructions),
+          batchCode: r.batch_code ? String(r.batch_code) : null,
+          merchant: {
+            businessName: String(r.business_name),
+            businessType: String(r.business_type),
+            fssaiLicenseNo: String(r.fssai_license_no),
+            fssaiValidUntil: r.fssai_valid_until,
+            contactPhone: r.location_phone
+              ? String(r.location_phone)
+              : r.contact_phone
+                ? String(r.contact_phone)
+                : null,
+          },
+          location: {
+            id: String(r.location_id),
+            name: String(r.location_name),
+            addressLine1: String(r.address_line1),
+            neighborhood: String(r.neighborhood),
+            city: String(r.city),
+            lat: Number(r.lat),
+            lng: Number(r.lng),
+            phone: r.location_phone ? String(r.location_phone) : null,
+            pickupInstructions: String(r.pickup_instructions),
+            avgRating: Number(r.avg_rating),
+            reviewCount: Number(r.review_count),
+            distanceMeters: Number(r.distance_meters),
+          },
+        };
+      }),
     };
   }
 
   async getListingDetail(listingId: string, lat?: number, lng?: number) {
-    const hasCoords = lat !== undefined && lng !== undefined;
-    const distanceExpr = hasCoords
-      ? `ROUND(ST_Distance_Sphere(ml.location, ST_GeomFromText(?, 4326, 'axis-order=long-lat')))`
-      : 'NULL';
-    const params: unknown[] = hasCoords ? [pointWkt(lng!, lat!), listingId] : [listingId];
+    const feeConfig = await this.settings.getSettings();
+    const useLat = lat ?? this.config.DEFAULT_LAT;
+    const useLng = lng ?? this.config.DEFAULT_LNG;
 
     const rows = await this.db.query<RowDataPacket[]>(
       `SELECT
          fl.*,
-         m.business_name, m.business_type, m.fssai_license_no, m.verification_status,
-         ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.city, ml.postal_code,
+         m.business_name, m.business_type, m.fssai_license_no, m.fssai_valid_until, m.fssai_status, m.contact_phone, m.verification_status,
+         ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.city, ml.postal_code, ml.phone AS location_phone,
          CAST(ml.lat AS DOUBLE) AS lat, CAST(ml.lng AS DOUBLE) AS lng,
          ml.pickup_instructions, CAST(ml.avg_rating AS DOUBLE) AS avg_rating, ml.review_count,
-         ${distanceExpr} AS distance_meters
+         ROUND(ST_Distance_Sphere(ml.location, ST_GeomFromText(?, 4326, 'axis-order=long-lat'))) AS distance_meters
        FROM food_listings fl
        JOIN merchants m ON m.id = fl.merchant_id
        JOIN merchant_locations ml ON ml.id = fl.location_id
-       WHERE fl.id = ? AND m.verification_status = 'VERIFIED'
+       WHERE fl.id = ? AND m.verification_status = 'VERIFIED' AND m.fssai_status = 'VERIFIED'
        LIMIT 1`,
-      params,
+      [pointWkt(useLng, useLat), listingId],
     );
 
     const r = rows[0];
@@ -238,6 +277,9 @@ export class DiscoveryService {
       [r.location_id],
     );
 
+    const discountedPaise = Number(r.discounted_price_paise);
+    const feePreview = calculateReservationFee(discountedPaise, feeConfig);
+
     return {
       id: String(r.id),
       merchantId: String(r.merchant_id),
@@ -248,11 +290,14 @@ export class DiscoveryService {
       listingType: String(r.listing_type),
       imageUrl: String(r.image_url),
       originalPricePaise: Number(r.original_price_paise),
-      discountedPricePaise: Number(r.discounted_price_paise),
+      discountedPricePaise: discountedPaise,
       discountPercent: calculateDiscountPercent(
         Number(r.original_price_paise),
-        Number(r.discounted_price_paise),
+        discountedPaise,
       ),
+      estimatedReservationFeePaise: feePreview.payNowPaise,
+      estimatedPayAtPickupPaise: feePreview.payAtPickupPaise,
+      feeRule: feePreview.configSnapshot,
       currency: String(r.currency),
       availableQty: Number(r.available_qty),
       maxPerOrder: Number(r.max_per_order),
@@ -264,11 +309,19 @@ export class DiscoveryService {
       dietaryTags: parseJsonArray(r.dietary_tags_json),
       storageInstructions: String(r.storage_instructions),
       collectionInstructions: String(r.collection_instructions),
+      batchCode: r.batch_code ? String(r.batch_code) : null,
       status: String(r.status),
       merchant: {
         businessName: String(r.business_name),
         businessType: String(r.business_type),
         fssaiLicenseNo: String(r.fssai_license_no),
+        fssaiValidUntil: r.fssai_valid_until,
+        fssaiStatus: String(r.fssai_status),
+        contactPhone: r.location_phone
+          ? String(r.location_phone)
+          : r.contact_phone
+            ? String(r.contact_phone)
+            : null,
       },
       location: {
         id: String(r.location_id),
@@ -279,10 +332,11 @@ export class DiscoveryService {
         postalCode: String(r.postal_code),
         lat: Number(r.lat),
         lng: Number(r.lng),
+        phone: r.location_phone ? String(r.location_phone) : null,
         pickupInstructions: String(r.pickup_instructions),
         avgRating: Number(r.avg_rating),
         reviewCount: Number(r.review_count),
-        distanceMeters: r.distance_meters !== null ? Number(r.distance_meters) : null,
+        distanceMeters: Number(r.distance_meters),
       },
       reviews: reviews.map((rv) => ({
         id: String(rv.id),

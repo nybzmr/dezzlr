@@ -6,12 +6,18 @@ import {
   LoginInput,
   RegisterCustomerInput,
   RegisterMerchantInput,
+  SupportedLocale,
   UserRole,
 } from '@dezzlr/shared';
 import { hashPassword, sha256Hex, verifyPassword } from '../../common/crypto';
 import { Errors } from '../../common/errors';
 import { AppConfig } from '../../config/env';
-import { APP_CONFIG, DatabaseService, pointWkt, SqlExecutor } from '../../database/database.service';
+import {
+  APP_CONFIG,
+  DatabaseService,
+  pointWkt,
+  SqlExecutor,
+} from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
 import { JwtAccessClaims, JwtRefreshClaims } from './auth.types';
 
@@ -24,6 +30,8 @@ export interface AuthTokenResponse {
     email: string;
     fullName: string;
     phone: string | null;
+    phoneVerified: boolean;
+    preferredLocale: SupportedLocale;
     role: UserRole;
     merchantId: string | null;
     merchantVerificationStatus: string | null;
@@ -53,12 +61,13 @@ export class AuthService {
 
     const userId = crypto.randomUUID();
     const passwordHash = hashPassword(input.password);
+    const preferredLocale: SupportedLocale = input.preferredLocale ?? 'en';
 
-    const tokens = await this.db.withTransaction(async (conn) => {
+    return this.db.withTransaction(async (conn) => {
       await conn.execute(
-        `INSERT INTO users (id, email, phone, password_hash, full_name, role, status)
-         VALUES (?, ?, ?, ?, ?, 'CUSTOMER', 'ACTIVE')`,
-        [userId, email, input.phone ?? null, passwordHash, input.fullName],
+        `INSERT INTO users (id, email, phone, password_hash, full_name, role, status, preferred_locale)
+         VALUES (?, ?, ?, ?, ?, 'CUSTOMER', 'ACTIVE', ?)`,
+        [userId, email, input.phone ?? null, passwordHash, input.fullName, preferredLocale],
       );
 
       await this.audit.record(
@@ -68,7 +77,7 @@ export class AuthService {
           action: 'USER_REGISTERED',
           entityType: 'user',
           entityId: userId,
-          after: { email, role: 'CUSTOMER' },
+          after: { email, role: 'CUSTOMER', preferredLocale },
           ipAddress: meta?.ip,
           requestId: meta?.requestId,
         },
@@ -80,13 +89,13 @@ export class AuthService {
         email,
         fullName: input.fullName,
         phone: input.phone ?? null,
+        phoneVerified: false,
+        preferredLocale,
         role: 'CUSTOMER',
         merchantId: null,
         merchantVerificationStatus: null,
       });
     });
-
-    return tokens;
   }
 
   async registerMerchant(
@@ -110,15 +119,15 @@ export class AuthService {
 
     return this.db.withTransaction(async (conn) => {
       await conn.execute(
-        `INSERT INTO users (id, email, phone, password_hash, full_name, role, status)
-         VALUES (?, ?, ?, ?, ?, 'MERCHANT_OWNER', 'ACTIVE')`,
+        `INSERT INTO users (id, email, phone, password_hash, full_name, role, status, preferred_locale)
+         VALUES (?, ?, ?, ?, ?, 'MERCHANT_OWNER', 'ACTIVE', 'en')`,
         [userId, email, input.phone, passwordHash, input.fullName],
       );
 
       await conn.execute(
         `INSERT INTO merchants
-          (id, owner_user_id, business_name, legal_name, business_type, fssai_license_no, gst_no, verification_status, commission_bps)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)`,
+          (id, owner_user_id, business_name, legal_name, business_type, fssai_license_no, fssai_valid_until, fssai_status, gst_no, contact_phone, verification_status, commission_bps)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, 'PENDING', 0)`,
         [
           merchantId,
           userId,
@@ -126,8 +135,9 @@ export class AuthService {
           input.legalName ?? input.businessName,
           input.businessType,
           input.fssaiLicenseNo,
+          input.fssaiValidUntil ?? null,
           input.gstNo ?? null,
-          this.config.PLATFORM_COMMISSION_BPS,
+          input.contactPhone ?? input.phone,
         ],
       );
 
@@ -164,7 +174,11 @@ export class AuthService {
           action: 'MERCHANT_REGISTERED',
           entityType: 'merchant',
           entityId: merchantId,
-          after: { businessName: input.businessName, verificationStatus: 'PENDING' },
+          after: {
+            businessName: input.businessName,
+            city: input.location.city,
+            verificationStatus: 'PENDING',
+          },
           ipAddress: meta?.ip,
           requestId: meta?.requestId,
         },
@@ -176,6 +190,8 @@ export class AuthService {
         email,
         fullName: input.fullName,
         phone: input.phone,
+        phoneVerified: false,
+        preferredLocale: 'en',
         role: 'MERCHANT_OWNER',
         merchantId,
         merchantVerificationStatus: 'PENDING',
@@ -186,7 +202,7 @@ export class AuthService {
   async login(input: LoginInput): Promise<AuthTokenResponse> {
     const email = input.email.toLowerCase().trim();
     const rows = await this.db.query<RowDataPacket[]>(
-      `SELECT u.id, u.email, u.phone, u.password_hash, u.full_name, u.role, u.status,
+      `SELECT u.id, u.email, u.phone, u.phone_verified_at, u.preferred_locale, u.password_hash, u.full_name, u.role, u.status,
               COALESCE(m.id, ms.merchant_id) AS merchant_id,
               COALESCE(m.verification_status, m2.verification_status) AS verification_status
        FROM users u
@@ -212,6 +228,8 @@ export class AuthService {
         email: String(row.email),
         fullName: String(row.full_name),
         phone: row.phone ? String(row.phone) : null,
+        phoneVerified: row.phone_verified_at !== null,
+        preferredLocale: (row.preferred_locale as SupportedLocale) || 'en',
         role: row.role as UserRole,
         merchantId: row.merchant_id ? String(row.merchant_id) : null,
         merchantVerificationStatus: row.verification_status
@@ -222,6 +240,10 @@ export class AuthService {
   }
 
   async refresh(refreshToken: string): Promise<AuthTokenResponse> {
+    if (!refreshToken) {
+      throw Errors.unauthorized('MISSING_REFRESH_TOKEN', 'Refresh token is required');
+    }
+
     let claims: JwtRefreshClaims;
     try {
       claims = jwt.verify(
@@ -248,7 +270,6 @@ export class AuthService {
         throw Errors.unauthorized('INVALID_REFRESH_TOKEN', 'Refresh token not recognized');
       }
 
-      // Token reuse detection: revoke entire token family and commit before throwing 401
       if (tokenRow.revoked_at !== null) {
         await conn.execute(
           'UPDATE refresh_tokens SET revoked_at = NOW(3) WHERE token_family_id = ? AND revoked_at IS NULL',
@@ -262,7 +283,7 @@ export class AuthService {
       }
 
       const [userRows] = await conn.query<RowDataPacket[]>(
-        `SELECT u.id, u.email, u.phone, u.full_name, u.role, u.status,
+        `SELECT u.id, u.email, u.phone, u.phone_verified_at, u.preferred_locale, u.full_name, u.role, u.status,
                 COALESCE(m.id, ms.merchant_id) AS merchant_id,
                 COALESCE(m.verification_status, m2.verification_status) AS verification_status
          FROM users u
@@ -285,6 +306,8 @@ export class AuthService {
           email: String(user.email),
           fullName: String(user.full_name),
           phone: user.phone ? String(user.phone) : null,
+          phoneVerified: user.phone_verified_at !== null,
+          preferredLocale: (user.preferred_locale as SupportedLocale) || 'en',
           role: user.role as UserRole,
           merchantId: user.merchant_id ? String(user.merchant_id) : null,
           merchantVerificationStatus: user.verification_status
@@ -311,7 +334,8 @@ export class AuthService {
     return result.tokens;
   }
 
-  async logout(refreshToken: string): Promise<void> {
+  async logout(refreshToken?: string): Promise<void> {
+    if (!refreshToken) return;
     const tokenHash = sha256Hex(refreshToken);
     const rows = await this.db.query<RowDataPacket[]>(
       'SELECT token_family_id FROM refresh_tokens WHERE token_hash = ? LIMIT 1',
@@ -326,9 +350,80 @@ export class AuthService {
     }
   }
 
+  async requestPhoneOtp(userId: string, phone: string) {
+    const cleanPhone = phone.trim();
+    const otp = String(crypto.randomInt(100000, 999999));
+    const otpHash = sha256Hex(`${userId}:${cleanPhone}:${otp}`);
+    const expiresAt = new Date(Date.now() + 10 * 60_000);
+
+    await this.db.execute(
+      `INSERT INTO phone_verification_otps (id, user_id, phone, otp_hash, expires_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      [crypto.randomUUID(), userId, cleanPhone, otpHash, expiresAt],
+    );
+
+    return {
+      sent: true,
+      phone: cleanPhone,
+      expiresAt: expiresAt.toISOString(),
+      // Only return OTP preview outside production; production dispatches via SMS gateway
+      devOtpPreview: this.config.NODE_ENV === 'production' ? undefined : otp,
+    };
+  }
+
+  async verifyPhoneOtp(userId: string, phone: string, otp: string) {
+    const cleanPhone = phone.trim();
+    const candidateHash = sha256Hex(`${userId}:${cleanPhone}:${otp.trim()}`);
+
+    return this.db.withTransaction(async (conn) => {
+      const [rows] = await conn.query<RowDataPacket[]>(
+        `SELECT * FROM phone_verification_otps
+         WHERE user_id = ? AND phone = ? AND verified_at IS NULL
+         ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+        [userId, cleanPhone],
+      );
+      const record = rows[0];
+      if (!record) {
+        throw Errors.badRequest('OTP_NOT_FOUND', 'No pending phone OTP found');
+      }
+      if (Number(record.attempts) >= 5) {
+        throw Errors.badRequest('OTP_ATTEMPTS_EXCEEDED', 'Maximum OTP attempts exceeded');
+      }
+      if (new Date(record.expires_at).getTime() <= Date.now()) {
+        throw Errors.badRequest('OTP_EXPIRED', 'OTP has expired; request a new code');
+      }
+      if (String(record.otp_hash) !== candidateHash) {
+        await conn.execute(
+          'UPDATE phone_verification_otps SET attempts = attempts + 1 WHERE id = ?',
+          [record.id],
+        );
+        throw Errors.badRequest('OTP_INVALID', 'Incorrect verification code');
+      }
+
+      await conn.execute(
+        'UPDATE phone_verification_otps SET verified_at = NOW(3) WHERE id = ?',
+        [record.id],
+      );
+      await conn.execute(
+        'UPDATE users SET phone = ?, phone_verified_at = NOW(3) WHERE id = ?',
+        [cleanPhone, userId],
+      );
+
+      return { phone: cleanPhone, phoneVerified: true };
+    });
+  }
+
+  async updatePreferences(userId: string, preferredLocale: SupportedLocale) {
+    await this.db.execute('UPDATE users SET preferred_locale = ? WHERE id = ?', [
+      preferredLocale,
+      userId,
+    ]);
+    return { preferredLocale };
+  }
+
   async getProfile(userId: string) {
     const rows = await this.db.query<RowDataPacket[]>(
-      `SELECT u.id, u.email, u.phone, u.full_name, u.role, u.status, u.created_at,
+      `SELECT u.id, u.email, u.phone, u.phone_verified_at, u.preferred_locale, u.full_name, u.role, u.status, u.created_at,
               COALESCE(m.id, ms.merchant_id) AS merchant_id,
               COALESCE(m.business_name, m2.business_name) AS business_name,
               COALESCE(m.verification_status, m2.verification_status) AS merchant_verification_status
@@ -346,6 +441,8 @@ export class AuthService {
       id: r.id,
       email: r.email,
       phone: r.phone,
+      phoneVerified: r.phone_verified_at !== null,
+      preferredLocale: (r.preferred_locale as SupportedLocale) || 'en',
       fullName: r.full_name,
       role: r.role,
       status: r.status,

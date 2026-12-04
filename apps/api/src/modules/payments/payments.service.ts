@@ -17,6 +17,12 @@ import { hashQrToken, signQrToken } from '../qr-collection/qr-token.util';
 import { ReservationsService } from '../reservations/reservations.service';
 import { PAYMENT_GATEWAY, PaymentGateway } from './payment-gateway.interface';
 
+function formatReceiptNumber(): string {
+  const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
+  return `DZ-FEE-${datePart}-${rand}`;
+}
+
 @Injectable()
 export class PaymentsService {
   constructor(
@@ -45,17 +51,21 @@ export class PaymentsService {
         [orderId],
       );
       const order = orderRows[0];
-      if (!order) throw Errors.notFound('ORDER_NOT_FOUND', 'Order not found');
+      if (!order) throw Errors.notFound('ORDER_NOT_FOUND', 'Reservation not found');
       if (String(order.customer_id) !== customerId) {
-        throw Errors.forbidden('ORDER_ACCESS_DENIED', 'Cannot pay for another user’s order');
+        throw Errors.forbidden('ORDER_ACCESS_DENIED', 'Cannot pay for another user’s reservation');
       }
       if (order.status === 'CONFIRMED' || order.status === 'COLLECTED') {
-        throw Errors.conflict('ORDER_ALREADY_PAID', 'Order is already paid');
+        throw Errors.conflict('ORDER_ALREADY_PAID', 'Reservation fee is already paid');
       }
-      if (order.status !== 'RESERVED' && order.status !== 'PAYMENT_PENDING') {
+      if (
+        order.status !== 'FEE_PENDING' &&
+        order.status !== 'RESERVED' &&
+        order.status !== 'PAYMENT_PENDING'
+      ) {
         throw Errors.conflict(
           'ORDER_NOT_PAYABLE',
-          `Order cannot be paid in status ${order.status}`,
+          `Reservation fee cannot be paid in status ${order.status}`,
         );
       }
       if (new Date(order.reservation_expires_at).getTime() <= Date.now()) {
@@ -65,15 +75,17 @@ export class PaymentsService {
           'EXPIRED',
           'SYSTEM',
           null,
-          'Reservation expired prior to payment initiation',
+          'Reservation expired prior to fee payment initiation',
         );
         throw Errors.conflict(
           'RESERVATION_EXPIRED',
-          'Your 5-minute reservation has expired',
+          'Your reservation hold has expired',
         );
       }
 
-      // Idempotent lookup by idempotencyKey or existing open CREATED attempt
+      const feeDuePaise =
+        Number(order.reservation_fee_paise) + Number(order.reservation_fee_tax_paise);
+
       const [existingByKey] = await conn.query<RowDataPacket[]>(
         'SELECT * FROM payment_attempts WHERE idempotency_key = ? LIMIT 1',
         [idempotencyKey],
@@ -81,7 +93,7 @@ export class PaymentsService {
       if (existingByKey[0]) {
         const existing = existingByKey[0];
         if (String(existing.order_id) !== orderId) {
-          throw Errors.conflict('IDEMPOTENCY_KEY_CONFLICT', 'Idempotency key belongs to a different order');
+          throw Errors.conflict('IDEMPOTENCY_KEY_CONFLICT', 'Idempotency key belongs to a different reservation');
         }
         return {
           attemptId: String(existing.id),
@@ -90,6 +102,8 @@ export class PaymentsService {
           keyId: this.config.RAZORPAY_KEY_ID,
           gatewayOrderId: String(existing.gateway_order_id),
           amountPaise: Number(existing.amount_paise),
+          payNowPaise: Number(existing.amount_paise),
+          payAtPickupPaise: Number(order.food_subtotal_paise || order.subtotal_paise),
           currency: String(existing.currency),
           status: String(existing.status),
           reservationExpiresAt: order.reservation_expires_at,
@@ -111,17 +125,25 @@ export class PaymentsService {
           keyId: this.config.RAZORPAY_KEY_ID,
           gatewayOrderId: String(open.gateway_order_id),
           amountPaise: Number(open.amount_paise),
+          payNowPaise: Number(open.amount_paise),
+          payAtPickupPaise: Number(order.food_subtotal_paise || order.subtotal_paise),
           currency: String(open.currency),
           status: String(open.status),
           reservationExpiresAt: order.reservation_expires_at,
         };
       }
 
+      // Gateway order charges ONLY Dezzlr reservation fee (never full food price)
       const gwOrder = await this.gateway.createOrder({
-        amountPaise: Number(order.total_paise),
+        amountPaise: feeDuePaise,
         currency: String(order.currency),
         receipt: String(order.order_number),
-        notes: { orderId, customerId },
+        notes: {
+          orderId,
+          customerId,
+          purpose: 'DEZZLR_RESERVATION_FEE',
+          foodSubtotalPaise: String(order.food_subtotal_paise || order.subtotal_paise),
+        },
       });
 
       const attemptId = crypto.randomUUID();
@@ -135,22 +157,34 @@ export class PaymentsService {
           gwOrder.provider,
           idempotencyKey,
           gwOrder.gatewayOrderId,
-          Number(order.total_paise),
+          feeDuePaise,
           String(order.currency),
         ],
       );
 
-      if (order.status === 'RESERVED') {
-        await conn.execute(
-          `UPDATE orders SET status = 'PAYMENT_PENDING' WHERE id = ?`,
-          [orderId],
-        );
-        await conn.execute(
-          `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason)
-           VALUES (?, ?, 'RESERVED', 'PAYMENT_PENDING', 'CUSTOMER', ?, 'Checkout initiated')`,
-          [crypto.randomUUID(), orderId, customerId],
-        );
-      }
+      await conn.execute(
+        `UPDATE orders
+         SET status = 'PAYMENT_PENDING',
+             reservation_fee_payment_status = 'PENDING'
+         WHERE id = ?`,
+        [orderId],
+      );
+
+      await conn.execute(
+        `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason)
+         VALUES (?, ?, ?, 'PAYMENT_PENDING', 'CUSTOMER', ?, 'Reservation fee checkout initiated')`,
+        [crypto.randomUUID(), orderId, String(order.status), customerId],
+      );
+
+      await conn.execute(
+        `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
+         VALUES (?, 'RECONCILE_PAYMENT', ?, ?, 'PENDING', DATE_ADD(NOW(3), INTERVAL 4 MINUTE))`,
+        [
+          crypto.randomUUID(),
+          `reconcile:${attemptId}`,
+          JSON.stringify({ orderId, attemptId }),
+        ],
+      );
 
       return {
         attemptId,
@@ -158,7 +192,9 @@ export class PaymentsService {
         provider: gwOrder.provider,
         keyId: this.config.RAZORPAY_KEY_ID,
         gatewayOrderId: gwOrder.gatewayOrderId,
-        amountPaise: Number(order.total_paise),
+        amountPaise: feeDuePaise,
+        payNowPaise: feeDuePaise,
+        payAtPickupPaise: Number(order.food_subtotal_paise || order.subtotal_paise),
         currency: String(order.currency),
         status: 'CREATED',
         reservationExpiresAt: order.reservation_expires_at,
@@ -192,7 +228,7 @@ export class PaymentsService {
         throw Errors.notFound('ORDER_NOT_FOUND', 'Order not found');
       }
       if (String(orderRows[0].customer_id) !== customerId) {
-        throw Errors.forbidden('ORDER_ACCESS_DENIED', 'Order belongs to a different user');
+        throw Errors.forbidden('ORDER_ACCESS_DENIED', 'Reservation belongs to a different user');
       }
 
       return this.confirmCapturedPaymentInTx(conn, {
@@ -294,6 +330,10 @@ export class PaymentsService {
       }
 
       if (eventType === 'payment.failed' && gatewayOrderId) {
+        const [attemptRows] = await conn.query<RowDataPacket[]>(
+          'SELECT order_id FROM payment_attempts WHERE gateway_order_id = ? LIMIT 1',
+          [gatewayOrderId],
+        );
         await conn.execute(
           `UPDATE payment_attempts
            SET status = 'FAILED',
@@ -305,31 +345,54 @@ export class PaymentsService {
           [
             gatewayPaymentId,
             paymentEntity?.error_code ?? 'PAYMENT_FAILED',
-            paymentEntity?.error_description ?? 'Payment failed at gateway',
+            paymentEntity?.error_description ?? 'Reservation fee payment failed at gateway',
             JSON.stringify(payload),
             gatewayOrderId,
           ],
         );
-        return { received: true, deduplicated: false, status: 'PAYMENT_FAILED_RECORDED' };
+
+        const failedOrderId = attemptRows[0]?.order_id
+          ? String(attemptRows[0].order_id)
+          : null;
+        if (failedOrderId) {
+          await conn.execute(
+            `UPDATE orders SET reservation_fee_payment_status = 'FAILED'
+             WHERE id = ? AND status IN ('FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING')`,
+            [failedOrderId],
+          );
+          await this.reservations.releaseReservationInTx(
+            conn,
+            failedOrderId,
+            'CANCELLED',
+            'WEBHOOK',
+            null,
+            'Reservation fee payment failed; held stock released',
+          );
+        }
+        return {
+          received: true,
+          deduplicated: false,
+          status: 'PAYMENT_FAILED_RELEASED',
+        };
       }
 
       return { received: true, deduplicated: false, ignoredEvent: eventType };
     });
   }
 
-  /**
-   * Simulates Razorpay Checkout + Webhook in `simulated_razorpay` mode,
-   * executing the EXACT same cryptographic signing and idempotent verification pipeline.
-   */
   async simulateCheckoutOutcome(
     customerId: string,
     orderId: string,
     outcome: 'success' | 'failure' | 'duplicate_webhook' | 'delayed_after_expiry',
   ) {
-    if (this.config.PAYMENT_PROVIDER !== 'simulated_razorpay') {
+    if (
+      this.config.NODE_ENV === 'production' ||
+      this.config.NODE_ENV === 'staging' ||
+      this.config.PAYMENT_PROVIDER !== 'simulated_razorpay'
+    ) {
       throw Errors.forbidden(
         'SIMULATION_DISABLED',
-        'Simulated payment helper is disabled in live Razorpay mode',
+        'Simulated payments are permitted only in development and test environments',
       );
     }
 
@@ -363,7 +426,6 @@ export class PaymentsService {
     }
 
     if (outcome === 'delayed_after_expiry') {
-      // Force expiry first to simulate reservation timing out right before delayed webhook
       await this.db.withTransaction(async (conn) => {
         await this.reservations.releaseReservationInTx(
           conn,
@@ -384,7 +446,7 @@ export class PaymentsService {
           entity: {
             id: gatewayPaymentId,
             order_id: attempt.gatewayOrderId,
-            amount: attempt.amountPaise,
+            amount: attempt.payNowPaise,
             currency: attempt.currency,
           },
         },
@@ -419,7 +481,6 @@ export class PaymentsService {
       return { outcome, delayedRes };
     }
 
-    // Normal checkout signature verification
     const checkoutSig = hmacSha256Hex(
       this.config.RAZORPAY_KEY_SECRET,
       `${attempt.gatewayOrderId}|${gatewayPaymentId}`,
@@ -467,44 +528,47 @@ export class PaymentsService {
 
     const currentStatus = String(order.status) as OrderStatus;
 
-    // Already confirmed / collected -> idempotent return
     if (currentStatus === 'CONFIRMED' || currentStatus === 'COLLECTED') {
       return {
         orderId,
         orderNumber: String(order.order_number),
         status: currentStatus,
+        dezzlrReceiptNumber: order.dezzlr_receipt_number,
         alreadyConfirmed: true,
       };
     }
 
-    // Delayed payment after reservation expired or cancelled -> NEVER oversell, trigger auto-refund!
-    if (currentStatus === 'EXPIRED' || currentStatus === 'CANCELLED') {
+    // Delayed capture arriving after expiry/cancellation -> NEVER oversell, auto-refund reservation fee
+    if (
+      currentStatus === 'EXPIRED' ||
+      currentStatus === 'CANCELLED' ||
+      currentStatus === 'MERCHANT_CANCELLED'
+    ) {
       await conn.execute(
         `UPDATE payment_attempts
          SET status = 'CAPTURED', gateway_payment_id = ?, raw_response_json = ?
          WHERE id = ?`,
-        [
-          input.gatewayPaymentId,
-          JSON.stringify(input.rawPayload),
-          attempt.id,
-        ],
+        [input.gatewayPaymentId, JSON.stringify(input.rawPayload), attempt.id],
       );
 
       const refundId = crypto.randomUUID();
       await conn.execute(
         `INSERT INTO refunds (id, order_id, payment_attempt_id, amount_paise, reason, status)
-         VALUES (?, ?, ?, ?, 'Delayed capture after reservation expiry', 'PENDING')`,
+         VALUES (?, ?, ?, ?, 'Delayed reservation-fee capture after expiry', 'PENDING')`,
         [refundId, orderId, attempt.id, Number(attempt.amount_paise)],
       );
 
       await conn.execute(
-        `UPDATE orders SET status = 'REFUND_REQUIRED' WHERE id = ?`,
+        `UPDATE orders
+         SET status = 'REFUND_REQUIRED',
+             reservation_fee_payment_status = 'REFUND_PENDING'
+         WHERE id = ?`,
         [orderId],
       );
 
       await conn.execute(
         `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason)
-         VALUES (?, ?, ?, 'REFUND_REQUIRED', ?, ?, 'Payment captured after reservation expiry; auto-refund queued')`,
+         VALUES (?, ?, ?, 'REFUND_REQUIRED', ?, ?, 'Reservation fee captured after hold expired; auto-refund queued')`,
         [
           crypto.randomUUID(),
           orderId,
@@ -520,7 +584,7 @@ export class PaymentsService {
         [
           crypto.randomUUID(),
           `autorefund:${refundId}`,
-          JSON.stringify({ refundId, orderId }),
+          JSON.stringify({ refundId, orderId, reason: 'Delayed reservation-fee capture after expiry' }),
         ],
       );
 
@@ -528,9 +592,21 @@ export class PaymentsService {
         {
           userId: String(order.customer_id),
           type: 'DELAYED_CAPTURE_AUTO_REFUND',
-          title: `Refund initiated for ${order.order_number}`,
-          body: 'Your payment arrived after the 5-minute reservation expired. A full refund is being processed automatically.',
+          title: `Reservation fee refund initiated (${order.order_number})`,
+          body: 'Your reservation fee payment arrived after the hold expired. Full fee refund queued automatically.',
           metadata: { orderId, refundId },
+        },
+        conn,
+      );
+
+      await this.notifications.enqueueNotifyUserJob(
+        {
+          userId: String(order.customer_id),
+          type: 'DELAYED_CAPTURE_AUTO_REFUND',
+          title: `Refund initiated (${order.order_number})`,
+          body: 'Delayed reservation fee payment will be refunded automatically.',
+          metadata: { orderId, refundId },
+          dedupeKey: `notify:delayed_refund:${orderId}`,
         },
         conn,
       );
@@ -543,7 +619,11 @@ export class PaymentsService {
       };
     }
 
-    if (currentStatus !== 'RESERVED' && currentStatus !== 'PAYMENT_PENDING') {
+    if (
+      currentStatus !== 'FEE_PENDING' &&
+      currentStatus !== 'RESERVED' &&
+      currentStatus !== 'PAYMENT_PENDING'
+    ) {
       return {
         orderId,
         orderNumber: String(order.order_number),
@@ -566,6 +646,7 @@ export class PaymentsService {
 
     const qrNonce = crypto.randomBytes(16).toString('hex');
     const pickupCode = generatePickupCode();
+    const receiptNumber = formatReceiptNumber();
     const qrToken = signQrToken(
       {
         v: 1,
@@ -590,17 +671,19 @@ export class PaymentsService {
     await conn.execute(
       `UPDATE orders
        SET status = 'CONFIRMED',
+           reservation_fee_payment_status = 'PAID',
            confirmed_at = NOW(3),
            qr_nonce = ?,
            qr_token_hash = ?,
-           pickup_code = ?
+           pickup_code = ?,
+           dezzlr_receipt_number = ?
        WHERE id = ?`,
-      [qrNonce, qrTokenHash, pickupCode, orderId],
+      [qrNonce, qrTokenHash, pickupCode, receiptNumber, orderId],
     );
 
     await conn.execute(
       `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason)
-       VALUES (?, ?, ?, 'CONFIRMED', ?, ?, 'Payment captured and QR issued')`,
+       VALUES (?, ?, ?, 'CONFIRMED', ?, ?, 'Reservation fee verified; QR ticket issued')`,
       [
         crypto.randomUUID(),
         orderId,
@@ -610,13 +693,28 @@ export class PaymentsService {
       ],
     );
 
+    const foodDueRupees = (Number(order.food_subtotal_paise || order.subtotal_paise) / 100).toFixed(0);
+    const feePaidRupees = (Number(attempt.amount_paise) / 100).toFixed(0);
+
     await this.notifications.create(
       {
         userId: String(order.customer_id),
-        type: 'ORDER_CONFIRMED',
-        title: `Order ${order.order_number} confirmed!`,
-        body: `Show pickup code ${pickupCode} or your QR ticket at the store during pickup.`,
-        metadata: { orderId, pickupCode },
+        type: 'RESERVATION_CONFIRMED',
+        title: `Reservation ${order.order_number} confirmed!`,
+        body: `Reservation fee ₹${feePaidRupees} paid (${receiptNumber}). Show QR/code ${pickupCode} & pay ₹${foodDueRupees} directly at pickup.`,
+        metadata: { orderId, pickupCode, receiptNumber },
+      },
+      conn,
+    );
+
+    await this.notifications.enqueueNotifyUserJob(
+      {
+        userId: String(order.customer_id),
+        type: 'RESERVATION_CONFIRMED',
+        title: `Pickup ticket ready (${order.order_number})`,
+        body: `Show code ${pickupCode} & pay ₹${foodDueRupees} directly to the merchant at pickup.`,
+        metadata: { orderId, pickupCode, receiptNumber },
+        dedupeKey: `notify:confirm_cust:${orderId}`,
       },
       conn,
     );
@@ -624,13 +722,45 @@ export class PaymentsService {
     await this.notifications.create(
       {
         userId: String(order.owner_user_id),
-        type: 'NEW_ORDER_CONFIRMED',
-        title: `New confirmed pickup ${order.order_number}`,
-        body: `Customer payment confirmed. Pickup code: ${pickupCode}.`,
+        type: 'NEW_RESERVATION_CONFIRMED',
+        title: `New reservation ${order.order_number}`,
+        body: `Customer paid Dezzlr reservation fee. Collect ₹${foodDueRupees} directly at pickup (Code: ${pickupCode}).`,
         metadata: { orderId, pickupCode },
       },
       conn,
     );
+
+    await this.notifications.enqueueNotifyUserJob(
+      {
+        userId: String(order.owner_user_id),
+        type: 'NEW_RESERVATION_CONFIRMED',
+        title: `New pickup reservation ${order.order_number}`,
+        body: `Collect ₹${foodDueRupees} directly at store upon verifying QR/code ${pickupCode}.`,
+        metadata: { orderId, pickupCode },
+        dedupeKey: `notify:confirm_merch:${orderId}`,
+      },
+      conn,
+    );
+
+    // Schedule pickup reminder 30 mins before pickup window ends if enough time remains
+    const reminderAtMs = maxPickupEndMs - 30 * 60_000;
+    if (reminderAtMs > Date.now() + 5 * 60_000) {
+      await conn.execute(
+        `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
+         VALUES (?, 'PICKUP_REMINDER', ?, ?, 'PENDING', ?)`,
+        [
+          crypto.randomUUID(),
+          `reminder:${orderId}`,
+          JSON.stringify({
+            orderId,
+            userId: String(order.customer_id),
+            orderNumber: String(order.order_number),
+            pickupCode,
+          }),
+          new Date(reminderAtMs),
+        ],
+      );
+    }
 
     this.obs.inc('dezzlr_payments_captured_total');
 
@@ -638,9 +768,29 @@ export class PaymentsService {
       orderId,
       orderNumber: String(order.order_number),
       status: 'CONFIRMED' as OrderStatus,
+      reservationFeePaymentStatus: 'PAID',
+      dezzlrReceiptNumber: receiptNumber,
+      payNowPaise: Number(attempt.amount_paise),
+      payAtPickupPaise: Number(order.food_subtotal_paise || order.subtotal_paise),
       pickupCode,
       qrToken,
     };
+  }
+
+  async reconcileOrderPayment(orderId: string): Promise<{ action: string }> {
+    const expired = await this.reservations.expireOrderIfPastDeadline(orderId);
+    if (expired) {
+      return { action: 'EXPIRED_STALE_HOLD' };
+    }
+    const rows = await this.db.query<RowDataPacket[]>(
+      'SELECT status FROM orders WHERE id = ? LIMIT 1',
+      [orderId],
+    );
+    const status = rows[0]?.status;
+    if (status === 'CONFIRMED' || status === 'COLLECTED' || status === 'CANCELLED') {
+      return { action: `ALREADY_${status}` };
+    }
+    return { action: `CHECKED_${status ?? 'MISSING'}` };
   }
 
   async issueRefund(
@@ -649,7 +799,6 @@ export class PaymentsService {
     reason: string,
     existingRefundId?: string,
   ) {
-    // Execute refund within a transaction, calling gateway safely
     const prep = await this.db.withTransaction(async (conn) => {
       const [orderRows] = await conn.query<RowDataPacket[]>(
         'SELECT * FROM orders WHERE id = ? FOR UPDATE',
@@ -660,17 +809,22 @@ export class PaymentsService {
 
       if (actor && actor.role !== 'ADMIN') {
         if (actor.merchantId !== String(order.merchant_id)) {
-          throw Errors.forbidden('MERCHANT_ACCESS_DENIED', 'Cannot refund another merchant’s order');
+          throw Errors.forbidden('MERCHANT_ACCESS_DENIED', 'Cannot refund another merchant’s reservation');
         }
       }
 
       if (order.status === 'REFUNDED') {
         return { alreadyRefunded: true as const };
       }
-      if (order.status !== 'CONFIRMED' && order.status !== 'REFUND_REQUIRED') {
+      if (
+        order.status !== 'CONFIRMED' &&
+        order.status !== 'REFUND_REQUIRED' &&
+        order.status !== 'MERCHANT_CANCELLED' &&
+        order.status !== 'FOOD_SAFETY_BLOCKED'
+      ) {
         throw Errors.conflict(
           'ORDER_NOT_REFUNDABLE',
-          `Cannot refund order in status ${order.status}`,
+          `Cannot refund reservation fee in status ${order.status}`,
         );
       }
 
@@ -680,7 +834,7 @@ export class PaymentsService {
       );
       const attempt = attemptRows[0];
       if (!attempt || !attempt.gateway_payment_id) {
-        throw Errors.conflict('NO_CAPTURED_PAYMENT', 'No captured payment found for refund');
+        throw Errors.conflict('NO_CAPTURED_PAYMENT', 'No captured reservation fee found for refund');
       }
 
       const refundId = existingRefundId ?? crypto.randomUUID();
@@ -733,39 +887,16 @@ export class PaymentsService {
         [prep.attemptId],
       );
       await conn.execute(
-        `UPDATE orders SET status = 'REFUNDED', cancellation_reason = ? WHERE id = ?`,
+        `UPDATE orders
+         SET status = 'REFUNDED',
+             reservation_fee_payment_status = 'REFUNDED',
+             cancellation_reason = COALESCE(cancellation_reason, ?)
+         WHERE id = ?`,
         [reason, orderId],
       );
 
-      // If refunded from CONFIRMED, release reserved inventory cleanly
       if (prep.previousStatus === 'CONFIRMED') {
-        const [items] = await conn.query<RowDataPacket[]>(
-          'SELECT listing_id, quantity FROM order_items WHERE order_id = ? ORDER BY listing_id ASC',
-          [orderId],
-        );
-        for (const item of items) {
-          const [lRows] = await conn.query<RowDataPacket[]>(
-            'SELECT id, status, pickup_end, reserved_qty FROM food_listings WHERE id = ? FOR UPDATE',
-            [item.listing_id],
-          );
-          const l = lRows[0];
-          if (!l) continue;
-          const qty = Math.min(Number(item.quantity), Number(l.reserved_qty));
-          const pickupOpen = new Date(l.pickup_end).getTime() > Date.now();
-          const nextStatus =
-            l.status === 'SOLD_OUT' && pickupOpen && qty > 0
-              ? 'ACTIVE'
-              : String(l.status);
-          await conn.execute(
-            `UPDATE food_listings
-             SET available_qty = available_qty + ?,
-                 reserved_qty = reserved_qty - ?,
-                 status = ?,
-                 version = version + 1
-             WHERE id = ?`,
-            [qty, qty, nextStatus, l.id],
-          );
-        }
+        await this.reservations.restoreListingInventoryInTx(conn, orderId, false);
       }
 
       await conn.execute(
@@ -784,10 +915,22 @@ export class PaymentsService {
       await this.notifications.create(
         {
           userId: prep.customerId,
-          type: 'ORDER_REFUNDED',
-          title: `Refund processed for ${prep.orderNumber}`,
-          body: `Refund of ₹${(prep.amountPaise / 100).toFixed(2)} completed (${reason}).`,
+          type: 'RESERVATION_FEE_REFUNDED',
+          title: `Reservation fee refunded (${prep.orderNumber})`,
+          body: `Dezzlr reservation fee refund of ₹${(prep.amountPaise / 100).toFixed(0)} processed (${reason}).`,
           metadata: { orderId, refundId: prep.refundId },
+        },
+        conn,
+      );
+
+      await this.notifications.enqueueNotifyUserJob(
+        {
+          userId: prep.customerId,
+          type: 'RESERVATION_FEE_REFUNDED',
+          title: `Fee refunded (${prep.orderNumber})`,
+          body: `Your ₹${(prep.amountPaise / 100).toFixed(0)} reservation fee refund has been processed.`,
+          metadata: { orderId, refundId: prep.refundId },
+          dedupeKey: `notify:refunded:${prep.refundId}`,
         },
         conn,
       );
@@ -796,11 +939,16 @@ export class PaymentsService {
         {
           actorUserId: actor?.id ?? null,
           actorRole: actor?.role ?? 'SYSTEM',
-          action: 'ORDER_REFUNDED',
+          action: 'RESERVATION_FEE_REFUNDED',
           entityType: 'order',
           entityId: orderId,
           before: { status: prep.previousStatus },
-          after: { status: 'REFUNDED', refundId: prep.refundId, gatewayRefundId: gwRefund.gatewayRefundId },
+          after: {
+            status: 'REFUNDED',
+            refundedFeePaise: prep.amountPaise,
+            refundId: prep.refundId,
+            gatewayRefundId: gwRefund.gatewayRefundId,
+          },
         },
         conn,
       );
@@ -808,7 +956,9 @@ export class PaymentsService {
       return {
         orderId,
         status: 'REFUNDED',
+        reservationFeePaymentStatus: 'REFUNDED',
         refundId: prep.refundId,
+        refundedFeePaise: prep.amountPaise,
         gatewayRefundId: gwRefund.gatewayRefundId,
       };
     });

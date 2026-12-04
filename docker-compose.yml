@@ -4,12 +4,11 @@ services:
     container_name: dezzlr-mysql
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: dezzlr_root_password
-      MYSQL_DATABASE: dezzlr
-      MYSQL_USER: dezzlr
-      MYSQL_PASSWORD: dezzlr_dev_password
-    ports:
-      - "3307:3306"
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set strong MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${DB_NAME:-dezzlr}
+      MYSQL_USER: ${DB_USER:-dezzlr}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Set strong DB_PASSWORD}
+    # Port 3306 is intentionally NOT published to the host in production compose.
     volumes:
       - dezzlr_mysql_data:/var/lib/mysql
     command:
@@ -18,7 +17,7 @@ services:
       - --max-connections=250
       - --default-time-zone=+00:00
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-pdezzlr_root_password"]
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p\"$$MYSQL_ROOT_PASSWORD\""]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -34,20 +33,35 @@ services:
         condition: service_healthy
     environment:
       NODE_ENV: production
+      API_HOST: 0.0.0.0
       API_PORT: 3001
+      TRUST_PROXY: "true"
+      COOKIE_SECURE: "true"
+      CORS_ORIGINS: ${CORS_ORIGINS:?Set explicit HTTPS CORS_ORIGINS}
       DB_HOST: mysql
       DB_PORT: 3306
-      DB_USER: dezzlr
-      DB_PASSWORD: dezzlr_dev_password
-      DB_NAME: dezzlr
-      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-prod-override-access-secret-min-32-chars}
-      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-prod-override-refresh-secret-min-32-chars}
-      QR_SIGNING_SECRET: ${QR_SIGNING_SECRET:-prod-override-qr-secret-min-32-chars}
-      PAYMENT_PROVIDER: ${PAYMENT_PROVIDER:-simulated_razorpay}
-      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-whsec_simulated_razorpay_secret_change_me}
+      DB_USER: ${DB_USER:-dezzlr}
+      DB_PASSWORD: ${DB_PASSWORD:?Set strong DB_PASSWORD}
+      DB_NAME: ${DB_NAME:-dezzlr}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set 32+ char JWT_ACCESS_SECRET}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Set 32+ char JWT_REFRESH_SECRET}
+      QR_SIGNING_SECRET: ${QR_SIGNING_SECRET:?Set 32+ char QR_SIGNING_SECRET}
+      DOCUMENT_SIGNING_SECRET: ${DOCUMENT_SIGNING_SECRET:?Set 32+ char DOCUMENT_SIGNING_SECRET}
+      PRIVATE_UPLOAD_DIR: /var/dezzlr/private-uploads
+      PAYMENT_PROVIDER: razorpay
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:?Set live RAZORPAY_KEY_ID}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:?Set live RAZORPAY_KEY_SECRET}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:?Set live RAZORPAY_WEBHOOK_SECRET}
+      DEFAULT_CITY: ${DEFAULT_CITY:-Lakhimpur}
+      DEFAULT_STATE: ${DEFAULT_STATE:-Uttar Pradesh}
+      DEFAULT_LAT: ${DEFAULT_LAT:-27.9462}
+      DEFAULT_LNG: ${DEFAULT_LNG:-80.7787}
       JOB_WORKER_ENABLED: "true"
+    volumes:
+      - dezzlr_private_uploads:/var/dezzlr/private-uploads
     ports:
-      - "3001:3001"
+      - "127.0.0.1:3001:3001"
 
 volumes:
   dezzlr_mysql_data:
+  dezzlr_private_uploads:

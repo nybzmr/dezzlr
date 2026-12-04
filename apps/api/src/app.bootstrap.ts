@@ -1,15 +1,39 @@
 import path from 'node:path';
 import { INestApplication, RequestMethod } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import cookieParser from 'cookie-parser';
 import express from 'express';
 import helmet from 'helmet';
 import { AppConfig } from './config/env';
 
 export function configureApp(app: INestApplication, config: AppConfig): void {
+  const expressApp = app.getHttpAdapter().getInstance();
+  if (config.TRUST_PROXY && typeof expressApp.set === 'function') {
+    expressApp.set('trust proxy', 1);
+  }
+
+  app.use(cookieParser());
+
   app.use(
     helmet({
-      contentSecurityPolicy: false,
-      crossOriginResourcePolicy: false,
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'", "'unsafe-inline'"],
+          styleSrc: ["'self'", "'unsafe-inline'"],
+          imgSrc: ["'self'", 'data:', 'https:'],
+          connectSrc: ["'self'", 'https:'],
+          fontSrc: ["'self'", 'data:'],
+          objectSrc: ["'none'"],
+          frameAncestors: ["'none'"],
+          baseUri: ["'self'"],
+        },
+      },
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+      hsts:
+        config.NODE_ENV === 'production'
+          ? { maxAge: 31536000, includeSubDomains: true }
+          : false,
     }),
   );
 
@@ -25,13 +49,14 @@ export function configureApp(app: INestApplication, config: AppConfig): void {
     .filter(Boolean);
 
   app.enableCors({
-    origin: origins.length > 0 ? origins : true,
+    origin: origins.length > 0 ? origins : false,
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: [
       'Content-Type',
       'Authorization',
       'X-Request-Id',
+      'X-Client-Platform',
       'X-Razorpay-Signature',
       'X-Razorpay-Event-Id',
     ],
@@ -45,13 +70,13 @@ export function configureApp(app: INestApplication, config: AppConfig): void {
     ],
   });
 
-  if (config.NODE_ENV !== 'test') {
+  if (config.NODE_ENV === 'development' || config.NODE_ENV === 'staging') {
     const swaggerConfig = new DocumentBuilder()
-      .setTitle('Dezzlr Hyperlocal Surplus Food API')
+      .setTitle('Dezzlr Surplus Food Reservation API')
       .setDescription(
-        'Production-grade modular monolith REST API for Customer, Merchant, and Admin workflows.',
+        'Reservation-fee & direct merchant-pickup marketplace REST API (Customer Mobile, Customer Web, Merchant, Admin).',
       )
-      .setVersion('1.0.0')
+      .setVersion('2.0.0')
       .addBearerAuth()
       .build();
     const document = SwaggerModule.createDocument(app, swaggerConfig);

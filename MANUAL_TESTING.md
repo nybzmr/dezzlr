@@ -1,71 +1,69 @@
 # Manual Testing & End-to-End Verification Guide
 
-Follow these exact steps to verify every part of Dezzlr locally.
+Follow these steps to verify Dezzlr locally under the **Reservation-Fee + Direct Merchant Payment** model launched for **Lakhimpur, Uttar Pradesh**.
 
-## 1. Prerequisites & Boot
+## 1. Prerequisites & Database Setup
 
 ```bash
 cp .env.example .env
 npm install
-npm run db:start
-npm run db:migrate
-npm run db:seed
+npm run db:start        # Starts mysqld on 127.0.0.1:3307 (UTC)
+npm run db:migrate      # Applies 001, 002, 003 migrations
+npm run db:seed         # Seeds Lakhimpur [DEMO] fixtures
 npm run build:shared
 ```
 
-Launch all services (either via `bash scripts/dev-all.sh` or in 4 separate terminals):
+Launch services:
 
 ```bash
-npm run dev:api       # http://127.0.0.1:3001 (Swagger: http://127.0.0.1:3001/docs)
-npm run dev:customer  # http://localhost:5173
-npm run dev:merchant  # http://localhost:5174
-npm run dev:admin     # http://localhost:5175
+npm run dev:api              # http://127.0.0.1:3001 (Swagger: /docs)
+npm run dev:merchant         # http://localhost:5174
+npm run dev:admin            # http://localhost:5175
+npm run dev:customer-web     # http://localhost:5173
+npm run dev:customer-mobile  # Expo Metro bundler (set EXPO_PUBLIC_API_URL for real device)
 ```
 
-## 2. Seeded Demo Credentials
+## 2. Seeded Lakhimpur Demo Accounts (`is_demo_fixture = 1`)
 
-| Role | App URL | Email | Password |
+| Role | App | Email | Password |
 |---|---|---|---|
-| Customer | `http://localhost:5173` | `customer@dezzlr.local` | `CustomerPass123!` |
-| Verified Merchant (Bakery) | `http://localhost:5174` | `bakery@dezzlr.local` | `MerchantPass123!` |
-| Counter Staff (Indiranagar) | `http://localhost:5174` | `staff@dezzlr.local` | `MerchantPass123!` |
-| Pending KYC Merchant | `http://localhost:5174` | `pending@dezzlr.local` | `MerchantPass123!` |
-| Platform Admin | `http://localhost:5175` | `admin@dezzlr.local` | `AdminPass123!` |
+| Customer | `customer-mobile` / `customer-web` | `customer@dezzlr.local` | `CustomerPass123!` |
+| Verified Merchant (Sadar Bazar Bakery) | `merchant` (`:5174`) | `bakery@dezzlr.local` | `MerchantPass123!` |
+| Counter Staff | `merchant` (`:5174`) | `staff@dezzlr.local` | `MerchantPass123!` |
+| Pending KYC Merchant | `merchant` (`:5174`) | `pending@dezzlr.local` | `MerchantPass123!` |
+| Platform Admin | `admin` (`:5175`) | `admin@dezzlr.local` | `AdminPass123!` |
 
-## 3. Complete End-to-End Journey
+## 3. End-to-End Flow Verification
 
-1. **Merchant Registration & KYC Verification**
-   - Open `http://localhost:5174` → click **Register Business**, submit a new bakery/cafe with FSSAI number and pickup coordinates (e.g., `12.9784, 77.6408`).
-   - Observe the amber banner noting status `PENDING`. Go to **Store & Settlements**, submit an FSSAI KYC document (`11223344556677`), and confirm attempting to publish a live listing is blocked until Admin approval.
-   - Open `http://localhost:5175`, click **Demo Admin Login**, go to **Merchants KYC**, and click **Verify** on the new merchant.
-2. **Merchant Publishes Surplus Food**
-   - Refresh `http://localhost:5174` → **Listings** → **New Listing**.
-   - Fill product title, original & discounted ₹ prices, quantity (`e.g. 5`), pickup window (`4 hrs`), allergens (`GLUTEN`), dietary tags (`VEG`), storage and collection instructions, and submit.
-3. **Customer Nearby Discovery & Allergen Filtering**
-   - Open `http://localhost:5173`. Toggle neighborhood presets (`Indiranagar`, `MG Road`, `Koramangala`) and adjust radius slider (`1–15 km`).
-   - Click `No GLUTEN` allergen exclusion chip to verify gluten listings immediately disappear; uncheck it to restore.
-4. **Reservation (5-Min Hold) & Payment**
-   - Click **Demo Login** (or register a new customer on `/account`).
-   - Open a listing, inspect food safety & allergen info, add `1–2` items to basket, and click **Reserve & Proceed to Pay**.
-   - On `/orders`, observe the live **5:00 hold countdown**.
-   - Click **Pay**, verify outcome **`Success — Capture & Issue QR`** (or test `Failure`, `Duplicate Webhook Storm`, or `Delayed Capture After Expiry`), and confirm.
-   - Observe the order transitions to `CONFIRMED` with a scannable **QR Ticket** and 6-character **pickup code**. Click **Copy QR Token**.
-5. **Single-Use QR Collection & Duplicate Scan Protection**
-   - Switch to `http://localhost:5174` (logged in as the listing's merchant owner/staff) → **QR Scan & Orders**.
-   - Paste the copied `DZ1....` QR token (or enter the 6-char pickup code, or upload a screenshot of the QR code) and click **Verify & Collect**.
-   - Observe the green confirmation card and `COLLECTED` status.
-   - Click **Verify & Collect** a second time with the exact same QR token → confirm it fails cleanly with `409 ORDER_ALREADY_COLLECTED`.
-6. **Verified Post-Collection Review & Analytics**
-   - Return to `http://localhost:5173/orders`, click **Rate Your Pickup**, and submit a 5-star review.
-   - Return to `http://localhost:5174` **Overview** and **Store & Settlements** to see rescued kg, CO₂e avoided, and net payout updated.
-   - Open `http://localhost:5175` **Audit Logs** to confirm every registration, verification, payment refund, and collection is immutably logged.
+1. **Merchant Registration, Private KYC Upload & Admin Approval**
+   - Open `http://localhost:5174` -> register a store (defaults to Sadar Bazar / Lakhimpur `27.9462, 80.7787` and FSSAI expiry).
+   - Navigate to **Store, KYC & Staff** -> upload a real `.pdf`, `.jpg`, `.png`, or `.webp` document file (validated via magic bytes; external public URLs are rejected). Click **View File** to verify authenticated private download.
+   - Open `http://localhost:5175` -> sign in as Admin -> **Merchants KYC** -> click **View File** -> click **Verify** and confirm FSSAI validity date.
+2. **Surplus Listing Publication**
+   - In `http://localhost:5174` -> **Listings** -> **New Listing** -> create a `₹150` discounted listing (e.g., original `₹300`, batch code `BATCH-01`, allergens, storage instructions).
+3. **Customer Discovery, Fee Preview & Reservation-Fee Checkout**
+   - Open `apps/customer-mobile` (or `http://localhost:5173`). Choose Lakhimpur locality (`Sadar Bazar`, `Civil Lines`, `Gola Road`, `LRP Crossing`).
+   - Open a `₹150` listing -> confirm checkout card displays:
+     - **Pay now (Dezzlr reservation fee): ₹8**
+     - **Pay directly at store on pickup: ₹150**
+   - Reserve quantity `1` -> status starts at `FEE_PENDING` with a 5-minute hold countdown.
+   - Complete dev fee payment simulation (`Success — Capture Fee & Issue QR`). Confirm `dezzlrReceiptNumber` (`DZ-FEE-...`), signed `DZ1.*` QR code, and 6-character pickup code appear.
+4. **2-Step Counter QR Inspect & Direct Food Payment Collection**
+   - Switch to `http://localhost:5174` -> **QR Scan & Orders**.
+   - Paste QR token or 6-char pickup code -> click **Inspect QR** (Step 1). Verify food items, allergens, and **Collect at Counter: ₹150** appear before state changes.
+   - Select direct payment method (`UPI` / `CASH` / `CARD_OTHER`), confirm ₹150, check both confirmation boxes (payment received + food handed over), and click **Confirm Payment & Mark Collected** (Step 2).
+   - Repeat with the exact same QR -> confirm rejection (`409 ORDER_ALREADY_COLLECTED`).
+5. **Cancellation, Unsafe Food Stop & Admin Governance**
+   - Place another reservation and test customer cancellation before 30-min cutoff (automatic fee refund) or merchant **Unsafe Stop** (blocks listing, logs incident, refunds reservation fee).
+   - Open `http://localhost:5175` -> check **Analytics & Jobs** (Dezzlr fee revenue separated from merchant-reported direct food value; settlement generator retired), **Food Safety**, **Fee & Policy**, and **Audit Logs**.
 
-## 4. Automated Verification Commands
+## 4. Automated Test & Backup Verification
 
 ```bash
-npm run test:unit         # Shared domain + API unit tests
-npm run test:integration  # Real MySQL concurrency, webhook, expiry & isolation suite
-npm run test:bench        # 500-listing discovery & 200-buyer race benchmark
-npm run typecheck         # TypeScript strict check across all 5 packages
-npm run build             # Full production build across API + all 3 React apps
+npm run typecheck         # Typechecks all 6 workspaces incl. customer-mobile
+npm run test:unit         # @dezzlr/shared (6/6) + @dezzlr/api (7/7)
+npm run test:integration  # Real MySQL concurrency, fee, webhook, QR & OTP suite (7/7)
+npm run test:bench        # Lakhimpur spatial & concurrency benchmark
+npm run build             # Builds shared + api + customer-web + merchant + admin
+bash scripts/db-backup.sh # Creates gzipped SQL dump + sha256 checksum
 ```

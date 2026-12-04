@@ -16,15 +16,16 @@ export function AuthMerchantPage({
   const [businessName, setBusinessName] = useState('');
   const [businessType, setBusinessType] = useState('BAKERY');
   const [fssaiLicenseNo, setFssaiLicenseNo] = useState('');
-  const [locName, setLocName] = useState('Main Branch');
-  const [addressLine1, setAddressLine1] = useState('100 Feet Road, Indiranagar');
-  const [neighborhood, setNeighborhood] = useState('Indiranagar');
-  const [city, setCity] = useState('Bengaluru');
-  const [postalCode, setPostalCode] = useState('560038');
-  const [lat, setLat] = useState(12.9784);
-  const [lng, setLng] = useState(77.6408);
+  const [locName, setLocName] = useState('Sadar Bazar Branch');
+  const [addressLine1, setAddressLine1] = useState('Station Road, Sadar Bazar');
+  const [neighborhood, setNeighborhood] = useState('Sadar Bazar');
+  const [city, setCity] = useState('Lakhimpur');
+  const [postalCode, setPostalCode] = useState('262701');
+  const [lat, setLat] = useState(27.9462);
+  const [lng, setLng] = useState(80.7787);
+  const [fssaiValidUntil, setFssaiValidUntil] = useState('2028-12-31');
   const [pickupInstructions, setPickupInstructions] = useState(
-    'Show QR at main counter',
+    'Show QR at main counter and pay food balance via UPI or cash',
   );
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -70,6 +71,7 @@ export function AuthMerchantPage({
           businessName,
           businessType,
           fssaiLicenseNo,
+          fssaiValidUntil,
           location: {
             name: locName,
             addressLine1,
@@ -102,7 +104,7 @@ export function AuthMerchantPage({
               Dezzlr Merchant Portal
             </h1>
             <p className="text-xs text-stone-500">
-              Manage surplus food inventory, pickup QR verification & payouts
+              Manage surplus inventory, verify pickup QRs & collect direct food payments
             </p>
           </div>
         </div>
@@ -193,13 +195,22 @@ export function AuthMerchantPage({
                   ))}
                 </select>
               </div>
-              <input
-                required
-                value={fssaiLicenseNo}
-                onChange={(e) => setFssaiLicenseNo(e.target.value)}
-                placeholder="FSSAI License No (e.g. 11223344556677)"
-                className="w-full rounded-xl border border-stone-300 px-3 py-2"
-              />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <input
+                  required
+                  value={fssaiLicenseNo}
+                  onChange={(e) => setFssaiLicenseNo(e.target.value)}
+                  placeholder="FSSAI License No (14 digits)"
+                  className="w-full rounded-xl border border-stone-300 px-3 py-2"
+                />
+                <input
+                  type="date"
+                  required
+                  value={fssaiValidUntil}
+                  onChange={(e) => setFssaiValidUntil(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 px-3 py-2"
+                />
+              </div>
               <div className="rounded-xl bg-stone-50 p-3 space-y-2">
                 <div className="text-xs font-bold text-stone-700">
                   First Pickup Location
@@ -300,7 +311,7 @@ export function AuthMerchantPage({
               onClick={() => void loginWith('staff@dezzlr.local', 'MerchantPass123!')}
               className="rounded-xl border border-stone-300 bg-stone-50 px-3 py-2 text-xs font-bold text-stone-800"
             >
-              Counter Staff (Indiranagar)
+              Counter Staff (Sadar Bazar)
             </button>
           </div>
         </div>

@@ -4,8 +4,13 @@ import {
   BUSINESS_TYPES,
   DIETARY_TAGS,
   DOCUMENT_TYPES,
+  INCIDENT_SEVERITIES,
+  INCIDENT_STATUSES,
   LISTING_CATEGORIES,
   LISTING_TYPES,
+  OFFLINE_PAYMENT_METHODS,
+  SUPPORTED_LOCALES,
+  TAX_MODES,
   TICKET_CATEGORIES,
 } from './constants';
 
@@ -14,6 +19,7 @@ export const registerCustomerSchema = z.object({
   password: z.string().min(8).max(128),
   fullName: z.string().trim().min(2).max(120),
   phone: z.string().trim().min(8).max(20).optional(),
+  preferredLocale: z.enum(SUPPORTED_LOCALES).default('en'),
 });
 
 export const registerMerchantSchema = z.object({
@@ -25,7 +31,9 @@ export const registerMerchantSchema = z.object({
   legalName: z.string().trim().min(2).max(180).optional(),
   businessType: z.enum(BUSINESS_TYPES),
   fssaiLicenseNo: z.string().trim().min(6).max(40),
+  fssaiValidUntil: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   gstNo: z.string().trim().max(30).optional(),
+  contactPhone: z.string().trim().min(8).max(20).optional(),
   location: z.object({
     name: z.string().trim().min(2).max(120),
     addressLine1: z.string().trim().min(4).max(240),
@@ -44,11 +52,24 @@ export const loginSchema = z.object({
   password: z.string().min(1),
 });
 
-export const submitDocumentSchema = z.object({
+export const requestPhoneOtpSchema = z.object({
+  phone: z.string().trim().min(10).max(20),
+});
+
+export const verifyPhoneOtpSchema = z.object({
+  phone: z.string().trim().min(10).max(20),
+  otp: z.string().trim().regex(/^\d{6}$/, 'OTP must be 6 digits'),
+});
+
+export const registerPushTokenSchema = z.object({
+  expoPushToken: z.string().trim().min(10).max(255),
+  platform: z.enum(['ios', 'android', 'web']),
+  deviceName: z.string().trim().max(120).optional(),
+});
+
+export const submitDocumentMetadataSchema = z.object({
   docType: z.enum(DOCUMENT_TYPES),
   documentNumber: z.string().trim().min(3).max(80),
-  fileName: z.string().trim().min(3).max(180),
-  fileUrl: z.string().trim().min(5).max(500),
 });
 
 export const createLocationSchema = z.object({
@@ -90,6 +111,7 @@ export const createListingSchema = z
     dietaryTags: z.array(z.enum(DIETARY_TAGS)).min(1),
     storageInstructions: z.string().trim().min(5).max(300),
     collectionInstructions: z.string().trim().min(5).max(300),
+    batchCode: z.string().trim().max(80).optional(),
     publishImmediately: z.boolean().default(true),
   })
   .superRefine((val, ctx) => {
@@ -137,6 +159,8 @@ export const createReservationSchema = z.object({
     )
     .min(1)
     .max(20),
+  pickupSlotStart: z.string().datetime().optional(),
+  pickupSlotEnd: z.string().datetime().optional(),
 });
 
 export const initiatePaymentSchema = z.object({
@@ -149,11 +173,32 @@ export const verifyCheckoutPaymentSchema = z.object({
   signature: z.string().min(16),
 });
 
-export const verifyQrScanSchema = z.object({
-  qrToken: z.string().min(10).optional(),
-  pickupCode: z.string().trim().min(6).max(12).optional(),
-}).refine((v) => Boolean(v.qrToken || v.pickupCode), {
-  message: 'Either qrToken or pickupCode is required',
+export const inspectQrSchema = z
+  .object({
+    qrToken: z.string().min(10).optional(),
+    pickupCode: z.string().trim().min(6).max(12).optional(),
+  })
+  .refine((v) => Boolean(v.qrToken || v.pickupCode), {
+    message: 'Either qrToken or pickupCode is required',
+  });
+
+export const confirmQrCollectionSchema = z
+  .object({
+    qrToken: z.string().min(10).optional(),
+    pickupCode: z.string().trim().min(6).max(12).optional(),
+    offlinePaymentMethod: z.enum(OFFLINE_PAYMENT_METHODS),
+    confirmedAmountPaise: z.number().int().min(0).max(500_000_00),
+    paymentReceivedConfirmed: z.literal(true),
+    foodHandedOverConfirmed: z.literal(true),
+    paymentReference: z.string().trim().max(120).optional(),
+  })
+  .refine((v) => Boolean(v.qrToken || v.pickupCode), {
+    message: 'Either qrToken or pickupCode is required',
+  });
+
+export const merchantCancelOrderSchema = z.object({
+  reason: z.string().trim().min(4).max(300),
+  unsafeFood: z.boolean().default(false),
 });
 
 export const createReviewSchema = z.object({
@@ -169,9 +214,57 @@ export const createSupportTicketSchema = z.object({
   description: z.string().trim().min(10).max(2000),
 });
 
+export const updatePlatformSettingsSchema = z
+  .object({
+    feePercentBps: z.number().int().min(0).max(5000).optional(),
+    feeMinPaise: z.number().int().min(0).max(50000).optional(),
+    feeMaxPaise: z.number().int().min(0).max(50000).optional(),
+    taxMode: z.enum(TAX_MODES).optional(),
+    taxRateBps: z.number().int().min(0).max(2800).optional(),
+    cancellationRefundCutoffMinutes: z.number().int().min(0).max(1440).optional(),
+    cancellationPolicyText: z.string().trim().min(10).max(600).optional(),
+    noShowPolicyText: z.string().trim().min(10).max(600).optional(),
+    grievanceOfficerName: z.string().trim().min(2).max(120).optional(),
+    grievanceOfficerEmail: z.string().email().max(190).optional(),
+    grievanceOfficerPhone: z.string().trim().min(6).max(30).optional(),
+    defaultCity: z.string().trim().min(2).max(80).optional(),
+    defaultState: z.string().trim().min(2).max(80).optional(),
+    defaultLat: z.number().min(-90).max(90).optional(),
+    defaultLng: z.number().min(-180).max(180).optional(),
+    defaultRadiusKm: z.number().int().min(1).max(50).optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (
+      v.feeMinPaise !== undefined &&
+      v.feeMaxPaise !== undefined &&
+      v.feeMaxPaise < v.feeMinPaise
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['feeMaxPaise'],
+        message: 'feeMaxPaise must be >= feeMinPaise',
+      });
+    }
+  });
+
+export const createIncidentSchema = z.object({
+  orderId: z.string().uuid().optional(),
+  listingId: z.string().uuid().optional(),
+  merchantId: z.string().uuid(),
+  severity: z.enum(INCIDENT_SEVERITIES).default('HIGH'),
+  summary: z.string().trim().min(10).max(1000),
+});
+
+export const resolveIncidentSchema = z.object({
+  status: z.enum(INCIDENT_STATUSES),
+  actionTaken: z.string().trim().min(5).max(600),
+  blockListing: z.boolean().default(false),
+});
+
 export type RegisterCustomerInput = z.infer<typeof registerCustomerSchema>;
 export type RegisterMerchantInput = z.infer<typeof registerMerchantSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
 export type CreateListingInput = z.infer<typeof createListingSchema>;
 export type CreateReservationInput = z.infer<typeof createReservationSchema>;
-export type VerifyQrScanInput = z.infer<typeof verifyQrScanSchema>;
+export type InspectQrInput = z.infer<typeof inspectQrSchema>;
+export type ConfirmQrCollectionInput = z.infer<typeof confirmQrCollectionSchema>;

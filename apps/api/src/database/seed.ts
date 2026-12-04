@@ -21,7 +21,7 @@ export const SEED_IDS = {
   pendingMerchant: '00000000-0000-4000-8000-000000000104',
 
   bakeryLocation: '00000000-0000-4000-8000-000000000201',
-  bakeryLocationKoramangala: '00000000-0000-4000-8000-000000000202',
+  bakeryLocationCivilLines: '00000000-0000-4000-8000-000000000202',
   cafeLocation: '00000000-0000-4000-8000-000000000203',
   kitchenLocation: '00000000-0000-4000-8000-000000000204',
   pendingLocation: '00000000-0000-4000-8000-000000000205',
@@ -34,7 +34,15 @@ export const SEED_IDS = {
   listingProduceCrate: '00000000-0000-4000-8000-000000000306',
 };
 
+/**
+ * Seeds clearly marked synthetic development fixtures for Lakhimpur, Uttar Pradesh.
+ * Never executed in production.
+ */
 export async function runSeed(config: AppConfig): Promise<void> {
+  if (config.NODE_ENV === 'production') {
+    throw new Error('Development demo fixtures must NOT be seeded into production.');
+  }
+
   const conn = await mysql.createConnection({
     host: config.DB_HOST,
     port: config.DB_PORT,
@@ -63,52 +71,51 @@ export async function runSeed(config: AppConfig): Promise<void> {
 
     const users = [
       [SEED_IDS.adminUser, 'admin@dezzlr.local', '+919800000001', adminHash, 'Aarav Admin', 'ADMIN'],
-      [SEED_IDS.customerUser, 'customer@dezzlr.local', '+919800000002', customerHash, 'Diya Sharma', 'CUSTOMER'],
-      [SEED_IDS.customer2User, 'rahul@dezzlr.local', '+919800000003', customerHash, 'Rahul Nair', 'CUSTOMER'],
-      [SEED_IDS.bakeryOwnerUser, 'bakery@dezzlr.local', '+919800000010', merchantHash, 'Meera Krishnan', 'MERCHANT_OWNER'],
+      [SEED_IDS.customerUser, 'customer@dezzlr.local', '+919800000002', customerHash, 'Diya Verma', 'CUSTOMER'],
+      [SEED_IDS.customer2User, 'rahul@dezzlr.local', '+919800000003', customerHash, 'Rahul Mishra', 'CUSTOMER'],
+      [SEED_IDS.bakeryOwnerUser, 'bakery@dezzlr.local', '+919800000010', merchantHash, 'Meera Gupta', 'MERCHANT_OWNER'],
       [SEED_IDS.bakeryStaffUser, 'staff@dezzlr.local', '+919800000011', merchantHash, 'Karthik Counter', 'MERCHANT_STAFF'],
-      [SEED_IDS.cafeOwnerUser, 'cafe@dezzlr.local', '+919800000012', merchantHash, 'Rohan Verma', 'MERCHANT_OWNER'],
-      [SEED_IDS.kitchenOwnerUser, 'kitchen@dezzlr.local', '+919800000013', merchantHash, 'Ananya Rao', 'MERCHANT_OWNER'],
-      [SEED_IDS.pendingOwnerUser, 'pending@dezzlr.local', '+919800000014', merchantHash, 'Vikram Shetty', 'MERCHANT_OWNER'],
+      [SEED_IDS.cafeOwnerUser, 'cafe@dezzlr.local', '+919800000012', merchantHash, 'Rohan Srivastava', 'MERCHANT_OWNER'],
+      [SEED_IDS.kitchenOwnerUser, 'kitchen@dezzlr.local', '+919800000013', merchantHash, 'Ananya Tiwari', 'MERCHANT_OWNER'],
+      [SEED_IDS.pendingOwnerUser, 'pending@dezzlr.local', '+919800000014', merchantHash, 'Vikram Singh', 'MERCHANT_OWNER'],
     ];
 
     for (const u of users) {
       await conn.execute(
-        `INSERT INTO users (id, email, phone, password_hash, full_name, role, status)
-         VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE')`,
+        `INSERT INTO users (id, email, phone, phone_verified_at, password_hash, full_name, role, status, preferred_locale)
+         VALUES (?, ?, ?, NOW(3), ?, ?, ?, 'ACTIVE', 'en')`,
         u,
       );
     }
 
     const now = new Date();
     const verifiedAt = new Date(now.getTime() - 7 * 86400_000);
+    const fssaiValidUntil = '2028-12-31';
 
-    // Merchants (Indiranagar Bakery, Koramangala Cafe, MG Road Kitchen, Pending HSR Grocer)
     await conn.execute(
       `INSERT INTO merchants
-        (id, owner_user_id, business_name, legal_name, business_type, fssai_license_no, gst_no, verification_status, verification_notes, verified_by_admin_id, verified_at, commission_bps, payout_account_masked)
+        (id, owner_user_id, business_name, legal_name, business_type, fssai_license_no, fssai_valid_until, fssai_status, gst_no, contact_phone, verification_status, verification_notes, verified_by_admin_id, verified_at, commission_bps, is_demo_fixture)
        VALUES
-        (?, ?, 'Brik Oven Artisan Bakehouse', 'Brik Oven Hospitality Pvt Ltd', 'BAKERY', '11223344556677', '29AABCU9603R1ZM', 'VERIFIED', 'FSSAI and hygiene inspection verified', ?, ?, 1500, 'HDFC •••• 4821'),
-        (?, ?, 'Third Wave Roastery & Kitchen', 'Third Wave Coffee Roasters Pvt Ltd', 'CAFE', '11223344558899', '29AABCT4412R1Z1', 'VERIFIED', 'Verified multi-store partner', ?, ?, 1500, 'ICICI •••• 9104'),
-        (?, ?, 'Namma Millet Bowls & Thali', 'Namma Kitchen LLP', 'RESTAURANT', '11223344559900', '29AABCN1209R1Z8', 'VERIFIED', 'FSSAI verified', ?, ?, 1500, 'AXIS •••• 3319'),
-        (?, ?, 'GreenBasket Organic Fresh', 'GreenBasket Retail Pvt Ltd', 'GROCERY', '11223344550011', '29AABCG8812R1Z3', 'PENDING', 'Awaiting FSSAI document review', NULL, NULL, 1500, 'SBI •••• 7710')`,
+        (?, ?, '[DEMO] Sadar Artisan Bakehouse', 'Demo Bakehouse Lakhimpur', 'BAKERY', '12724000000001', ?, 'VERIFIED', NULL, '+919800000010', 'VERIFIED', 'Demo fixture FSSAI verified', ?, ?, 0, 1),
+        (?, ?, '[DEMO] Civil Lines Brew & Bites', 'Demo Cafe Lakhimpur', 'CAFE', '12724000000002', ?, 'VERIFIED', NULL, '+919800000012', 'VERIFIED', 'Demo fixture FSSAI verified', ?, ?, 0, 1),
+        (?, ?, '[DEMO] Station Road Homestyle Kitchen', 'Demo Kitchen Lakhimpur', 'RESTAURANT', '12724000000003', ?, 'VERIFIED', NULL, '+919800000013', 'VERIFIED', 'Demo fixture FSSAI verified', ?, ?, 0, 1),
+        (?, ?, '[DEMO] Gola Road Fresh Basket', 'Demo Grocer Lakhimpur', 'GROCERY', '12724000000004', ?, 'PENDING', NULL, '+919800000014', 'PENDING', 'Awaiting FSSAI document review', NULL, NULL, 0, 1)`,
       [
-        SEED_IDS.bakeryMerchant, SEED_IDS.bakeryOwnerUser, SEED_IDS.adminUser, verifiedAt,
-        SEED_IDS.cafeMerchant, SEED_IDS.cafeOwnerUser, SEED_IDS.adminUser, verifiedAt,
-        SEED_IDS.kitchenMerchant, SEED_IDS.kitchenOwnerUser, SEED_IDS.adminUser, verifiedAt,
-        SEED_IDS.pendingMerchant, SEED_IDS.pendingOwnerUser,
+        SEED_IDS.bakeryMerchant, SEED_IDS.bakeryOwnerUser, fssaiValidUntil, SEED_IDS.adminUser, verifiedAt,
+        SEED_IDS.cafeMerchant, SEED_IDS.cafeOwnerUser, fssaiValidUntil, SEED_IDS.adminUser, verifiedAt,
+        SEED_IDS.kitchenMerchant, SEED_IDS.kitchenOwnerUser, fssaiValidUntil, SEED_IDS.adminUser, verifiedAt,
+        SEED_IDS.pendingMerchant, SEED_IDS.pendingOwnerUser, fssaiValidUntil,
       ],
     );
 
-    // KYC Documents
     await conn.execute(
       `INSERT INTO merchant_documents
-        (id, merchant_id, doc_type, document_number, file_name, file_url, status, reviewed_by_admin_id, reviewed_at, notes)
+        (id, merchant_id, doc_type, document_number, file_name, storage_key, mime_type, file_size_bytes, file_url, status, reviewed_by_admin_id, reviewed_at, notes)
        VALUES
-        (?, ?, 'FSSAI_LICENSE', '11223344556677', 'brik-oven-fssai.pdf', 'https://files.dezzlr.local/docs/brik-oven-fssai.pdf', 'APPROVED', ?, ?, 'Valid through 2028'),
-        (?, ?, 'FSSAI_LICENSE', '11223344558899', 'third-wave-fssai.pdf', 'https://files.dezzlr.local/docs/third-wave-fssai.pdf', 'APPROVED', ?, ?, 'Valid'),
-        (?, ?, 'FSSAI_LICENSE', '11223344559900', 'namma-kitchen-fssai.pdf', 'https://files.dezzlr.local/docs/namma-kitchen-fssai.pdf', 'APPROVED', ?, ?, 'Valid'),
-        (?, ?, 'FSSAI_LICENSE', '11223344550011', 'greenbasket-fssai.pdf', 'https://files.dezzlr.local/docs/greenbasket-fssai.pdf', 'PENDING', NULL, NULL, NULL)`,
+        (?, ?, 'FSSAI_LICENSE', '12724000000001', 'demo-bakehouse-fssai.pdf', NULL, 'application/pdf', NULL, NULL, 'APPROVED', ?, ?, 'Demo fixture approved'),
+        (?, ?, 'FSSAI_LICENSE', '12724000000002', 'demo-cafe-fssai.pdf', NULL, 'application/pdf', NULL, NULL, 'APPROVED', ?, ?, 'Demo fixture approved'),
+        (?, ?, 'FSSAI_LICENSE', '12724000000003', 'demo-kitchen-fssai.pdf', NULL, 'application/pdf', NULL, NULL, 'APPROVED', ?, ?, 'Demo fixture approved'),
+        (?, ?, 'FSSAI_LICENSE', '12724000000004', 'demo-grocer-fssai.pdf', NULL, 'application/pdf', NULL, NULL, 'PENDING', NULL, NULL, NULL)`,
       [
         crypto.randomUUID(), SEED_IDS.bakeryMerchant, SEED_IDS.adminUser, verifiedAt,
         crypto.randomUUID(), SEED_IDS.cafeMerchant, SEED_IDS.adminUser, verifiedAt,
@@ -117,13 +124,13 @@ export async function runSeed(config: AppConfig): Promise<void> {
       ],
     );
 
-    // Locations in Bengaluru (around MG Road / Indiranagar / Koramangala / HSR)
+    // Lakhimpur, Uttar Pradesh demo pickup locations
     const locations = [
-      [SEED_IDS.bakeryLocation, SEED_IDS.bakeryMerchant, 'Indiranagar 100ft Rd', '782, 100 Feet Road, HAL 2nd Stage', 'Indiranagar', 'Bengaluru', '560038', 12.9784, 77.6408, pointWkt(77.6408, 12.9784), '+918041230001', 'Pickup at side pastry window near bread racks', 4.85, 42],
-      [SEED_IDS.bakeryLocationKoramangala, SEED_IDS.bakeryMerchant, 'Koramangala 4th Block', '312, 80 Feet Road, 4th Block', 'Koramangala', 'Bengaluru', '560034', 12.9352, 77.6245, pointWkt(77.6245, 12.9352), '+918041230002', 'Ask cashier at main counter for Dezzlr pickup', 4.70, 28],
-      [SEED_IDS.cafeLocation, SEED_IDS.cafeMerchant, 'Church Street Flagship', '45, Church Street, Shanthala Nagar', 'MG Road', 'Bengaluru', '560001', 12.9756, 77.6045, pointWkt(77.6045, 12.9756), '+918041230003', 'Pickup shelf next to espresso bar', 4.60, 19],
-      [SEED_IDS.kitchenLocation, SEED_IDS.kitchenMerchant, 'Ulsoor Lake Kitchen', '19, Kensington Road, Ulsoor', 'Ulsoor', 'Bengaluru', '560008', 12.9817, 77.6203, pointWkt(77.6203, 12.9817), '+918041230004', 'Show QR code at dispatch hatch B', 4.90, 51],
-      [SEED_IDS.pendingLocation, SEED_IDS.pendingMerchant, 'HSR Sector 2 Store', '21, 27th Main Road, Sector 2', 'HSR Layout', 'Bengaluru', '560102', 12.9121, 77.6446, pointWkt(77.6446, 12.9121), '+918041230005', 'Pickup from chilled produce counter', 0.0, 0],
+      [SEED_IDS.bakeryLocation, SEED_IDS.bakeryMerchant, 'Sadar Bazar Counter', 'Shop 14, Sadar Bazar Main Market', 'Sadar Bazar', 'Lakhimpur', '262701', 27.9462, 80.7787, pointWkt(80.7787, 27.9462), '+919800000010', 'Show QR at bakery counter; pay food price via UPI/cash', 4.85, 42],
+      [SEED_IDS.bakeryLocationCivilLines, SEED_IDS.bakeryMerchant, 'Civil Lines Outlet', 'Near Collectorate Gate, Civil Lines', 'Civil Lines', 'Lakhimpur', '262701', 27.9518, 80.7731, pointWkt(80.7731, 27.9518), '+919800000010', 'Ask cashier at main billing counter', 4.70, 28],
+      [SEED_IDS.cafeLocation, SEED_IDS.cafeMerchant, 'Station Road Cafe', '22, Station Road Opp. Railway Crossing', 'Station Road', 'Lakhimpur', '262701', 27.9421, 80.7854, pointWkt(80.7854, 27.9421), '+919800000012', 'Pickup at espresso counter; UPI QR accepted', 4.60, 19],
+      [SEED_IDS.kitchenLocation, SEED_IDS.kitchenMerchant, 'LRP Chauraha Kitchen', 'Plot 8, Near LRP Chauraha', 'LRP Chauraha', 'Lakhimpur', '262701', 27.9345, 80.7892, pointWkt(80.7892, 27.9345), '+919800000013', 'Show QR at pickup window B', 4.90, 51],
+      [SEED_IDS.pendingLocation, SEED_IDS.pendingMerchant, 'Gola Road Store', '9, Gola Road Mandi Stretch', 'Gola Road', 'Lakhimpur', '262701', 27.9574, 80.7689, pointWkt(80.7689, 27.9574), '+919800000014', 'Chilled produce counter', 0.0, 0],
     ];
 
     for (const loc of locations) {
@@ -135,7 +142,6 @@ export async function runSeed(config: AppConfig): Promise<void> {
       );
     }
 
-    // Staff assignments
     await conn.execute(
       `INSERT INTO merchant_staff (id, merchant_id, location_id, user_id, staff_role, is_active)
        VALUES
@@ -148,7 +154,7 @@ export async function runSeed(config: AppConfig): Promise<void> {
     );
 
     const pickupStart = new Date(now.getTime() - 15 * 60_000);
-    const pickupEnd = new Date(now.getTime() + 5 * 3600_000);
+    const pickupEnd = new Date(now.getTime() + 6 * 3600_000);
     const preparedAt = new Date(now.getTime() - 2 * 3600_000);
     const bestBefore = new Date(now.getTime() + 18 * 3600_000);
 
@@ -157,13 +163,13 @@ export async function runSeed(config: AppConfig): Promise<void> {
         SEED_IDS.listingSourdough,
         SEED_IDS.bakeryMerchant,
         SEED_IDS.bakeryLocation,
-        'Artisan Country Sourdough Loaf (700g)',
-        'Naturally leavened 24-hour fermented sourdough loaf baked this morning. Crisp blistered crust, chewy open crumb.',
+        'Fresh Whole-Wheat Loaf & Garlic Buns',
+        'Oven-fresh evening batch of whole-wheat bread loaf and 2 herb garlic buns.',
         'BAKERY',
         'ITEM',
         '/assets/food-bakery.svg',
-        32000,
-        14900,
+        26000,
+        15000, // ₹150 -> ₹8 reservation fee
         12,
         10,
         0,
@@ -173,22 +179,23 @@ export async function runSeed(config: AppConfig): Promise<void> {
         pickupEnd,
         preparedAt,
         bestBefore,
-        JSON.stringify(['GLUTEN']),
-        JSON.stringify(['VEG', 'VEGAN', 'DAIRY_FREE']),
-        'Store in breathable paper bag at room temperature for 24h, or slice and freeze up to 3 weeks.',
-        'Collect at Indiranagar side pastry window. Please carry a reusable tote bag.',
+        JSON.stringify(['GLUTEN', 'DAIRY']),
+        JSON.stringify(['VEG']),
+        'Store in breathable paper bag; warm 3 mins before serving.',
+        'Pay ₹150 via UPI or cash directly at Sadar Bazar counter.',
+        'BATCH-LMP-BK-01',
       ],
       [
         SEED_IDS.listingCroissantBox,
         SEED_IDS.bakeryMerchant,
         SEED_IDS.bakeryLocation,
-        'Butter Croissant & Pain au Chocolat Duo',
-        'Two flaky laminated French viennoiserie pastries baked with cultured Normandy-style butter.',
+        'Butter Patties & Cream Roll Box (4 pcs)',
+        'Crispy flaky baked patties and fresh vanilla cream rolls from afternoon batch.',
         'BAKERY',
         'ITEM',
         '/assets/food-bakery.svg',
-        44000,
-        19900,
+        34000,
+        18000,
         8,
         8,
         0,
@@ -198,22 +205,23 @@ export async function runSeed(config: AppConfig): Promise<void> {
         pickupEnd,
         preparedAt,
         bestBefore,
-        JSON.stringify(['GLUTEN', 'DAIRY', 'EGGS']),
+        JSON.stringify(['GLUTEN', 'DAIRY']),
         JSON.stringify(['VEG']),
-        'Keep at ambient cool temperature; warm in oven or air fryer at 170°C for 3 minutes before serving.',
-        'Show QR code at Indiranagar pastry counter.',
+        'Keep in cool dry container; consume same evening.',
+        'Show QR code at Sadar Bazar pastry counter.',
+        'BATCH-LMP-BK-02',
       ],
       [
         SEED_IDS.listingPastryBag,
         SEED_IDS.bakeryMerchant,
-        SEED_IDS.bakeryLocationKoramangala,
-        'Evening Viennoiserie Surplus Box (4 pcs)',
-        'Assorted surplus focaccia, cinnamon brioche, and tarts selected fresh at closing time.',
+        SEED_IDS.bakeryLocationCivilLines,
+        'Evening Cake & Muffin Surplus Box (4 pcs)',
+        'Assorted fresh sponge slices, choco-chip muffins, and tea cakes.',
         'DESSERTS',
         'SURPRISE_BAG',
         '/assets/food-desserts.svg',
-        65000,
-        24900,
+        42000,
+        20000, // ₹200 -> ₹10 reservation fee
         6,
         6,
         0,
@@ -223,22 +231,23 @@ export async function runSeed(config: AppConfig): Promise<void> {
         pickupEnd,
         preparedAt,
         bestBefore,
-        JSON.stringify(['GLUTEN', 'DAIRY', 'TREE_NUTS']),
+        JSON.stringify(['GLUTEN', 'DAIRY', 'EGGS']),
         JSON.stringify(['VEG']),
         'Consume within 12 hours or refrigerate airtight.',
-        'Ask cashier at Koramangala 4th Block main desk.',
+        'Ask cashier at Civil Lines main desk.',
+        'BATCH-LMP-DS-01',
       ],
       [
         SEED_IDS.listingColdBrewMeal,
         SEED_IDS.cafeMerchant,
         SEED_IDS.cafeLocation,
-        'Pesto Focaccia Sandwich + Cold Brew Bottle',
-        'Fresh basil pesto, roasted bell pepper & mozzarella focaccia paired with 250ml single-origin Chikmagalur cold brew.',
+        'Grilled Paneer Panini + Iced Coffee Combo',
+        'Freshly grilled spiced paneer panini sandwich paired with chilled house coffee.',
         'CAFE',
         'ITEM',
         '/assets/food-cafe.svg',
-        48000,
-        21500,
+        32000,
+        16000,
         10,
         10,
         0,
@@ -248,22 +257,23 @@ export async function runSeed(config: AppConfig): Promise<void> {
         pickupEnd,
         preparedAt,
         bestBefore,
-        JSON.stringify(['GLUTEN', 'DAIRY', 'TREE_NUTS']),
+        JSON.stringify(['GLUTEN', 'DAIRY']),
         JSON.stringify(['VEG']),
-        'Refrigerate below 5°C; toast sandwich lightly before eating.',
-        'Pickup shelf next to espresso bar at Church Street Flagship.',
+        'Refrigerate coffee if not consumed immediately; enjoy panini warm.',
+        'Pickup at Station Road espresso counter.',
+        'BATCH-LMP-CF-01',
       ],
       [
         SEED_IDS.listingThali,
         SEED_IDS.kitchenMerchant,
         SEED_IDS.kitchenLocation,
-        'Homestyle Millet Veg Meal Box',
-        'Foxtail millet pulao, dal tadka, seasonal sabzi, phulka rotis, and cucumber raita packed hot.',
+        'Homestyle North Indian Veg Thali Box',
+        'Dal tadka, seasonal paneer sabzi, jeera rice, 4 tawa rotis, and boondi raita packed hot.',
         'MEALS',
         'ITEM',
         '/assets/food-meals.svg',
-        29000,
-        12900,
+        24000,
+        12000,
         15,
         15,
         0,
@@ -273,22 +283,23 @@ export async function runSeed(config: AppConfig): Promise<void> {
         pickupEnd,
         preparedAt,
         bestBefore,
-        JSON.stringify(['DAIRY']),
+        JSON.stringify(['DAIRY', 'GLUTEN']),
         JSON.stringify(['VEG']),
-        'Consume within 3 hours or refrigerate and reheat thoroughly above 75°C.',
-        'Show pickup QR at Ulsoor Kitchen dispatch hatch B.',
+        'Consume within 3 hours or refrigerate and reheat above 75°C.',
+        'Show QR at LRP Chauraha kitchen window B.',
+        'BATCH-LMP-ML-01',
       ],
       [
         SEED_IDS.listingProduceCrate,
         SEED_IDS.kitchenMerchant,
         SEED_IDS.kitchenLocation,
-        'Organic Salad Greens & Herb Pack (500g)',
-        'Excess kitchen prep of washed hydroponic lettuce, baby spinach, cherry tomatoes, and fresh basil.',
+        'Fresh Chopped Salad & Greens Pack (500g)',
+        'Excess kitchen prep of crisp cucumber, lettuce, tomatoes, and coriander.',
         'GROCERIES',
         'ITEM',
         '/assets/food-groceries.svg',
-        25000,
-        9900,
+        16000,
+        8000, // ₹80 -> ₹5 min reservation fee
         8,
         8,
         0,
@@ -300,8 +311,9 @@ export async function runSeed(config: AppConfig): Promise<void> {
         bestBefore,
         JSON.stringify(['NONE']),
         JSON.stringify(['VEG', 'VEGAN', 'GLUTEN_FREE', 'DAIRY_FREE']),
-        'Keep chilled in refrigerator crisper at 2-4°C; rinse before use.',
-        'Show pickup QR at Ulsoor Kitchen dispatch hatch B.',
+        'Keep refrigerated at 2-4°C; rinse before use.',
+        'Show QR at LRP Chauraha kitchen window B.',
+        'BATCH-LMP-GR-01',
       ],
     ];
 
@@ -311,25 +323,32 @@ export async function runSeed(config: AppConfig): Promise<void> {
           (id, merchant_id, location_id, title, description, category, listing_type, image_url,
            original_price_paise, discounted_price_paise, total_qty, available_qty, reserved_qty, collected_qty,
            max_per_order, pickup_start, pickup_end, prepared_at, best_before,
-           allergens_json, dietary_tags_json, storage_instructions, collection_instructions, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')`,
+           allergens_json, dietary_tags_json, storage_instructions, collection_instructions, batch_code, status, is_demo_fixture)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 1)`,
         l,
       );
     }
 
-    // Historical collected order + review for realistic analytics & ratings
+    // Historical collected reservation with separated Dezzlr fee vs offline merchant food payment
     const sampleOrderId = '00000000-0000-4000-8000-000000000901';
     const sampleCollectedAt = new Date(now.getTime() - 2 * 86400_000);
     await conn.execute(
       `INSERT INTO orders
-        (id, order_number, customer_id, merchant_id, location_id, status, subtotal_paise, platform_fee_paise, merchant_payout_paise, total_paise,
+        (id, order_number, customer_id, merchant_id, location_id,
+         status, reservation_fee_payment_status, merchant_payment_status,
+         merchant_confirmed_amount_paise, merchant_confirmed_payment_method, merchant_payment_confirmed_at, merchant_payment_confirmed_by, food_handed_over_at,
+         dezzlr_receipt_number,
+         subtotal_paise, food_subtotal_paise, reservation_fee_paise, reservation_fee_tax_paise, platform_fee_paise, merchant_payout_paise, total_paise,
          reservation_expires_at, confirmed_at, collected_at, collected_by_user_id, pickup_code)
-       VALUES (?, 'DZ-20261202-SEED', ?, ?, ?, 'COLLECTED', 29800, 4470, 25330, 29800, ?, ?, ?, ?, 'SEED99')`,
+       VALUES (?, 'DZ-20261202-DEMO', ?, ?, ?, 'COLLECTED', 'PAID', 'CONFIRMED_BY_MERCHANT', 30000, 'UPI', ?, ?, ?, 'DZ-FEE-20261202-DEMO', 30000, 30000, 1500, 0, 1500, 0, 1500, ?, ?, ?, ?, 'DEMO99')`,
       [
         sampleOrderId,
         SEED_IDS.customer2User,
         SEED_IDS.bakeryMerchant,
         SEED_IDS.bakeryLocation,
+        sampleCollectedAt,
+        SEED_IDS.bakeryStaffUser,
+        sampleCollectedAt,
         sampleCollectedAt,
         sampleCollectedAt,
         sampleCollectedAt,
@@ -340,18 +359,18 @@ export async function runSeed(config: AppConfig): Promise<void> {
     await conn.execute(
       `INSERT INTO order_items
         (id, order_id, listing_id, title_snapshot, unit_original_price_paise, unit_discounted_price_paise, quantity, line_total_paise, food_safety_snapshot_json)
-       VALUES (?, ?, ?, 'Artisan Country Sourdough Loaf (700g)', 32000, 14900, 2, 29800, ?)`,
+       VALUES (?, ?, ?, 'Fresh Whole-Wheat Loaf & Garlic Buns', 26000, 15000, 2, 30000, ?)`,
       [
         crypto.randomUUID(),
         sampleOrderId,
         SEED_IDS.listingSourdough,
-        JSON.stringify({ allergens: ['GLUTEN'], dietaryTags: ['VEG', 'VEGAN', 'DAIRY_FREE'] }),
+        JSON.stringify({ allergens: ['GLUTEN', 'DAIRY'], dietaryTags: ['VEG'], batchCode: 'BATCH-LMP-BK-01' }),
       ],
     );
 
     await conn.execute(
       `INSERT INTO reviews (id, order_id, customer_id, merchant_id, location_id, rating, comment)
-       VALUES (?, ?, ?, ?, ?, 5, 'Loaves were still fragrant and crusty at 7 PM pickup. Zero queue!')`,
+       VALUES (?, ?, ?, ?, ?, 5, 'Paid ₹15 reservation fee online and ₹300 by UPI at the Sadar Bazar counter. Bread was warm!')`,
       [
         crypto.randomUUID(),
         sampleOrderId,
@@ -370,16 +389,16 @@ export async function runSeed(config: AppConfig): Promise<void> {
         crypto.randomUUID(),
         SEED_IDS.adminUser,
         SEED_IDS.bakeryMerchant,
-        JSON.stringify({ verificationStatus: 'VERIFIED', notes: 'FSSAI and hygiene inspection verified' }),
+        JSON.stringify({ verificationStatus: 'VERIFIED', city: 'Lakhimpur', isDemoFixture: true }),
         crypto.randomUUID(),
         SEED_IDS.bakeryOwnerUser,
         SEED_IDS.listingSourdough,
-        JSON.stringify({ title: 'Artisan Country Sourdough Loaf (700g)', status: 'ACTIVE', totalQty: 12 }),
+        JSON.stringify({ title: 'Fresh Whole-Wheat Loaf & Garlic Buns', status: 'ACTIVE', totalQty: 12 }),
       ],
     );
 
     await conn.commit();
-    console.log('Seed data inserted successfully.');
+    console.log('Lakhimpur development fixture seed inserted successfully.');
   } catch (err) {
     await conn.rollback();
     throw err;

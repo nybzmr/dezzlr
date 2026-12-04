@@ -15,12 +15,15 @@ async function bootstrap() {
   configureApp(app, config);
   app.enableShutdownHooks();
 
-  await app.listen(config.API_PORT, '127.0.0.1');
+  await app.listen(config.API_PORT, config.API_HOST);
   const obs = app.get(ObservabilityService);
   obs.log('info', 'api_started', {
+    env: config.NODE_ENV,
+    host: config.API_HOST,
     port: config.API_PORT,
     prefix: config.API_PREFIX,
     paymentProvider: config.PAYMENT_PROVIDER,
+    defaultCity: config.DEFAULT_CITY,
     docsUrl: `http://127.0.0.1:${config.API_PORT}/docs`,
   });
 }
