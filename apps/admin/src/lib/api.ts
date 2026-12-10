@@ -134,3 +134,21 @@ export async function fetchProtectedBlob(path: string): Promise<Blob> {
   }
   return res.blob();
 }
+
+export async function downloadProtectedFile(
+  path: string,
+  filename: string,
+): Promise<void> {
+  const blob = await fetchProtectedBlob(path);
+  const url = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
