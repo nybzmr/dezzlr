@@ -120,6 +120,11 @@ const envSchema = z
     RATE_LIMIT_PAYMENT_PER_MIN: z.coerce.number().int().min(5).max(500).default(30),
     RATE_LIMIT_QR_PER_MIN: z.coerce.number().int().min(5).max(500).default(40),
     RATE_LIMIT_GLOBAL_PER_MIN: z.coerce.number().int().min(20).max(5000).default(180),
+
+    METRICS_TOKEN: z
+      .string()
+      .optional()
+      .transform((v) => (v && v.trim().length > 0 ? v : undefined)),
   })
   .superRefine((cfg, ctx) => {
     if (cfg.NODE_ENV === 'production') {

@@ -1,6 +1,17 @@
-import { Controller, Get, Header, Inject, ServiceUnavailableException } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Header,
+  Headers,
+  Inject,
+  Optional,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { DatabaseService } from '../../database/database.service';
+import { timingSafeEqualString } from '../../common/crypto';
+import { Errors } from '../../common/errors';
+import { AppConfig, getAppConfig } from '../../config/env';
+import { APP_CONFIG, DatabaseService } from '../../database/database.service';
 import { Public } from '../auth/auth.decorators';
 import { ObservabilityService } from './observability.service';
 
@@ -8,10 +19,31 @@ import { ObservabilityService } from './observability.service';
 @Public()
 @Controller()
 export class HealthController {
+  private readonly metricsToken: string | undefined;
+
   constructor(
     @Inject(DatabaseService) private readonly db: DatabaseService,
     @Inject(ObservabilityService) private readonly obs: ObservabilityService,
-  ) {}
+    @Optional() @Inject(APP_CONFIG) config?: AppConfig,
+  ) {
+    this.metricsToken = (config ?? getAppConfig()).METRICS_TOKEN;
+  }
+
+  private assertMetricsToken(providedToken: string | string[] | undefined): void {
+    const expected = this.metricsToken;
+    if (!expected) {
+      return;
+    }
+    if (
+      typeof providedToken !== 'string' ||
+      !timingSafeEqualString(providedToken, expected)
+    ) {
+      throw Errors.unauthorized(
+        'INVALID_METRICS_TOKEN',
+        'Valid X-Metrics-Token header is required',
+      );
+    }
+  }
 
   @Get('health')
   health() {
@@ -24,7 +56,8 @@ export class HealthController {
   }
 
   @Get('ready')
-  async ready() {
+  async ready(@Headers('x-metrics-token') metricsToken?: string | string[]) {
+    this.assertMetricsToken(metricsToken);
     try {
       const ok = await this.db.ping();
       if (!ok) {
@@ -41,7 +74,8 @@ export class HealthController {
 
   @Get('metrics')
   @Header('Content-Type', 'text/plain; version=0.0.4; charset=utf-8')
-  metrics(): string {
+  metrics(@Headers('x-metrics-token') metricsToken?: string | string[]): string {
+    this.assertMetricsToken(metricsToken);
     return this.obs.renderPrometheus();
   }
 }

@@ -42,7 +42,17 @@ When `NODE_ENV=production`, startup aborts with Zod validation errors if any of 
   ```bash
   node apps/api/dist/database/cli-migrate.js
   ```
+  (Set `RUN_MIGRATIONS_ON_START=false` on the API container to skip running `cli-migrate.js` on container startup; it defaults to `true`.)
 - Never run `cli-seed.js` in production (`runSeed` explicitly throws if `NODE_ENV === 'production'`).
+- Bootstrap an initial `ADMIN` user (works when `NODE_ENV=production`; exits non-zero if the email already exists):
+  ```bash
+  ADMIN_EMAIL=admin@dezzlr.in \
+  ADMIN_PASSWORD='replace-with-strong-12plus-char-password' \
+  ADMIN_FULL_NAME='Dezzlr Ops Admin' \
+  ADMIN_PHONE='+919800000001' \
+  node apps/api/dist/database/cli-create-admin.js
+  ```
+  (In local development, run `npm run db:create-admin --workspace=@dezzlr/api`.)
 - **Automated Backups**: Schedule `scripts/db-backup.sh` via cron/systemd every 6–24 hours writing encrypted off-host copies (`gzip -9` + `.sha256` checksum):
   ```bash
   BACKUP_DIR=/var/backups/dezzlr DB_HOST=mysql DB_PORT=3306 DB_PASSWORD=... bash scripts/db-backup.sh
@@ -55,5 +65,5 @@ When `NODE_ENV=production`, startup aborts with Zod validation errors if any of 
 ## 5. Health Checks & Monitoring
 
 - `GET /health`: Liveness check (`200 OK` if Nest process is responsive).
-- `GET /ready`: Executes live `SELECT 1` probe against MySQL pool; configure orchestrator readiness probes here.
-- `GET /metrics`: Prometheus counters (`dezzlr_reservations_created_total`, `dezzlr_payments_captured_total`, `dezzlr_qr_collected_total`, `dezzlr_jobs_failed_total`, HTTP latency histogram). Alert immediately if `background_jobs` `DEAD_LETTER` count > 0 or `/ready` fails.
+- `GET /ready`: Executes live `SELECT 1` probe against MySQL pool; configure orchestrator readiness probes here. When `METRICS_TOKEN` is set, requires header `X-Metrics-Token`.
+- `GET /metrics`: Prometheus counters (`dezzlr_reservations_created_total`, `dezzlr_payments_captured_total`, `dezzlr_qr_collected_total`, `dezzlr_jobs_failed_total`, HTTP latency histogram). Alert immediately if `background_jobs` `DEAD_LETTER` count > 0 or `/ready` fails. When `METRICS_TOKEN` is set, requires header `X-Metrics-Token`.

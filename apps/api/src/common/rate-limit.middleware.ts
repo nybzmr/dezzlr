@@ -15,13 +15,19 @@ export class RateLimitMiddleware implements NestMiddleware {
   constructor(@Inject(APP_CONFIG) private readonly config: AppConfig) {}
 
   use(req: Request, res: Response, next: NextFunction): void {
+    const rawPath = req.originalUrl || req.path || '';
+    const path = rawPath.split('?')[0] ?? '';
+    if (path.includes('/payments/webhooks')) {
+      next();
+      return;
+    }
+
     // Allow high-volume concurrency test runs in test env while still validating auth/payment limits via explicit test override
     if (this.config.NODE_ENV === 'test' && req.header('x-enforce-rate-limit') !== 'true') {
       next();
       return;
     }
 
-    const path = req.originalUrl.split('?')[0] ?? req.path;
     let bucketGroup = 'global';
     let limit = this.config.RATE_LIMIT_GLOBAL_PER_MIN;
 
@@ -32,7 +38,7 @@ export class RateLimitMiddleware implements NestMiddleware {
     ) {
       bucketGroup = 'auth';
       limit = this.config.RATE_LIMIT_AUTH_PER_MIN;
-    } else if (path.includes('/payment/') || path.includes('/payments/webhooks')) {
+    } else if (path.includes('/payment/')) {
       bucketGroup = 'payment';
       limit = this.config.RATE_LIMIT_PAYMENT_PER_MIN;
     } else if (path.includes('/merchant/qr/')) {
