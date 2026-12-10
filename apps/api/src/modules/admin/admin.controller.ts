@@ -3,20 +3,26 @@ import {
   Controller,
   Get,
   Header,
+  HttpCode,
   Inject,
   Param,
   Patch,
   Post,
+  Query,
   Req,
   Res,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Response } from 'express';
 import { z } from 'zod';
-import { resolveIncidentSchema } from '@dezzlr/shared';
+import {
+  resolveIncidentSchema,
+  resolveOrderDisputeSchema,
+} from '@dezzlr/shared';
 import { ZodValidationPipe } from '../../common/zod-pipe';
 import { CurrentUser, Roles } from '../auth/auth.decorators';
 import { AuthUser } from '../auth/auth.types';
+import { DisputesService } from '../disputes/disputes.service';
 import { RequestWithContext } from '../observability/request-context.middleware';
 import {
   AdminService,
@@ -31,7 +37,10 @@ import {
 @Roles('ADMIN')
 @Controller('admin')
 export class AdminController {
-  constructor(@Inject(AdminService) private readonly admin: AdminService) {}
+  constructor(
+    @Inject(AdminService) private readonly admin: AdminService,
+    @Inject(DisputesService) private readonly disputes: DisputesService,
+  ) {}
 
   @Get('analytics')
   getAnalytics() {
@@ -41,6 +50,31 @@ export class AdminController {
   @Get('merchants')
   listMerchants() {
     return this.admin.listMerchants();
+  }
+
+  @Get('merchants/:id/no-show-stats')
+  getMerchantNoShowStats(@Param('id') merchantId: string) {
+    return this.disputes.getMerchantNoShowStats(merchantId);
+  }
+
+  @Get('disputes')
+  listDisputes(@Query('status') status?: string) {
+    return this.disputes.listAdminDisputes(status);
+  }
+
+  @HttpCode(200)
+  @Post('disputes/:id/resolve')
+  resolveDispute(
+    @CurrentUser() user: AuthUser,
+    @Param('id') disputeId: string,
+    @Body(new ZodValidationPipe(resolveOrderDisputeSchema))
+    body: z.infer<typeof resolveOrderDisputeSchema>,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.disputes.resolveDispute(user, disputeId, body, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
   }
 
   @Get('documents/:docId/file')

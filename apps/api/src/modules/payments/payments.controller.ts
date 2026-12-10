@@ -1,14 +1,18 @@
 import {
   Body,
   Controller,
+  Get,
   Headers,
   HttpCode,
   Inject,
   Param,
   Post,
+  Query,
   Req,
+  Res,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { Response } from 'express';
 import { z } from 'zod';
 import {
   initiatePaymentSchema,
@@ -60,8 +64,56 @@ export class PaymentsController {
     @Param('orderId') orderId: string,
     @Body(new ZodValidationPipe(initiatePaymentSchema))
     body: z.infer<typeof initiatePaymentSchema>,
+    @Req() req: RequestWithContext,
   ) {
-    return this.payments.initiatePayment(user.id, orderId, body.idempotencyKey);
+    const host = req.get('host');
+    const baseOrigin = host ? `${req.protocol}://${host}` : undefined;
+    return this.payments.initiatePayment(
+      user.id,
+      orderId,
+      body.idempotencyKey,
+      baseOrigin,
+    );
+  }
+
+  @Public()
+  @Get('checkout/:attemptId')
+  async hostedCheckoutPage(
+    @Param('attemptId') attemptId: string,
+    @Query('t') token = '',
+    @Res() res: Response,
+  ) {
+    const result = await this.payments.getHostedCheckoutPage(attemptId, token);
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.redirectUrl) {
+      res.redirect(302, result.redirectUrl);
+      return;
+    }
+    res.type('text/html; charset=utf-8').send(result.html ?? '');
+  }
+
+  @Public()
+  @Post('checkout/:attemptId/complete')
+  async completeHostedCheckout(
+    @Param('attemptId') attemptId: string,
+    @Query('t') token = '',
+    @Body()
+    body: {
+      razorpay_order_id?: string;
+      razorpay_payment_id?: string;
+      razorpay_signature?: string;
+      gatewayOrderId?: string;
+      gatewayPaymentId?: string;
+      signature?: string;
+    },
+    @Res() res: Response,
+  ) {
+    const result = await this.payments.completeHostedCheckout(
+      attemptId,
+      token,
+      body ?? {},
+    );
+    res.redirect(302, result.redirectUrl);
   }
 
   @ApiBearerAuth()

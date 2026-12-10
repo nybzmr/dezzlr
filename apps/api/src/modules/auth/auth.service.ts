@@ -1,16 +1,24 @@
 import crypto from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import jwt from 'jsonwebtoken';
 import { RowDataPacket } from 'mysql2/promise';
 import {
   LoginInput,
+  normalizeIndianPhone,
   RegisterCustomerInput,
   RegisterMerchantInput,
   SupportedLocale,
   UserRole,
 } from '@dezzlr/shared';
-import { hashPassword, sha256Hex, verifyPassword } from '../../common/crypto';
+import {
+  hashPassword,
+  hashPhoneOtp,
+  sha256Hex,
+  verifyPassword,
+  verifyPhoneOtpHash,
+} from '../../common/crypto';
 import { Errors } from '../../common/errors';
+import { SMS_PROVIDER, SmsProvider } from '../../common/sms/sms-provider.interface';
 import { AppConfig } from '../../config/env';
 import {
   APP_CONFIG,
@@ -19,6 +27,7 @@ import {
   SqlExecutor,
 } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
+import { ObservabilityService } from '../observability/observability.service';
 import { JwtAccessClaims, JwtRefreshClaims } from './auth.types';
 
 export interface AuthTokenResponse {
@@ -44,7 +53,24 @@ export class AuthService {
     @Inject(DatabaseService) private readonly db: DatabaseService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(AuditService) private readonly audit: AuditService,
+    @Inject(SMS_PROVIDER) private readonly smsProvider: SmsProvider,
+    @Optional() @Inject(ObservabilityService) private readonly obs?: ObservabilityService,
   ) {}
+
+  private normalizeCustomerPhoneOrThrow(phone: string): string {
+    try {
+      return normalizeIndianPhone(phone);
+    } catch (err) {
+      throw Errors.badRequest(
+        'INVALID_PHONE',
+        err instanceof Error ? err.message : 'Invalid Indian mobile phone number',
+      );
+    }
+  }
+
+  private getOtpHmacSecret(): string {
+    return this.config.OTP_HMAC_SECRET ?? this.config.JWT_ACCESS_SECRET;
+  }
 
   async registerCustomer(
     input: RegisterCustomerInput,
@@ -62,12 +88,15 @@ export class AuthService {
     const userId = crypto.randomUUID();
     const passwordHash = hashPassword(input.password);
     const preferredLocale: SupportedLocale = input.preferredLocale ?? 'en';
+    const normalizedPhone = input.phone
+      ? this.normalizeCustomerPhoneOrThrow(input.phone)
+      : null;
 
     return this.db.withTransaction(async (conn) => {
       await conn.execute(
         `INSERT INTO users (id, email, phone, password_hash, full_name, role, status, preferred_locale)
          VALUES (?, ?, ?, ?, ?, 'CUSTOMER', 'ACTIVE', ?)`,
-        [userId, email, input.phone ?? null, passwordHash, input.fullName, preferredLocale],
+        [userId, email, normalizedPhone, passwordHash, input.fullName, preferredLocale],
       );
 
       await this.audit.record(
@@ -88,7 +117,7 @@ export class AuthService {
         id: userId,
         email,
         fullName: input.fullName,
-        phone: input.phone ?? null,
+        phone: normalizedPhone,
         phoneVerified: false,
         preferredLocale,
         role: 'CUSTOMER',
@@ -202,7 +231,7 @@ export class AuthService {
   async login(input: LoginInput): Promise<AuthTokenResponse> {
     const email = input.email.toLowerCase().trim();
     const rows = await this.db.query<RowDataPacket[]>(
-      `SELECT u.id, u.email, u.phone, u.phone_verified_at, u.preferred_locale, u.password_hash, u.full_name, u.role, u.status,
+      `SELECT u.id, u.email, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale, u.password_hash, u.full_name, u.role, u.status,
               COALESCE(m.id, ms.merchant_id) AS merchant_id,
               COALESCE(m.verification_status, m2.verification_status) AS verification_status
        FROM users u
@@ -227,8 +256,12 @@ export class AuthService {
         id: String(row.id),
         email: String(row.email),
         fullName: String(row.full_name),
-        phone: row.phone ? String(row.phone) : null,
-        phoneVerified: row.phone_verified_at !== null,
+        phone: row.verified_phone
+          ? String(row.verified_phone)
+          : row.phone
+            ? String(row.phone)
+            : null,
+        phoneVerified: row.verified_phone !== null || row.phone_verified_at !== null,
         preferredLocale: (row.preferred_locale as SupportedLocale) || 'en',
         role: row.role as UserRole,
         merchantId: row.merchant_id ? String(row.merchant_id) : null,
@@ -283,7 +316,7 @@ export class AuthService {
       }
 
       const [userRows] = await conn.query<RowDataPacket[]>(
-        `SELECT u.id, u.email, u.phone, u.phone_verified_at, u.preferred_locale, u.full_name, u.role, u.status,
+        `SELECT u.id, u.email, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale, u.full_name, u.role, u.status,
                 COALESCE(m.id, ms.merchant_id) AS merchant_id,
                 COALESCE(m.verification_status, m2.verification_status) AS verification_status
          FROM users u
@@ -305,8 +338,12 @@ export class AuthService {
           id: String(user.id),
           email: String(user.email),
           fullName: String(user.full_name),
-          phone: user.phone ? String(user.phone) : null,
-          phoneVerified: user.phone_verified_at !== null,
+          phone: user.verified_phone
+            ? String(user.verified_phone)
+            : user.phone
+              ? String(user.phone)
+              : null,
+          phoneVerified: user.verified_phone !== null || user.phone_verified_at !== null,
           preferredLocale: (user.preferred_locale as SupportedLocale) || 'en',
           role: user.role as UserRole,
           merchantId: user.merchant_id ? String(user.merchant_id) : null,
@@ -351,20 +388,75 @@ export class AuthService {
   }
 
   async requestPhoneOtp(userId: string, phone: string) {
-    const cleanPhone = phone.trim();
-    const otp = String(crypto.randomInt(100000, 999999));
-    const otpHash = sha256Hex(`${userId}:${cleanPhone}:${otp}`);
+    const normalizedPhone = this.normalizeCustomerPhoneOrThrow(phone);
+
+    const rateRows = await this.db.query<RowDataPacket[]>(
+      `SELECT
+         SUM(CASE WHEN created_at > DATE_SUB(NOW(3), INTERVAL 30 SECOND) THEN 1 ELSE 0 END) AS cooldown_count,
+         SUM(CASE WHEN created_at > DATE_SUB(NOW(3), INTERVAL 1 HOUR) THEN 1 ELSE 0 END) AS hour_count,
+         COUNT(*) AS day_count
+       FROM phone_verification_otps
+       WHERE phone = ?
+         AND created_at > DATE_SUB(NOW(3), INTERVAL 24 HOUR)`,
+      [normalizedPhone],
+    );
+    const rate = rateRows[0];
+    if (Number(rate?.cooldown_count ?? 0) > 0) {
+      throw Errors.tooManyRequests(
+        'OTP_COOLDOWN',
+        'Please wait 30 seconds before requesting another OTP',
+      );
+    }
+    if (Number(rate?.hour_count ?? 0) >= 3) {
+      throw Errors.tooManyRequests(
+        'OTP_HOURLY_LIMIT_EXCEEDED',
+        'Maximum 3 OTP requests per hour exceeded for this phone number',
+      );
+    }
+    if (Number(rate?.day_count ?? 0) >= 8) {
+      throw Errors.tooManyRequests(
+        'OTP_DAILY_LIMIT_EXCEEDED',
+        'Maximum 8 OTP requests per day exceeded for this phone number',
+      );
+    }
+
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const otpHash = hashPhoneOtp(
+      this.getOtpHmacSecret(),
+      userId,
+      normalizedPhone,
+      otp,
+    );
     const expiresAt = new Date(Date.now() + 10 * 60_000);
 
+    try {
+      await this.smsProvider.sendOtp(normalizedPhone, otp);
+    } catch (err) {
+      this.obs?.log('error', 'sms_otp_delivery_failed', {
+        userId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      throw Errors.badGateway(
+        'SMS_DELIVERY_FAILED',
+        'Unable to send verification OTP via SMS; please try again shortly',
+      );
+    }
+
+    await this.db.execute(
+      `UPDATE phone_verification_otps
+       SET expires_at = NOW(3)
+       WHERE user_id = ? AND phone = ? AND verified_at IS NULL AND expires_at > NOW(3)`,
+      [userId, normalizedPhone],
+    );
     await this.db.execute(
       `INSERT INTO phone_verification_otps (id, user_id, phone, otp_hash, expires_at)
        VALUES (?, ?, ?, ?, ?)`,
-      [crypto.randomUUID(), userId, cleanPhone, otpHash, expiresAt],
+      [crypto.randomUUID(), userId, normalizedPhone, otpHash, expiresAt],
     );
 
     return {
       sent: true,
-      phone: cleanPhone,
+      phone: normalizedPhone,
       expiresAt: expiresAt.toISOString(),
       // Only return OTP preview outside production; production dispatches via SMS gateway
       devOtpPreview: this.config.NODE_ENV === 'production' ? undefined : otp,
@@ -372,15 +464,16 @@ export class AuthService {
   }
 
   async verifyPhoneOtp(userId: string, phone: string, otp: string) {
-    const cleanPhone = phone.trim();
-    const candidateHash = sha256Hex(`${userId}:${cleanPhone}:${otp.trim()}`);
+    const normalizedPhone = this.normalizeCustomerPhoneOrThrow(phone);
+    const cleanOtp = otp.trim();
+    const secret = this.getOtpHmacSecret();
 
-    return this.db.withTransaction(async (conn) => {
+    const outcome = await this.db.withTransaction(async (conn) => {
       const [rows] = await conn.query<RowDataPacket[]>(
         `SELECT * FROM phone_verification_otps
          WHERE user_id = ? AND phone = ? AND verified_at IS NULL
-         ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
-        [userId, cleanPhone],
+         ORDER BY expires_at DESC, created_at DESC LIMIT 1 FOR UPDATE`,
+        [userId, normalizedPhone],
       );
       const record = rows[0];
       if (!record) {
@@ -392,25 +485,64 @@ export class AuthService {
       if (new Date(record.expires_at).getTime() <= Date.now()) {
         throw Errors.badRequest('OTP_EXPIRED', 'OTP has expired; request a new code');
       }
-      if (String(record.otp_hash) !== candidateHash) {
+      if (
+        !verifyPhoneOtpHash(
+          secret,
+          userId,
+          normalizedPhone,
+          cleanOtp,
+          String(record.otp_hash),
+        )
+      ) {
         await conn.execute(
           'UPDATE phone_verification_otps SET attempts = attempts + 1 WHERE id = ?',
           [record.id],
         );
-        throw Errors.badRequest('OTP_INVALID', 'Incorrect verification code');
+        // Return instead of throwing inside the transaction so the incremented attempts counter commits.
+        return { invalidOtp: true as const };
+      }
+
+      const [existingOwner] = await conn.query<RowDataPacket[]>(
+        `SELECT id FROM users
+         WHERE verified_phone = ? AND id <> ?
+         LIMIT 1 FOR UPDATE`,
+        [normalizedPhone, userId],
+      );
+      if (existingOwner.length > 0) {
+        throw Errors.conflict(
+          'PHONE_ALREADY_VERIFIED',
+          'This phone number is already verified on another account',
+        );
       }
 
       await conn.execute(
         'UPDATE phone_verification_otps SET verified_at = NOW(3) WHERE id = ?',
         [record.id],
       );
-      await conn.execute(
-        'UPDATE users SET phone = ?, phone_verified_at = NOW(3) WHERE id = ?',
-        [cleanPhone, userId],
-      );
 
-      return { phone: cleanPhone, phoneVerified: true };
+      try {
+        await conn.execute(
+          'UPDATE users SET phone = ?, verified_phone = ?, phone_verified_at = NOW(3) WHERE id = ?',
+          [normalizedPhone, normalizedPhone, userId],
+        );
+      } catch (err: any) {
+        if (err?.code === 'ER_DUP_ENTRY') {
+          throw Errors.conflict(
+            'PHONE_ALREADY_VERIFIED',
+            'This phone number is already verified on another account',
+          );
+        }
+        throw err;
+      }
+
+      return { invalidOtp: false as const, phone: normalizedPhone, phoneVerified: true as const };
     });
+
+    if (outcome.invalidOtp) {
+      throw Errors.badRequest('OTP_INVALID', 'Incorrect verification code');
+    }
+
+    return { phone: outcome.phone, phoneVerified: outcome.phoneVerified };
   }
 
   async updatePreferences(userId: string, preferredLocale: SupportedLocale) {
@@ -421,9 +553,103 @@ export class AuthService {
     return { preferredLocale };
   }
 
+  async deleteCustomerAccount(
+    userId: string,
+    meta?: { ip?: string; requestId?: string },
+  ): Promise<{ deleted: true; userId: string }> {
+    return this.db.withTransaction(async (conn) => {
+      const [userRows] = await conn.query<RowDataPacket[]>(
+        'SELECT id, role, status FROM users WHERE id = ? LIMIT 1 FOR UPDATE',
+        [userId],
+      );
+      const user = userRows[0];
+      if (!user) {
+        throw Errors.notFound('USER_NOT_FOUND', 'User not found');
+      }
+      if (String(user.role) !== 'CUSTOMER') {
+        throw Errors.forbidden(
+          'FORBIDDEN',
+          'Only customer accounts can be deleted via this endpoint',
+        );
+      }
+
+      const [blockingOrderRows] = await conn.query<RowDataPacket[]>(
+        `SELECT id, status, dispute_status
+         FROM orders
+         WHERE customer_id = ?
+           AND (
+             status IN ('FEE_PENDING', 'PAYMENT_PENDING', 'CONFIRMED', 'NO_SHOW')
+             OR dispute_status = 'OPEN'
+           )
+         LIMIT 1
+         FOR UPDATE`,
+        [userId],
+      );
+      if (blockingOrderRows.length > 0) {
+        throw Errors.conflict(
+          'ACCOUNT_DELETE_BLOCKED',
+          'Cannot delete your account while you have active holds, confirmed pickups, pending no-show decisions, or an open dispute.',
+        );
+      }
+
+      const [openDisputeRows] = await conn.query<RowDataPacket[]>(
+        `SELECT id FROM order_disputes
+         WHERE customer_id = ? AND status = 'OPEN'
+         LIMIT 1
+         FOR UPDATE`,
+        [userId],
+      );
+      if (openDisputeRows.length > 0) {
+        throw Errors.conflict(
+          'ACCOUNT_DELETE_BLOCKED',
+          'Cannot delete your account while you have an open dispute.',
+        );
+      }
+
+      const anonymizedEmail = `deleted+${userId}@invalid`;
+      await conn.execute(
+        `UPDATE users
+         SET full_name = 'Deleted user',
+             email = ?,
+             phone = NULL,
+             verified_phone = NULL,
+             phone_verified_at = NULL,
+             password_hash = '!DELETED_ACCOUNT',
+             status = 'SUSPENDED'
+         WHERE id = ?`,
+        [anonymizedEmail, userId],
+      );
+
+      await conn.execute('DELETE FROM push_tokens WHERE user_id = ?', [userId]);
+      await conn.execute(
+        'DELETE FROM phone_verification_otps WHERE user_id = ?',
+        [userId],
+      );
+      await conn.execute(
+        'UPDATE refresh_tokens SET revoked_at = NOW(3) WHERE user_id = ? AND revoked_at IS NULL',
+        [userId],
+      );
+
+      await this.audit.record(
+        {
+          actorUserId: userId,
+          actorRole: 'CUSTOMER',
+          action: 'CUSTOMER_ACCOUNT_DELETED',
+          entityType: 'user',
+          entityId: userId,
+          ipAddress: meta?.ip,
+          requestId: meta?.requestId,
+        },
+        conn,
+      );
+
+      return { deleted: true as const, userId };
+    });
+  }
+
   async getProfile(userId: string) {
     const rows = await this.db.query<RowDataPacket[]>(
-      `SELECT u.id, u.email, u.phone, u.phone_verified_at, u.preferred_locale, u.full_name, u.role, u.status, u.created_at,
+      `SELECT u.id, u.email, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale, u.full_name, u.role, u.status, u.created_at,
               COALESCE(m.id, ms.merchant_id) AS merchant_id,
               COALESCE(m.business_name, m2.business_name) AS business_name,
               COALESCE(m.verification_status, m2.verification_status) AS merchant_verification_status
@@ -440,8 +666,9 @@ export class AuthService {
     return {
       id: r.id,
       email: r.email,
-      phone: r.phone,
-      phoneVerified: r.phone_verified_at !== null,
+      phone: r.verified_phone ?? r.phone,
+      verifiedPhone: r.verified_phone ?? null,
+      phoneVerified: r.verified_phone !== null || r.phone_verified_at !== null,
       preferredLocale: (r.preferred_locale as SupportedLocale) || 'en',
       fullName: r.full_name,
       role: r.role,

@@ -452,11 +452,18 @@ export class MerchantsService {
            SUM(CASE WHEN status = 'EXPIRED' THEN 1 ELSE 0 END) AS expired_orders,
            SUM(CASE WHEN status = 'MERCHANT_CANCELLED' THEN 1 ELSE 0 END) AS merchant_cancelled_orders,
            SUM(CASE WHEN status = 'REFUNDED' THEN 1 ELSE 0 END) AS refunded_orders,
+           SUM(CASE WHEN status = 'NO_SHOW' THEN 1 ELSE 0 END) AS no_show_pending_orders,
+           SUM(CASE WHEN status = 'NO_SHOW_FORFEITED' THEN 1 ELSE 0 END) AS no_show_forfeited_orders,
            COALESCE(SUM(CASE WHEN status = 'COLLECTED' THEN COALESCE(merchant_confirmed_amount_paise, food_subtotal_paise) ELSE 0 END), 0) AS direct_food_collected_paise,
            COALESCE(SUM(CASE WHEN status = 'COLLECTED' AND merchant_confirmed_payment_method = 'UPI' THEN COALESCE(merchant_confirmed_amount_paise, food_subtotal_paise) ELSE 0 END), 0) AS direct_upi_paise,
            COALESCE(SUM(CASE WHEN status = 'COLLECTED' AND merchant_confirmed_payment_method = 'CASH' THEN COALESCE(merchant_confirmed_amount_paise, food_subtotal_paise) ELSE 0 END), 0) AS direct_cash_paise,
            COALESCE(SUM(CASE WHEN status = 'COLLECTED' AND merchant_confirmed_payment_method = 'CARD_OTHER' THEN COALESCE(merchant_confirmed_amount_paise, food_subtotal_paise) ELSE 0 END), 0) AS direct_card_other_paise,
-           COALESCE(SUM(CASE WHEN status IN ('CONFIRMED', 'COLLECTED') THEN food_subtotal_paise ELSE 0 END), 0) AS reserved_food_value_paise
+           COALESCE(SUM(CASE WHEN status IN ('CONFIRMED', 'COLLECTED') THEN food_subtotal_paise ELSE 0 END), 0) AS reserved_food_value_paise,
+           COALESCE(SUM(CASE WHEN status IN ('CONFIRMED', 'COLLECTED') THEN food_subtotal_paise ELSE 0 END), 0) AS prepaid_sales_paise,
+           COALESCE(SUM(CASE WHEN status = 'COLLECTED' THEN food_subtotal_paise ELSE 0 END), 0) AS collected_sales_paise,
+           COALESCE(SUM(CASE WHEN status = 'NO_SHOW_FORFEITED' OR settlement_outcome = 'FORFEITED_TO_MERCHANT' THEN food_subtotal_paise ELSE 0 END), 0) AS no_show_forfeits_paise,
+           COALESCE(SUM(COALESCE(refunded_paise, 0)), 0) AS refunds_paise,
+           COALESCE(SUM(CASE WHEN reservation_fee_payment_status IN ('PAID', 'REFUND_PENDING', 'REFUNDED') THEN COALESCE(reservation_fee_paise, 0) + COALESCE(reservation_fee_tax_paise, 0) ELSE 0 END), 0) AS platform_fees_paise
          FROM orders
          WHERE merchant_id = ?`,
         [merchantId],
@@ -498,6 +505,17 @@ export class MerchantsService {
         expiredOrders: Number(os.expired_orders ?? 0),
         merchantCancelledOrders: Number(os.merchant_cancelled_orders ?? 0),
         refundedOrders: Number(os.refunded_orders ?? 0),
+        noShowPendingOrders: Number(os.no_show_pending_orders ?? 0),
+        noShowForfeitedOrders: Number(os.no_show_forfeited_orders ?? 0),
+      },
+      prepaidSummary: {
+        prepaidSalesPaise: Number(os.prepaid_sales_paise ?? 0),
+        collectedSalesPaise: Number(os.collected_sales_paise ?? 0),
+        noShowForfeitsPaise: Number(os.no_show_forfeits_paise ?? 0),
+        refundsPaise: Number(os.refunds_paise ?? 0),
+        platformFeesPaise: Number(os.platform_fees_paise ?? 0),
+        noShowPendingOrders: Number(os.no_show_pending_orders ?? 0),
+        noShowForfeitedOrders: Number(os.no_show_forfeited_orders ?? 0),
       },
       directFoodCollection: {
         merchantReportedCollectedPaise: Number(os.direct_food_collected_paise ?? 0),

@@ -171,6 +171,22 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
          WHERE status IN ('ACTIVE', 'SOLD_OUT') AND (pickup_end <= NOW(3) OR best_before <= NOW(3))`,
       );
 
+      // Daily reset of 24h expired-hold counts (atomic across workers via last_hold_reset_at)
+      const resetClaim = await this.db.execute(
+        `UPDATE platform_settings
+         SET last_hold_reset_at = NOW(3)
+         WHERE id = 'default'
+           AND last_hold_reset_at <= DATE_SUB(NOW(3), INTERVAL 24 HOUR)`,
+      );
+      if (resetClaim.affectedRows > 0) {
+        await this.db.execute(
+          `UPDATE users
+           SET expired_holds_24h_count = 0
+           WHERE expired_holds_24h_count > 0
+             AND (reservation_blocked_until IS NULL OR reservation_blocked_until <= NOW(3))`,
+        );
+      }
+
       const claimedJobs = await this.db.withTransaction(async (conn) => {
         const [rows] = await conn.query<RowDataPacket[]>(
           `SELECT id, job_type, payload_json, attempts, max_attempts

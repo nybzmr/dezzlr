@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   Inject,
@@ -24,7 +25,7 @@ import { ZodValidationPipe } from '../../common/zod-pipe';
 import { AppConfig } from '../../config/env';
 import { APP_CONFIG } from '../../database/database.service';
 import { RequestWithContext } from '../observability/request-context.middleware';
-import { CurrentUser, Public } from './auth.decorators';
+import { CurrentUser, Public, Roles } from './auth.decorators';
 import { AuthService, AuthTokenResponse } from './auth.service';
 import { AuthUser } from './auth.types';
 
@@ -182,5 +183,23 @@ export class AuthController {
     body: z.infer<typeof preferencesSchema>,
   ) {
     return this.authService.updatePreferences(user.id, body.preferredLocale);
+  }
+
+  @ApiBearerAuth()
+  @Roles('CUSTOMER')
+  @Delete('me')
+  async deleteMe(
+    @CurrentUser() user: AuthUser,
+    @Req() req: RequestWithContext,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const result = await this.authService.deleteCustomerAccount(user.id, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+    res.clearCookie(REFRESH_COOKIE_NAME, {
+      path: `/${this.config.API_PREFIX}/auth`,
+    });
+    return result;
   }
 }

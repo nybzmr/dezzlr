@@ -8,12 +8,19 @@ import {
   canOrderTransition,
   confirmQrCollectionSchema,
   createListingSchema,
+  createOrderDisputeSchema,
   DEFAULT_RESERVATION_FEE_CONFIG,
+  evaluateDisputeEligibility,
   isTerminalOrderStatus,
+  normalizeIndianPhone,
+  registerCustomerSchema,
+  requestPhoneOtpSchema,
+  resolveOrderDisputeSchema,
   sellerNoShowDecisionSchema,
   SETTLEMENT_CALCULATION_OUTCOMES,
   SettlementCalculationOutcome,
   updatePlatformSettingsSchema,
+  verifyPhoneOtpSchema,
 } from './index';
 
 test('calculateReservationFee enforces 5% rounded to nearest rupee clamped [₹5, ₹15]', () => {
@@ -316,5 +323,166 @@ test('sellerNoShowDecisionSchema and updatePlatformSettingsSchema validate prepa
   assert.equal(
     updatePlatformSettingsSchema.safeParse({ maxOpenHoldsPerUser: 0 }).success,
     false,
+  );
+});
+
+test('normalizeIndianPhone accepts valid Indian mobile forms and rejects everything else', () => {
+  const validCases: Array<[string, string]> = [
+    ['9876543210', '+919876543210'],
+    ['09876543210', '+919876543210'],
+    ['919876543210', '+919876543210'],
+    ['+919876543210', '+919876543210'],
+    ['  +91 98765 43210  ', '+919876543210'],
+    ['+91-98765-43210', '+919876543210'],
+    ['0-9876543210', '+919876543210'],
+    ['91 6000000001', '+916000000001'],
+    ['7123456789', '+917123456789'],
+    ['8123456789', '+918123456789'],
+    ['9198765432', '+919198765432'],
+  ];
+
+  for (const [input, expected] of validCases) {
+    assert.equal(normalizeIndianPhone(input), expected, `Expected ${input} -> ${expected}`);
+    assert.equal(requestPhoneOtpSchema.parse({ phone: input }).phone, expected);
+    assert.equal(verifyPhoneOtpSchema.parse({ phone: input, otp: '123456' }).phone, expected);
+    assert.equal(
+      registerCustomerSchema.parse({
+        email: 'cust@dezzlr.in',
+        password: 'Password123!',
+        fullName: 'Customer Name',
+        phone: input,
+      }).phone,
+      expected,
+    );
+  }
+
+  const invalidCases = [
+    '',
+    '   ',
+    '987654321',
+    '98765432101',
+    '0987654321',
+    '91987654321',
+    '+9109876543210',
+    '00919876543210',
+    '+14155552671',
+    '+447911123456',
+    '5876543210',
+    '1234567890',
+    '0000000000',
+    '+9198765abc10',
+    '-9876543210',
+    '98765--43210',
+    '+91+919876543210',
+  ];
+
+  for (const bad of invalidCases) {
+    assert.throws(() => normalizeIndianPhone(bad), `Expected rejection for "${bad}"`);
+    assert.equal(requestPhoneOtpSchema.safeParse({ phone: bad }).success, false);
+    assert.equal(verifyPhoneOtpSchema.safeParse({ phone: bad, otp: '123456' }).success, false);
+    assert.equal(
+      registerCustomerSchema.safeParse({
+        email: 'cust@dezzlr.in',
+        password: 'Password123!',
+        fullName: 'Customer Name',
+        phone: bad,
+      }).success,
+      false,
+    );
+  }
+
+  // Omitting optional phone on customer registration still succeeds
+  assert.equal(
+    registerCustomerSchema.safeParse({
+      email: 'cust@dezzlr.in',
+      password: 'Password123!',
+      fullName: 'Customer Name',
+    }).success,
+    true,
+  );
+});
+
+test('evaluateDisputeEligibility and dispute schemas enforce 24h windows and allowed kinds', () => {
+  const now = Date.parse('2026-12-10T12:00:00.000Z');
+  const within12h = new Date(now - 12 * 3600_000);
+  const past25h = new Date(now - 25 * 3600_000);
+
+  const forfeitedOk = evaluateDisputeEligibility(
+    {
+      status: 'NO_SHOW_FORFEITED',
+      sellerDecision: 'UNSOLD',
+      sellerDecisionAt: within12h,
+      hasExistingDispute: false,
+    },
+    now,
+  );
+  assert.equal(forfeitedOk.canDispute, true);
+  assert.equal(forfeitedOk.disputeDeadlineAt, new Date(within12h.getTime() + 24 * 3600_000).toISOString());
+  assert.equal(forfeitedOk.allowedKinds.includes('I_WAS_THERE'), true);
+
+  const collectedOk = evaluateDisputeEligibility(
+    {
+      status: 'COLLECTED',
+      collectedAt: within12h,
+      hasExistingDispute: false,
+    },
+    now,
+  );
+  assert.equal(collectedOk.canDispute, true);
+  assert.deepEqual(collectedOk.allowedKinds, ['WRONG_FOOD']);
+
+  const earlyCancelBlocked = evaluateDisputeEligibility(
+    {
+      status: 'CANCELLED',
+      sellerDecision: null,
+      sellerDecisionAt: null,
+      hasExistingDispute: false,
+    },
+    now,
+  );
+  assert.equal(earlyCancelBlocked.canDispute, false);
+
+  const lateCancelDecidedOk = evaluateDisputeEligibility(
+    {
+      status: 'CANCELLED',
+      sellerDecision: 'UNSOLD',
+      sellerDecisionAt: within12h,
+      hasExistingDispute: false,
+    },
+    now,
+  );
+  assert.equal(lateCancelDecidedOk.canDispute, true);
+
+  const expired = evaluateDisputeEligibility(
+    {
+      status: 'NO_SHOW_FORFEITED',
+      sellerDecision: 'UNSOLD',
+      sellerDecisionAt: past25h,
+      hasExistingDispute: false,
+    },
+    now,
+  );
+  assert.equal(expired.canDispute, false);
+  assert.equal(expired.reasonIfIneligible, 'WINDOW_EXPIRED');
+
+  const alreadyDisputed = evaluateDisputeEligibility(
+    {
+      status: 'NO_SHOW_FORFEITED',
+      sellerDecision: 'UNSOLD',
+      sellerDecisionAt: within12h,
+      hasExistingDispute: true,
+    },
+    now,
+  );
+  assert.equal(alreadyDisputed.canDispute, false);
+  assert.equal(alreadyDisputed.reasonIfIneligible, 'ALREADY_DISPUTED');
+
+  assert.equal(
+    createOrderDisputeSchema.safeParse({ kind: 'I_WAS_THERE', description: 'Arrived before close' }).success,
+    true,
+  );
+  assert.equal(
+    resolveOrderDisputeSchema.safeParse({ resolution: 'REFUND_FULL', note: 'Goodwill refund' }).success,
+    true,
   );
 });

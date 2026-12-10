@@ -44,6 +44,32 @@ export function timingSafeEqualString(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+/**
+ * Computes a server-secret-keyed HMAC-SHA256 digest for a phone verification OTP.
+ */
+export function hashPhoneOtp(
+  secret: string,
+  userId: string,
+  phoneE164: string,
+  otp: string,
+): string {
+  return hmacSha256Hex(secret, `phone-otp:v1:${userId}:${phoneE164}:${otp}`);
+}
+
+/**
+ * Verifies a phone verification OTP against its stored HMAC-SHA256 digest in constant time.
+ */
+export function verifyPhoneOtpHash(
+  secret: string,
+  userId: string,
+  phoneE164: string,
+  otp: string,
+  expectedHash: string,
+): boolean {
+  const candidate = hashPhoneOtp(secret, userId, phoneE164, otp);
+  return timingSafeEqualString(candidate, expectedHash);
+}
+
 export function generatePickupCode(): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const bytes = crypto.randomBytes(6);

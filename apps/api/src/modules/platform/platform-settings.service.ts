@@ -137,6 +137,10 @@ export class PlatformSettingsService {
         phone: s.grievanceOfficerPhone,
       },
       paymentProvider: this.config.PAYMENT_PROVIDER,
+      providerMode:
+        this.config.PAYMENT_PROVIDER === 'simulated_razorpay'
+          ? ('simulated' as const)
+          : ('razorpay' as const),
     };
   }
 

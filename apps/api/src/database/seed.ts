@@ -69,7 +69,7 @@ export async function runSeed(config: AppConfig): Promise<void> {
     const customerHash = hashPassword('CustomerPass123!');
     const merchantHash = hashPassword('MerchantPass123!');
 
-    const users = [
+    const users: Array<[string, string, string, string, string, string]> = [
       [SEED_IDS.adminUser, 'admin@dezzlr.local', '+919800000001', adminHash, 'Aarav Admin', 'ADMIN'],
       [SEED_IDS.customerUser, 'customer@dezzlr.local', '+919800000002', customerHash, 'Diya Verma', 'CUSTOMER'],
       [SEED_IDS.customer2User, 'rahul@dezzlr.local', '+919800000003', customerHash, 'Rahul Mishra', 'CUSTOMER'],
@@ -80,11 +80,11 @@ export async function runSeed(config: AppConfig): Promise<void> {
       [SEED_IDS.pendingOwnerUser, 'pending@dezzlr.local', '+919800000014', merchantHash, 'Vikram Singh', 'MERCHANT_OWNER'],
     ];
 
-    for (const u of users) {
+    for (const [id, email, phone, passwordHash, fullName, role] of users) {
       await conn.execute(
-        `INSERT INTO users (id, email, phone, phone_verified_at, password_hash, full_name, role, status, preferred_locale)
-         VALUES (?, ?, ?, NOW(3), ?, ?, ?, 'ACTIVE', 'en')`,
-        u,
+        `INSERT INTO users (id, email, phone, verified_phone, phone_verified_at, password_hash, full_name, role, status, preferred_locale)
+         VALUES (?, ?, ?, ?, NOW(3), ?, ?, ?, 'ACTIVE', 'en')`,
+        [id, email, phone, phone, passwordHash, fullName, role],
       );
     }
 

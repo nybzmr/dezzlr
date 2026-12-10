@@ -118,8 +118,8 @@ export class PayoutsService {
 
     await conn.execute(
       `INSERT INTO merchant_payables
-        (id, order_id, merchant_id, amount_paise, status, eligible_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+        (id, order_id, kind, merchant_id, amount_paise, status, eligible_at)
+       VALUES (?, ?, 'PAYABLE', ?, ?, ?, ?)`,
       [payableId, input.orderId, input.merchantId, canonicalFoodPaise, initialStatus, eligibleAt],
     );
 
@@ -145,7 +145,8 @@ export class PayoutsService {
         `UPDATE merchant_payables mp
          JOIN orders o ON o.id = mp.order_id
          SET mp.status = 'HELD_DISPUTE'
-         WHERE mp.status IN ('PENDING_HOLD', 'ELIGIBLE')
+         WHERE mp.kind = 'PAYABLE'
+           AND mp.status IN ('PENDING_HOLD', 'ELIGIBLE')
            AND o.dispute_status = 'OPEN'`,
       );
 
@@ -153,7 +154,9 @@ export class PayoutsService {
         `UPDATE merchant_payables mp
          JOIN orders o ON o.id = mp.order_id
          SET mp.status = 'VOID'
-         WHERE mp.status IN ('PENDING_HOLD', 'ELIGIBLE', 'HELD_DISPUTE')
+         WHERE mp.kind = 'PAYABLE'
+           AND mp.amount_paise > 0
+           AND mp.status IN ('PENDING_HOLD', 'ELIGIBLE', 'HELD_DISPUTE')
            AND o.refunded_paise > 0`,
       );
 
@@ -161,7 +164,8 @@ export class PayoutsService {
         `UPDATE merchant_payables mp
          JOIN orders o ON o.id = mp.order_id
          SET mp.status = 'ELIGIBLE'
-         WHERE mp.status = 'PENDING_HOLD'
+         WHERE mp.kind = 'PAYABLE'
+           AND mp.status = 'PENDING_HOLD'
            AND mp.eligible_at <= NOW(3)
            AND o.dispute_status != 'OPEN'
            AND o.refunded_paise = 0`,
@@ -184,6 +188,7 @@ export class PayoutsService {
         `UPDATE merchant_payables
          SET status = 'HELD_DISPUTE'
          WHERE order_id = ?
+           AND kind = 'PAYABLE'
            AND status IN ('PENDING_HOLD', 'ELIGIBLE')`,
         [orderId],
       );
@@ -196,6 +201,7 @@ export class PayoutsService {
         `UPDATE merchant_payables
          SET status = 'HELD_DISPUTE'
          WHERE order_id = ?
+           AND kind = 'PAYABLE'
            AND status IN ('PENDING_HOLD', 'ELIGIBLE')`,
         [orderId],
       );
@@ -204,14 +210,14 @@ export class PayoutsService {
   }
 
   /**
-   * Transitions a HELD_DISPUTE payable on dispute resolution (for phase 7b):
+   * Transitions a HELD_DISPUTE payable on dispute resolution:
    * - RESOLVED_CUSTOMER -> VOID (customer receives refund)
-   * - RESOLVED_MERCHANT -> PENDING_HOLD (re-evaluated by PAYOUT_ELIGIBILITY)
+   * - RESOLVED_MERCHANT -> ELIGIBLE if hold elapsed else PENDING_HOLD
    */
   async releaseAfterDispute(
     orderId: string,
     outcome: 'RESOLVED_CUSTOMER' | 'RESOLVED_MERCHANT',
-    conn?: PoolConnection,
+    conn?: SqlExecutor,
   ): Promise<boolean> {
     const run = async (exec: SqlExecutor): Promise<boolean> => {
       if (outcome === 'RESOLVED_CUSTOMER') {
@@ -219,6 +225,7 @@ export class PayoutsService {
           `UPDATE merchant_payables
            SET status = 'VOID'
            WHERE order_id = ?
+             AND kind = 'PAYABLE'
              AND status IN ('PENDING_HOLD', 'ELIGIBLE', 'HELD_DISPUTE')`,
           [orderId],
         );
@@ -227,8 +234,12 @@ export class PayoutsService {
 
       const [res] = await exec.execute<ResultSetHeader>(
         `UPDATE merchant_payables
-         SET status = 'PENDING_HOLD'
+         SET status = CASE
+           WHEN eligible_at <= NOW(3) THEN 'ELIGIBLE'
+           ELSE 'PENDING_HOLD'
+         END
          WHERE order_id = ?
+           AND kind = 'PAYABLE'
            AND status = 'HELD_DISPUTE'`,
         [orderId],
       );
@@ -243,6 +254,57 @@ export class PayoutsService {
       await tx.query('SELECT id FROM orders WHERE id = ? FOR UPDATE', [orderId]);
       return run(tx);
     });
+  }
+
+  /**
+   * If a refund is issued after the order's payable was already batched/paid, inserts a negative
+   * ELIGIBLE adjustment row in merchant_payables so the next payout batch recovers the amount.
+   */
+  async createPostPayoutAdjustmentInTx(
+    conn: SqlExecutor,
+    orderId: string,
+  ): Promise<{ created: boolean; amountPaise: number }> {
+    const [payableRows] = await conn.query<RowDataPacket[]>(
+      `SELECT id, merchant_id, amount_paise, status
+       FROM merchant_payables
+       WHERE order_id = ? AND kind = 'PAYABLE'
+       LIMIT 1
+       FOR UPDATE`,
+      [orderId],
+    );
+    const payable = payableRows[0];
+    if (!payable) {
+      return { created: false, amountPaise: 0 };
+    }
+    const status = String(payable.status);
+    if (status !== 'PAID' && status !== 'BATCHED') {
+      return { created: false, amountPaise: 0 };
+    }
+
+    const [existingAdj] = await conn.query<RowDataPacket[]>(
+      `SELECT id FROM merchant_payables
+       WHERE order_id = ? AND kind = 'ADJUSTMENT'
+       LIMIT 1
+       FOR UPDATE`,
+      [orderId],
+    );
+    if (existingAdj.length > 0) {
+      return { created: false, amountPaise: 0 };
+    }
+
+    const negAmount = -Math.abs(Number(payable.amount_paise));
+    if (negAmount === 0) {
+      return { created: false, amountPaise: 0 };
+    }
+
+    await conn.execute(
+      `INSERT INTO merchant_payables
+        (id, order_id, kind, merchant_id, amount_paise, status, eligible_at)
+       VALUES (?, ?, 'ADJUSTMENT', ?, ?, 'ELIGIBLE', NOW(3))`,
+      [crypto.randomUUID(), orderId, String(payable.merchant_id), negAmount],
+    );
+
+    return { created: true, amountPaise: negAmount };
   }
 
   async getMerchantPayoutAccount(user: AuthUser) {
@@ -423,7 +485,7 @@ export class PayoutsService {
         [merchantId],
       ),
       this.db.query<RowDataPacket[]>(
-        `SELECT mp.id, mp.order_id, mp.amount_paise, mp.status, mp.eligible_at, mp.batch_id, mp.created_at,
+        `SELECT mp.id, mp.order_id, mp.kind, mp.amount_paise, mp.status, mp.eligible_at, mp.batch_id, mp.created_at,
                 o.order_number, o.status AS order_status, o.settlement_outcome,
                 pbi.utr, pbi.paid_at
          FROM merchant_payables mp
@@ -477,6 +539,7 @@ export class PayoutsService {
       lines: lineRows.map((r) => ({
         payableId: String(r.id),
         orderId: String(r.order_id),
+        kind: String(r.kind ?? 'PAYABLE'),
         orderNumber: String(r.order_number),
         orderStatus: String(r.order_status),
         settlementOutcome: r.settlement_outcome ? String(r.settlement_outcome) : null,
@@ -552,97 +615,278 @@ export class PayoutsService {
     });
   }
 
+  private async gatherEligiblePayableGroups(
+    exec: SqlExecutor,
+    forUpdate: boolean,
+  ) {
+    const lockClause = forUpdate ? ' FOR UPDATE' : '';
+    const [lockedPayables] = await exec.query<RowDataPacket[]>(
+      `SELECT mp.id, mp.order_id, mp.kind, mp.merchant_id, mp.amount_paise
+       FROM merchant_payables mp
+       WHERE mp.status = 'ELIGIBLE' AND mp.batch_id IS NULL
+       ORDER BY mp.merchant_id ASC, mp.id ASC${lockClause}`,
+    );
+
+    if (lockedPayables.length === 0) {
+      return {
+        hasAnyEligibleRows: false,
+        hasAnyBatchableRows: false,
+        merchants: [] as Array<{
+          merchantId: string;
+          businessName: string;
+          accountHolderName: string;
+          payoutMethod: 'UPI' | 'BANK';
+          destinationSnapshot: string;
+          amountPaise: number;
+          payableCount: number;
+          adjustmentCount: number;
+          payableIds: string[];
+        }>,
+        skipped: [] as Array<{
+          merchantId: string;
+          businessName: string;
+          reason:
+            | 'PAYOUT_ACCOUNT_MISSING'
+            | 'PAYOUT_ACCOUNT_UNVERIFIED'
+            | 'NON_POSITIVE_NET_BALANCE'
+            | 'EXCLUDED_BY_ORDER_STATE';
+          amountPaise: number;
+          payableCount: number;
+        }>,
+        totalPaise: 0,
+        payableCount: 0,
+      };
+    }
+
+    const merchantIds = [...new Set(lockedPayables.map((p) => String(p.merchant_id)))];
+    const mPlaceholders = merchantIds.map(() => '?').join(',');
+    const [[accountRows], [merchantRows]] = await Promise.all([
+      exec.query<RowDataPacket[]>(
+        `SELECT merchant_id, account_holder_name, upi_vpa, bank_ifsc, bank_account_last4, verified_at
+         FROM merchant_payout_accounts
+         WHERE merchant_id IN (${mPlaceholders})`,
+        merchantIds,
+      ),
+      exec.query<RowDataPacket[]>(
+        `SELECT id, business_name FROM merchants WHERE id IN (${mPlaceholders})`,
+        merchantIds,
+      ),
+    ]);
+
+    const accountByMerchant = new Map<string, RowDataPacket>();
+    for (const acc of accountRows) {
+      accountByMerchant.set(String(acc.merchant_id), acc);
+    }
+    const businessNameByMerchant = new Map<string, string>();
+    for (const m of merchantRows) {
+      businessNameByMerchant.set(String(m.id), String(m.business_name));
+    }
+
+    const orderIds = [...new Set(lockedPayables.map((p) => String(p.order_id)))];
+    const oPlaceholders = orderIds.map(() => '?').join(',');
+    const [orderRows] = await exec.query<RowDataPacket[]>(
+      `SELECT id, dispute_status, refunded_paise FROM orders WHERE id IN (${oPlaceholders})`,
+      orderIds,
+    );
+    const orderMap = new Map<string, RowDataPacket>();
+    for (const o of orderRows) {
+      orderMap.set(String(o.id), o);
+    }
+
+    const groupedReady = new Map<
+      string,
+      {
+        merchantId: string;
+        businessName: string;
+        accountHolderName: string;
+        payoutMethod: 'UPI' | 'BANK';
+        destinationSnapshot: string;
+        amountPaise: number;
+        payableCount: number;
+        adjustmentCount: number;
+        payableIds: string[];
+      }
+    >();
+    const skippedMap = new Map<
+      string,
+      {
+        merchantId: string;
+        businessName: string;
+        reason:
+          | 'PAYOUT_ACCOUNT_MISSING'
+          | 'PAYOUT_ACCOUNT_UNVERIFIED'
+          | 'NON_POSITIVE_NET_BALANCE'
+          | 'EXCLUDED_BY_ORDER_STATE';
+        amountPaise: number;
+        payableCount: number;
+      }
+    >();
+
+    let hasAnyBatchableRows = false;
+    for (const p of lockedPayables) {
+      const mid = String(p.merchant_id);
+      const businessName = businessNameByMerchant.get(mid) ?? mid;
+      const amt = Number(p.amount_paise);
+      const acc = accountByMerchant.get(mid);
+      const order = orderMap.get(String(p.order_id));
+      const isAdjustment = String(p.kind ?? 'PAYABLE') === 'ADJUSTMENT' || amt < 0;
+
+      let skipReason:
+        | 'PAYOUT_ACCOUNT_MISSING'
+        | 'PAYOUT_ACCOUNT_UNVERIFIED'
+        | 'EXCLUDED_BY_ORDER_STATE'
+        | null = null;
+      if (!acc) {
+        skipReason = 'PAYOUT_ACCOUNT_MISSING';
+      } else if (!acc.verified_at) {
+        skipReason = 'PAYOUT_ACCOUNT_UNVERIFIED';
+      } else if (
+        !order ||
+        String(order.dispute_status) === 'OPEN' ||
+        (!isAdjustment && Number(order.refunded_paise ?? 0) > 0)
+      ) {
+        skipReason = 'EXCLUDED_BY_ORDER_STATE';
+      }
+
+      if (skipReason) {
+        const key = `${mid}:${skipReason}`;
+        const prev = skippedMap.get(key) ?? {
+          merchantId: mid,
+          businessName,
+          reason: skipReason,
+          amountPaise: 0,
+          payableCount: 0,
+        };
+        prev.amountPaise += amt;
+        prev.payableCount += 1;
+        skippedMap.set(key, prev);
+        continue;
+      }
+
+      hasAnyBatchableRows = true;
+      const verifiedAcc = acc!;
+      const payoutMethod: 'UPI' | 'BANK' = verifiedAcc.upi_vpa ? 'UPI' : 'BANK';
+      const destinationSnapshot =
+        payoutMethod === 'UPI'
+          ? String(verifiedAcc.upi_vpa)
+          : `${String(verifiedAcc.bank_ifsc)} / ****${String(verifiedAcc.bank_account_last4)}`;
+
+      const bucket = groupedReady.get(mid) ?? {
+        merchantId: mid,
+        businessName,
+        accountHolderName: String(verifiedAcc.account_holder_name),
+        payoutMethod,
+        destinationSnapshot,
+        amountPaise: 0,
+        payableCount: 0,
+        adjustmentCount: 0,
+        payableIds: [],
+      };
+      bucket.amountPaise += amt;
+      bucket.payableCount += 1;
+      if (isAdjustment) bucket.adjustmentCount += 1;
+      bucket.payableIds.push(String(p.id));
+      groupedReady.set(mid, bucket);
+    }
+
+    const merchants: Array<{
+      merchantId: string;
+      businessName: string;
+      accountHolderName: string;
+      payoutMethod: 'UPI' | 'BANK';
+      destinationSnapshot: string;
+      amountPaise: number;
+      payableCount: number;
+      adjustmentCount: number;
+      payableIds: string[];
+    }> = [];
+    let totalPaise = 0;
+    let payableCount = 0;
+
+    for (const bucket of groupedReady.values()) {
+      if (bucket.amountPaise > 0) {
+        merchants.push(bucket);
+        totalPaise += bucket.amountPaise;
+        payableCount += bucket.payableCount;
+      } else {
+        skippedMap.set(`${bucket.merchantId}:NON_POSITIVE_NET_BALANCE`, {
+          merchantId: bucket.merchantId,
+          businessName: bucket.businessName,
+          reason: 'NON_POSITIVE_NET_BALANCE',
+          amountPaise: bucket.amountPaise,
+          payableCount: bucket.payableCount,
+        });
+      }
+    }
+
+    merchants.sort((a, b) => a.businessName.localeCompare(b.businessName));
+
+    return {
+      hasAnyEligibleRows: true,
+      hasAnyBatchableRows,
+      merchants,
+      skipped: [...skippedMap.values()],
+      totalPaise,
+      payableCount,
+    };
+  }
+
+  async previewEligiblePayouts() {
+    const conn = await this.db.getPool().getConnection();
+    try {
+      const grouped = await this.gatherEligiblePayableGroups(conn, false);
+      return {
+        totalPaise: grouped.totalPaise,
+        merchantCount: grouped.merchants.length,
+        payableCount: grouped.payableCount,
+        merchants: grouped.merchants.map((m) => ({
+          merchantId: m.merchantId,
+          businessName: m.businessName,
+          accountHolderName: m.accountHolderName,
+          payoutMethod: m.payoutMethod,
+          destinationSnapshot: m.destinationSnapshot,
+          amountPaise: m.amountPaise,
+          payableCount: m.payableCount,
+          adjustmentCount: m.adjustmentCount,
+        })),
+        skipped: grouped.skipped,
+      };
+    } finally {
+      conn.release();
+    }
+  }
+
   async createPayoutBatch(
     admin: AuthUser,
     input: CreatePayoutBatchInput,
     meta?: { ip?: string; requestId?: string },
   ) {
     return this.db.withTransaction(async (conn) => {
-      const [lockedPayables] = await conn.query<RowDataPacket[]>(
-        `SELECT id, order_id, merchant_id, amount_paise
-         FROM merchant_payables
-         WHERE status = 'ELIGIBLE' AND batch_id IS NULL
-         ORDER BY merchant_id ASC, id ASC
-         FOR UPDATE`,
-      );
-
-      if (lockedPayables.length === 0) {
+      const candidates = await this.gatherEligiblePayableGroups(conn, true);
+      if (!candidates.hasAnyEligibleRows) {
         throw Errors.conflict(
           'NO_ELIGIBLE_PAYABLES',
           'No eligible payables are ready for payout batching',
         );
       }
-
-      const merchantIds = [...new Set(lockedPayables.map((p) => String(p.merchant_id)))];
-      const mPlaceholders = merchantIds.map(() => '?').join(',');
-      const [verifiedAccountRows] = await conn.query<RowDataPacket[]>(
-        `SELECT merchant_id, account_holder_name, upi_vpa, bank_ifsc, bank_account_last4
-         FROM merchant_payout_accounts
-         WHERE merchant_id IN (${mPlaceholders})
-           AND verified_at IS NOT NULL`,
-        merchantIds,
-      );
-      const accountByMerchant = new Map<string, RowDataPacket>();
-      for (const acc of verifiedAccountRows) {
-        accountByMerchant.set(String(acc.merchant_id), acc);
-      }
-
-      const orderIds = lockedPayables.map((p) => String(p.order_id));
-      const oPlaceholders = orderIds.map(() => '?').join(',');
-      const [orderRows] = await conn.query<RowDataPacket[]>(
-        `SELECT id, dispute_status, refunded_paise FROM orders WHERE id IN (${oPlaceholders})`,
-        orderIds,
-      );
-      const orderMap = new Map<string, RowDataPacket>();
-      for (const o of orderRows) {
-        orderMap.set(String(o.id), o);
-      }
-
-      const batchablePayables = lockedPayables.filter((p) => {
-        if (!accountByMerchant.has(String(p.merchant_id))) return false;
-        const order = orderMap.get(String(p.order_id));
-        if (!order) return false;
-        if (String(order.dispute_status) === 'OPEN') return false;
-        if (Number(order.refunded_paise ?? 0) > 0) return false;
-        return true;
-      });
-
-      if (batchablePayables.length === 0) {
+      if (!candidates.hasAnyBatchableRows) {
         throw Errors.conflict(
           'NO_ELIGIBLE_PAYABLES',
           'No eligible payables belong to merchants with verified payout accounts and no open disputes',
         );
       }
-
-      const grouped = new Map<
-        string,
-        {
-          merchantId: string;
-          amountPaise: number;
-          payableCount: number;
-          payableIds: string[];
-        }
-      >();
-
-      let totalPaise = 0;
-      for (const p of batchablePayables) {
-        const mid = String(p.merchant_id);
-        const amt = Number(p.amount_paise);
-        totalPaise += amt;
-        const bucket = grouped.get(mid) ?? {
-          merchantId: mid,
-          amountPaise: 0,
-          payableCount: 0,
-          payableIds: [],
-        };
-        bucket.amountPaise += amt;
-        bucket.payableCount += 1;
-        bucket.payableIds.push(String(p.id));
-        grouped.set(mid, bucket);
+      if (candidates.merchants.length === 0 || candidates.totalPaise <= 0) {
+        throw Errors.conflict(
+          'NO_ELIGIBLE_PAYABLES',
+          'No merchants have a positive net eligible balance ready for payout batching',
+        );
       }
 
       const batchId = crypto.randomUUID();
-      const merchantCount = grouped.size;
+      const merchantCount = candidates.merchants.length;
+      const totalPaise = candidates.totalPaise;
+      const batchedPayableIds = candidates.merchants.flatMap((g) => g.payableIds);
+
       await conn.execute(
         `INSERT INTO payout_batches
           (id, created_by_admin_id, status, total_paise, merchant_count, notes)
@@ -659,15 +903,8 @@ export class PayoutsService {
         destinationSnapshot: string;
       }> = [];
 
-      for (const group of grouped.values()) {
-        const acc = accountByMerchant.get(group.merchantId)!;
-        const payoutMethod: 'UPI' | 'BANK' = acc.upi_vpa ? 'UPI' : 'BANK';
-        const destinationSnapshot =
-          payoutMethod === 'UPI'
-            ? String(acc.upi_vpa)
-            : `${String(acc.bank_ifsc)} / ****${String(acc.bank_account_last4)}`;
+      for (const group of candidates.merchants) {
         const itemId = crypto.randomUUID();
-
         await conn.execute(
           `INSERT INTO payout_batch_items
             (id, batch_id, merchant_id, amount_paise, payable_count, payout_method, destination_snapshot)
@@ -678,8 +915,8 @@ export class PayoutsService {
             group.merchantId,
             group.amountPaise,
             group.payableCount,
-            payoutMethod,
-            destinationSnapshot,
+            group.payoutMethod,
+            group.destinationSnapshot,
           ],
         );
 
@@ -688,12 +925,11 @@ export class PayoutsService {
           merchantId: group.merchantId,
           amountPaise: group.amountPaise,
           payableCount: group.payableCount,
-          payoutMethod,
-          destinationSnapshot,
+          payoutMethod: group.payoutMethod,
+          destinationSnapshot: group.destinationSnapshot,
         });
       }
 
-      const batchedPayableIds = batchablePayables.map((p) => String(p.id));
       const pPlaceholders = batchedPayableIds.map(() => '?').join(',');
       const [updRes] = await conn.execute<ResultSetHeader>(
         `UPDATE merchant_payables

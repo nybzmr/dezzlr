@@ -4,6 +4,7 @@ import { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import {
   calculateOrderTotals,
   CreateReservationInput,
+  evaluateDisputeEligibility,
   OrderStatus,
   ReservationFeeConfig,
 } from '@dezzlr/shared';
@@ -64,6 +65,51 @@ export class ReservationsService {
 
     try {
       const created = await this.db.withTransaction(async (conn) => {
+        // Lock customer row first (global lock order: orders -> payment_attempts -> users -> food_listings)
+        // to serialize concurrent reservations from the same user and enforce phone/hold gates before listing locks.
+        const [userRows] = await conn.query<RowDataPacket[]>(
+          'SELECT verified_phone, reservation_blocked_until FROM users WHERE id = ? FOR UPDATE',
+          [customerId],
+        );
+        const customer = userRows[0];
+        if (!customer || !customer.verified_phone) {
+          throw Errors.forbidden(
+            'PHONE_NOT_VERIFIED',
+            'Verify your phone number via OTP before making a reservation',
+          );
+        }
+        if (
+          customer.reservation_blocked_until &&
+          new Date(customer.reservation_blocked_until).getTime() > Date.now()
+        ) {
+          throw Errors.tooManyRequests(
+            'RESERVATION_TEMPORARILY_BLOCKED',
+            'Reservations are temporarily blocked for 24 hours due to repeated expired holds',
+            {
+              blockedUntil: new Date(customer.reservation_blocked_until).toISOString(),
+            },
+          );
+        }
+
+        const [holdRows] = await conn.query<RowDataPacket[]>(
+          `SELECT COUNT(*) AS open_holds
+           FROM orders
+           WHERE customer_id = ?
+             AND status IN ('FEE_PENDING', 'PAYMENT_PENDING')`,
+          [customerId],
+        );
+        const openHolds = Number(holdRows[0]?.open_holds ?? 0);
+        if (openHolds >= currentSettings.maxOpenHoldsPerUser) {
+          throw Errors.conflict(
+            'TOO_MANY_OPEN_HOLDS',
+            `Maximum ${currentSettings.maxOpenHoldsPerUser} open hold(s) allowed per user; complete or cancel an existing reservation first`,
+            {
+              openHolds,
+              maxOpenHoldsPerUser: currentSettings.maxOpenHoldsPerUser,
+            },
+          );
+        }
+
         const [locRows] = await conn.query<RowDataPacket[]>(
           `SELECT ml.id, ml.merchant_id, ml.name, ml.address_line1, ml.neighborhood, ml.city, ml.phone AS location_phone, ml.is_active,
                   m.verification_status, m.fssai_status, m.fssai_valid_until, m.fssai_license_no, m.business_name, m.contact_phone
@@ -437,6 +483,34 @@ export class ReservationsService {
       return { released: false, orderStatus: currentStatus };
     }
 
+    if (targetStatus === 'EXPIRED' && isUnpaidHold) {
+      // Lock users before food_listings to preserve global lock order (orders -> users -> food_listings).
+      const [userRows] = await conn.query<RowDataPacket[]>(
+        'SELECT expired_holds_24h_count, reservation_blocked_until FROM users WHERE id = ? FOR UPDATE',
+        [String(order.customer_id)],
+      );
+      const userRow = userRows[0];
+      if (userRow) {
+        const blockExpired =
+          userRow.reservation_blocked_until !== null &&
+          userRow.reservation_blocked_until !== undefined &&
+          new Date(userRow.reservation_blocked_until).getTime() <= Date.now();
+        const baseCount = blockExpired ? 0 : Number(userRow.expired_holds_24h_count ?? 0);
+        const nextCount = baseCount + 1;
+        await conn.execute(
+          `UPDATE users
+           SET expired_holds_24h_count = ?,
+               reservation_blocked_until = CASE
+                 WHEN ? >= 5 THEN DATE_ADD(NOW(3), INTERVAL 24 HOUR)
+                 WHEN ? = 1 THEN NULL
+                 ELSE reservation_blocked_until
+               END
+           WHERE id = ?`,
+          [nextCount, nextCount, blockExpired ? 1 : 0, String(order.customer_id)],
+        );
+      }
+    }
+
     await this.restoreListingInventoryInTx(conn, orderId, skipRestock);
 
     await conn.execute(
@@ -768,10 +842,14 @@ export class ReservationsService {
     const orders = await this.db.query<RowDataPacket[]>(
       `SELECT o.*, m.business_name, m.contact_phone, m.fssai_license_no,
               ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.city, ml.phone AS location_phone, ml.pickup_instructions,
+              od.id AS dispute_id, od.status AS dispute_row_status, od.kind AS dispute_kind,
+              od.resolution AS dispute_resolution, od.description AS dispute_description,
+              od.admin_note AS dispute_admin_note, od.created_at AS dispute_created_at, od.resolved_at AS dispute_resolved_at,
               (SELECT COUNT(*) FROM reviews rv WHERE rv.order_id = o.id) AS has_review
        FROM orders o
        JOIN merchants m ON m.id = o.merchant_id
        JOIN merchant_locations ml ON ml.id = o.location_id
+       LEFT JOIN order_disputes od ON od.order_id = o.id
        WHERE o.customer_id = ?
        ORDER BY o.created_at DESC
        LIMIT 50`,
@@ -810,10 +888,14 @@ export class ReservationsService {
       `SELECT o.*, m.business_name, m.contact_phone, m.fssai_license_no,
               ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.city, ml.phone AS location_phone, ml.pickup_instructions,
               CAST(ml.lat AS DOUBLE) AS lat, CAST(ml.lng AS DOUBLE) AS lng,
+              od.id AS dispute_id, od.status AS dispute_row_status, od.kind AS dispute_kind,
+              od.resolution AS dispute_resolution, od.description AS dispute_description,
+              od.admin_note AS dispute_admin_note, od.created_at AS dispute_created_at, od.resolved_at AS dispute_resolved_at,
               (SELECT COUNT(*) FROM reviews rv WHERE rv.order_id = o.id) AS has_review
        FROM orders o
        JOIN merchants m ON m.id = o.merchant_id
        JOIN merchant_locations ml ON ml.id = o.location_id
+       LEFT JOIN order_disputes od ON od.order_id = o.id
        WHERE o.id = ? AND o.customer_id = ?
        LIMIT 1`,
       [orderId, customerId],
@@ -894,11 +976,15 @@ export class ReservationsService {
     const orders = await this.db.query<RowDataPacket[]>(
       `SELECT o.*, m.business_name, m.contact_phone, m.fssai_license_no,
               ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.city, ml.phone AS location_phone, ml.pickup_instructions,
+              od.id AS dispute_id, od.status AS dispute_row_status, od.kind AS dispute_kind,
+              od.resolution AS dispute_resolution, od.description AS dispute_description,
+              od.admin_note AS dispute_admin_note, od.created_at AS dispute_created_at, od.resolved_at AS dispute_resolved_at,
               u.full_name AS customer_name, u.phone AS customer_phone
        FROM orders o
        JOIN merchants m ON m.id = o.merchant_id
        JOIN merchant_locations ml ON ml.id = o.location_id
        JOIN users u ON u.id = o.customer_id
+       LEFT JOIN order_disputes od ON od.order_id = o.id
        WHERE ${where.join(' AND ')}
        ORDER BY o.created_at DESC
        LIMIT 100`,
@@ -999,6 +1085,34 @@ export class ReservationsService {
         }
       : null;
 
+    const hasExistingDispute = Boolean(
+      o.dispute_id || (o.dispute_status && String(o.dispute_status) !== 'NONE'),
+    );
+    const dispute = o.dispute_id
+      ? {
+          id: String(o.dispute_id),
+          status: String(o.dispute_row_status),
+          kind: String(o.dispute_kind),
+          resolution: o.dispute_resolution ? String(o.dispute_resolution) : null,
+          description: o.dispute_description ? String(o.dispute_description) : '',
+          adminNote: o.dispute_admin_note ? String(o.dispute_admin_note) : null,
+          createdAt: o.dispute_created_at
+            ? new Date(o.dispute_created_at).toISOString()
+            : null,
+          resolvedAt: o.dispute_resolved_at
+            ? new Date(o.dispute_resolved_at).toISOString()
+            : null,
+        }
+      : null;
+    const disputeEligibility = evaluateDisputeEligibility({
+      status,
+      sellerDecision: o.seller_decision ? String(o.seller_decision) : null,
+      sellerDecisionAt: o.seller_decision_at,
+      noShowAt: o.no_show_at,
+      collectedAt: o.collected_at,
+      hasExistingDispute,
+    });
+
     return {
       id: String(o.id),
       orderNumber: String(o.order_number),
@@ -1061,6 +1175,10 @@ export class ReservationsService {
       cancelledAt: o.cancelled_at,
       cancellationReason: o.cancellation_reason,
       noShow,
+      dispute,
+      canDispute: disputeEligibility.canDispute,
+      disputeDeadlineAt: disputeEligibility.disputeDeadlineAt,
+      disputeAllowedKinds: disputeEligibility.allowedKinds,
       pickupCode:
         includeQrForCustomer && status === 'CONFIRMED' ? o.pickup_code : null,
       qrToken,

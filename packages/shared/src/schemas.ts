@@ -3,6 +3,8 @@ import {
   ALLERGENS,
   BUSINESS_TYPES,
   DIETARY_TAGS,
+  DISPUTE_KINDS,
+  DISPUTE_RESOLUTIONS,
   DOCUMENT_TYPES,
   INCIDENT_SEVERITIES,
   INCIDENT_STATUSES,
@@ -14,12 +16,33 @@ import {
   TAX_MODES,
   TICKET_CATEGORIES,
 } from './constants';
+import { normalizeIndianPhone } from './phone';
+
+export const indianPhoneSchema = z
+  .string()
+  .trim()
+  .min(10)
+  .max(24)
+  .transform((val, ctx) => {
+    try {
+      return normalizeIndianPhone(val);
+    } catch (err) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Invalid Indian mobile phone number',
+      });
+      return z.NEVER;
+    }
+  });
 
 export const registerCustomerSchema = z.object({
   email: z.string().email().max(190),
   password: z.string().min(8).max(128),
   fullName: z.string().trim().min(2).max(120),
-  phone: z.string().trim().min(8).max(20).optional(),
+  phone: indianPhoneSchema.optional(),
   preferredLocale: z.enum(SUPPORTED_LOCALES).default('en'),
 });
 
@@ -54,11 +77,11 @@ export const loginSchema = z.object({
 });
 
 export const requestPhoneOtpSchema = z.object({
-  phone: z.string().trim().min(10).max(20),
+  phone: indianPhoneSchema,
 });
 
 export const verifyPhoneOtpSchema = z.object({
-  phone: z.string().trim().min(10).max(20),
+  phone: indianPhoneSchema,
   otp: z.string().trim().regex(/^\d{6}$/, 'OTP must be 6 digits'),
 });
 
@@ -338,6 +361,16 @@ export const markPayoutBatchPaidSchema = z.object({
     .min(1),
 });
 
+export const createOrderDisputeSchema = z.object({
+  kind: z.enum(DISPUTE_KINDS),
+  description: z.string().trim().min(3).max(600),
+});
+
+export const resolveOrderDisputeSchema = z.object({
+  resolution: z.enum(DISPUTE_RESOLUTIONS),
+  note: z.string().trim().min(1).max(600),
+});
+
 export type RegisterCustomerInput = z.infer<typeof registerCustomerSchema>;
 export type RegisterMerchantInput = z.infer<typeof registerMerchantSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
@@ -349,3 +382,5 @@ export type SellerNoShowDecisionInput = z.infer<typeof sellerNoShowDecisionSchem
 export type UpsertPayoutAccountInput = z.infer<typeof upsertPayoutAccountSchema>;
 export type CreatePayoutBatchInput = z.infer<typeof createPayoutBatchSchema>;
 export type MarkPayoutBatchPaidInput = z.infer<typeof markPayoutBatchPaidSchema>;
+export type CreateOrderDisputeInput = z.infer<typeof createOrderDisputeSchema>;
+export type ResolveOrderDisputeInput = z.infer<typeof resolveOrderDisputeSchema>;

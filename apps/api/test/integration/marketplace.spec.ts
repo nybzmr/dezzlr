@@ -8,7 +8,13 @@ import mysql from 'mysql2/promise';
 import request from 'supertest';
 import { configureApp } from '../../src/app.bootstrap';
 import { AppModule } from '../../src/app.module';
-import { hashPassword, hmacSha256Hex } from '../../src/common/crypto';
+import {
+  hashPassword,
+  hashPhoneOtp,
+  hmacSha256Hex,
+  sha256Hex,
+} from '../../src/common/crypto';
+import { SMS_PROVIDER, SmsProvider } from '../../src/common/sms/sms-provider.interface';
 import { getAppConfig } from '../../src/config/env';
 import { DatabaseService } from '../../src/database/database.service';
 import { runMigrations } from '../../src/database/migrator';
@@ -20,6 +26,7 @@ import {
 } from '../../src/modules/payments/payment-gateway.interface';
 import { PayoutsService } from '../../src/modules/payouts/payouts.service';
 import { RefundsService } from '../../src/modules/payments/refunds.service';
+import { signCheckoutToken } from '../../src/modules/payments/checkout-token.util';
 
 describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', () => {
   let app: INestApplication;
@@ -71,6 +78,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
         'merchant_staff',
         'merchants',
         'notifications',
+        'order_disputes',
         'order_events',
         'order_items',
         'orders',
@@ -102,7 +110,9 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
              seller_decision_hours = 12,
              no_show_default_outcome = 'REFUND_CUSTOMER',
              payout_hold_hours = 24,
-             max_open_holds_per_user = 1
+             max_open_holds_per_user = 1,
+             last_hold_reset_at = NOW(3),
+             last_noshow_recompute_at = NOW(3)
          WHERE id = 'default'`,
       );
       await conn.query('SET FOREIGN_KEY_CHECKS = 1');
@@ -215,20 +225,43 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     };
   }
 
-  async function registerCustomer(tag: string) {
+  let customerPhoneSeq = 1;
+
+  async function registerCustomer(
+    tag: string,
+    options?: { verifyPhone?: boolean; phone?: string },
+  ) {
+    const phone =
+      options?.phone ?? `+9191${String(customerPhoneSeq++).padStart(8, '0')}`;
     const res = await request(app.getHttpServer())
       .post(`${prefix}/auth/register/customer`)
       .send({
         email: `cust-${tag}@test.local`,
         password: 'CustomerPass123!',
         fullName: `Customer ${tag}`,
-        phone: '+919911223344',
+        phone,
       })
       .expect(201);
+    const token = res.body.accessToken as string;
+
+    if (options?.verifyPhone !== false) {
+      const otpReq = await request(app.getHttpServer())
+        .post(`${prefix}/auth/phone/request-otp`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ phone })
+        .expect(201);
+      await request(app.getHttpServer())
+        .post(`${prefix}/auth/phone/verify-otp`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ phone, otp: otpReq.body.devOtpPreview })
+        .expect(200);
+    }
+
     return {
-      token: res.body.accessToken as string,
+      token,
       refreshToken: res.body.refreshToken as string,
       userId: res.body.user.id as string,
+      phone,
     };
   }
 
@@ -1045,7 +1078,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       discountedPricePaise: 20000, // ₹200
       totalQty: 5,
     });
-    const cust = await registerCustomer('cfg-c');
+    const cust = await registerCustomer('cfg-c', { verifyPhone: false });
+    const cust2 = await registerCustomer('cfg-c2');
 
     // Phone OTP verification
     const otpReq = await request(app.getHttpServer())
@@ -1084,10 +1118,10 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .send({ feePercentBps: 1000, feeMinPaise: 1000, feeMaxPaise: 2500 })
       .expect(200);
 
-    // Reservation 2 gets new fee ₹20 (total 22000); Reservation 1 keeps snapshot ₹10 (total 21000)
+    // Reservation 2 (second customer so order1 stays FEE_PENDING) gets new fee ₹20 (total 22000); Reservation 1 keeps snapshot ₹10 (total 21000)
     const order2 = await request(app.getHttpServer())
       .post(`${prefix}/reservations`)
-      .set('Authorization', `Bearer ${cust.token}`)
+      .set('Authorization', `Bearer ${cust2.token}`)
       .send({
         locationId: merchant.locationId,
         items: [{ listingId: listing.id, quantity: 1 }],
@@ -1244,12 +1278,13 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       discountedPricePaise: 15000, // ₹150 + ₹8 fee = 15800 paise
       totalQty: 6,
     });
+    const custMismatch = await registerCustomer('p3-cust-mismatch');
     const cust = await registerCustomer('p3-cust');
 
     // 9a: Webhook amount mismatch -> recorded FAILED, returns 200, writes PAYMENT_AMOUNT_MISMATCH audit, leaves order PAYMENT_PENDING
     const resMismatch = await request(app.getHttpServer())
       .post(`${prefix}/reservations`)
-      .set('Authorization', `Bearer ${cust.token}`)
+      .set('Authorization', `Bearer ${custMismatch.token}`)
       .send({
         locationId: merchant.locationId,
         items: [{ listingId: listing.id, quantity: 1 }],
@@ -1258,7 +1293,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
 
     const initMismatch = await request(app.getHttpServer())
       .post(`${prefix}/orders/${resMismatch.body.id}/payment/initiate`)
-      .set('Authorization', `Bearer ${cust.token}`)
+      .set('Authorization', `Bearer ${custMismatch.token}`)
       .send({})
       .expect(201);
 
@@ -1344,7 +1379,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     );
     const badVerifyRes = await request(app.getHttpServer())
       .post(`${prefix}/orders/${resMismatch.body.id}/payment/verify`)
-      .set('Authorization', `Bearer ${cust.token}`)
+      .set('Authorization', `Bearer ${custMismatch.token}`)
       .send({
         gatewayOrderId: initMismatch.body.gatewayOrderId,
         gatewayPaymentId: badVerifyPayId,
@@ -2723,6 +2758,24 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     );
     expect(nextEligJob).toBeTruthy();
 
+    // (c2) Eligible payables preview matches M1 only, skips unverified M2, and never leaks full bank account numbers
+    const previewRes = await request(app.getHttpServer())
+      .get(`${prefix}/admin/payouts/eligible-preview`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(previewRes.body.totalPaise).toBe(30000);
+    expect(previewRes.body.merchantCount).toBe(1);
+    expect(previewRes.body.merchants[0].merchantId).toBe(m1.merchantId);
+    expect(previewRes.body.merchants[0].amountPaise).toBe(30000);
+    expect(
+      previewRes.body.skipped.some(
+        (s: any) =>
+          s.merchantId === m2.merchantId &&
+          s.reason === 'PAYOUT_ACCOUNT_UNVERIFIED',
+      ),
+    ).toBe(true);
+    expect(JSON.stringify(previewRes.body)).not.toContain('1122334455667788');
+
     // (d) + (e) Concurrent batch creation: excludes M2 (unverified) & HELD_DISPUTE; puts payables into at most 1 batch
     const [batchRes1, batchRes2] = await Promise.all([
       request(app.getHttpServer())
@@ -2894,5 +2947,1217 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(200);
     expect(financeAfterVoid.body.checkPaise).toBe(0);
     expect(financeAfterVoid.body.merchantPayableByStatus.VOID).toBe(15000);
+  });
+
+  test('13. Phase 7a: Phone normalization, OTP hardening, uniqueness, reservation gating, hold limits, 5-expiry 24h block & per-user rate limit', async () => {
+    const merchant = await registerVerifiedMerchant('p7a-m');
+    const listing = await publishListing(merchant.token, merchant.locationId, {
+      title: 'Phase 7a Gated Pastry Box',
+      originalPricePaise: 30000,
+      discountedPricePaise: 15000,
+      totalQty: 20,
+      maxPerOrder: 2,
+      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
+      pickupEnd: new Date(Date.now() + 5 * 3600_000).toISOString(),
+      bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
+    });
+
+    // Customer registration rejects invalid non-Indian phone and normalizes valid phone
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/register/customer`)
+      .send({
+        email: 'bad-phone-p7a@test.local',
+        password: 'CustomerPass123!',
+        fullName: 'Bad Phone User',
+        phone: '+14155552671',
+      })
+      .expect(400);
+
+    const custUnverified = await registerCustomer('p7a-unver', {
+      verifyPhone: false,
+      phone: '09200000001',
+    });
+    const meBefore = await request(app.getHttpServer())
+      .get(`${prefix}/auth/me`)
+      .set('Authorization', `Bearer ${custUnverified.token}`)
+      .expect(200);
+    expect(meBefore.body.phone).toBe('+919200000001');
+    expect(meBefore.body.phoneVerified).toBe(false);
+
+    // Reservation without verified phone is rejected with 403 PHONE_NOT_VERIFIED
+    const unverifiedReserve = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${custUnverified.token}`)
+      .send({
+        locationId: merchant.locationId,
+        items: [{ listingId: listing.id, quantity: 1 }],
+      })
+      .expect(403);
+    expect(unverifiedReserve.body.code).toBe('PHONE_NOT_VERIFIED');
+
+    // SMS provider failure via DI token reports error (502) and does not report sent:true or insert an OTP
+    const smsProvider = app.get<SmsProvider>(SMS_PROVIDER);
+    const smsFailSpy = jest
+      .spyOn(smsProvider, 'sendOtp')
+      .mockRejectedValueOnce(new Error('Simulated SMS gateway failure'));
+    const failedOtpRes = await request(app.getHttpServer())
+      .post(`${prefix}/auth/phone/request-otp`)
+      .set('Authorization', `Bearer ${custUnverified.token}`)
+      .send({ phone: '09200000011' })
+      .expect(502);
+    expect(failedOtpRes.body.code).toBe('SMS_DELIVERY_FAILED');
+    smsFailSpy.mockRestore();
+
+    // Request OTP with 0-prefixed phone & verify with 91-prefixed form; verify HMAC hash stored
+    const otpReq1 = await request(app.getHttpServer())
+      .post(`${prefix}/auth/phone/request-otp`)
+      .set('Authorization', `Bearer ${custUnverified.token}`)
+      .send({ phone: '09200000011' })
+      .expect(201);
+    expect(otpReq1.body.sent).toBe(true);
+    expect(otpReq1.body.phone).toBe('+919200000011');
+    expect(otpReq1.body.devOtpPreview).toMatch(/^\d{6}$/);
+
+    const [otpRow] = await db.query<any[]>(
+      'SELECT id, otp_hash FROM phone_verification_otps WHERE user_id = ? AND phone = ? ORDER BY created_at DESC LIMIT 1',
+      [custUnverified.userId, '+919200000011'],
+    );
+    const otpSecret = config.OTP_HMAC_SECRET ?? config.JWT_ACCESS_SECRET;
+    expect(otpRow.otp_hash).toBe(
+      hashPhoneOtp(otpSecret, custUnverified.userId, '+919200000011', otpReq1.body.devOtpPreview),
+    );
+    expect(otpRow.otp_hash).not.toBe(
+      sha256Hex(`${custUnverified.userId}:+919200000011:${otpReq1.body.devOtpPreview}`),
+    );
+
+    // 30-second cooldown rejects immediate resend with 429 OTP_COOLDOWN
+    const cooldownRes = await request(app.getHttpServer())
+      .post(`${prefix}/auth/phone/request-otp`)
+      .set('Authorization', `Bearer ${custUnverified.token}`)
+      .send({ phone: '+919200000011' })
+      .expect(429);
+    expect(cooldownRes.body.code).toBe('OTP_COOLDOWN');
+
+    // Advance created_at past 30s cooldown twice -> 2nd and 3rd succeed, 4th within 1 hour gets 429 OTP_HOURLY_LIMIT_EXCEEDED
+    await db.execute(
+      'UPDATE phone_verification_otps SET created_at = DATE_SUB(created_at, INTERVAL 5 MINUTE) WHERE phone = ?',
+      ['+919200000011'],
+    );
+    const otpReq2 = await request(app.getHttpServer())
+      .post(`${prefix}/auth/phone/request-otp`)
+      .set('Authorization', `Bearer ${custUnverified.token}`)
+      .send({ phone: '919200000011' })
+      .expect(201);
+
+    await db.execute(
+      'UPDATE phone_verification_otps SET created_at = DATE_SUB(created_at, INTERVAL 5 MINUTE) WHERE phone = ?',
+      ['+919200000011'],
+    );
+    const otpReq3 = await request(app.getHttpServer())
+      .post(`${prefix}/auth/phone/request-otp`)
+      .set('Authorization', `Bearer ${custUnverified.token}`)
+      .send({ phone: '9200000011' })
+      .expect(201);
+    expect(otpReq2.body.devOtpPreview).toMatch(/^\d{6}$/);
+    expect(otpReq3.body.devOtpPreview).toMatch(/^\d{6}$/);
+
+    await db.execute(
+      'UPDATE phone_verification_otps SET created_at = DATE_SUB(created_at, INTERVAL 5 MINUTE) WHERE phone = ?',
+      ['+919200000011'],
+    );
+    const hourlyRes = await request(app.getHttpServer())
+      .post(`${prefix}/auth/phone/request-otp`)
+      .set('Authorization', `Bearer ${custUnverified.token}`)
+      .send({ phone: '+919200000011' })
+      .expect(429);
+    expect(hourlyRes.body.code).toBe('OTP_HOURLY_LIMIT_EXCEEDED');
+
+    // Wrong OTP persists attempts and locks after 5 failed attempts
+    for (let i = 0; i < 5; i++) {
+      const wrongCode = otpReq3.body.devOtpPreview === '000000' ? '111111' : '000000';
+      const wrongRes = await request(app.getHttpServer())
+        .post(`${prefix}/auth/phone/verify-otp`)
+        .set('Authorization', `Bearer ${custUnverified.token}`)
+        .send({ phone: '+919200000011', otp: wrongCode })
+        .expect(400);
+      expect(wrongRes.body.code).toBe('OTP_INVALID');
+    }
+    const lockedAttempt = await request(app.getHttpServer())
+      .post(`${prefix}/auth/phone/verify-otp`)
+      .set('Authorization', `Bearer ${custUnverified.token}`)
+      .send({ phone: '+919200000011', otp: otpReq3.body.devOtpPreview })
+      .expect(400);
+    expect(lockedAttempt.body.code).toBe('OTP_ATTEMPTS_EXCEEDED');
+
+    // Move earlier 3 OTPs > 1 hour ago (still within 24h) and request fresh OTP (4th of 8 daily), then verify using 91-prefix
+    await db.execute(
+      'UPDATE phone_verification_otps SET created_at = DATE_SUB(created_at, INTERVAL 2 HOUR) WHERE phone = ?',
+      ['+919200000011'],
+    );
+    const otpReq4 = await request(app.getHttpServer())
+      .post(`${prefix}/auth/phone/request-otp`)
+      .set('Authorization', `Bearer ${custUnverified.token}`)
+      .send({ phone: '09200000011' })
+      .expect(201);
+
+    const verifyOk = await request(app.getHttpServer())
+      .post(`${prefix}/auth/phone/verify-otp`)
+      .set('Authorization', `Bearer ${custUnverified.token}`)
+      .send({ phone: '919200000011', otp: otpReq4.body.devOtpPreview })
+      .expect(200);
+    expect(verifyOk.body).toEqual({ phone: '+919200000011', phoneVerified: true });
+
+    const [verifiedUserRow] = await db.query<any[]>(
+      'SELECT verified_phone FROM users WHERE id = ?',
+      [custUnverified.userId],
+    );
+    expect(verifiedUserRow.verified_phone).toBe('+919200000011');
+
+    // Second account cannot verify the same phone number (409 PHONE_ALREADY_VERIFIED)
+    const custSecond = await registerCustomer('p7a-second', { verifyPhone: false });
+    await db.execute(
+      'UPDATE phone_verification_otps SET created_at = DATE_SUB(NOW(3), INTERVAL 3 HOUR) WHERE phone = ?',
+      ['+919200000011'],
+    );
+    const secondOtp = await request(app.getHttpServer())
+      .post(`${prefix}/auth/phone/request-otp`)
+      .set('Authorization', `Bearer ${custSecond.token}`)
+      .send({ phone: '+919200000011' })
+      .expect(201);
+    const dupVerify = await request(app.getHttpServer())
+      .post(`${prefix}/auth/phone/verify-otp`)
+      .set('Authorization', `Bearer ${custSecond.token}`)
+      .send({ phone: '9200000011', otp: secondOtp.body.devOtpPreview })
+      .expect(409);
+    expect(dupVerify.body.code).toBe('PHONE_ALREADY_VERIFIED');
+
+    // Daily limit (8 per 24h) enforced on another phone
+    const custDaily = await registerCustomer('p7a-daily', { verifyPhone: false });
+    for (let i = 0; i < 8; i++) {
+      await db.execute(
+        `INSERT INTO phone_verification_otps (id, user_id, phone, otp_hash, expires_at, created_at)
+         VALUES (?, ?, '+919200000022', ?, DATE_ADD(NOW(3), INTERVAL 10 MINUTE), DATE_SUB(NOW(3), INTERVAL ? HOUR))`,
+        [crypto.randomUUID(), custDaily.userId, 'a'.repeat(64), i + 2],
+      );
+    }
+    const dailyLimitRes = await request(app.getHttpServer())
+      .post(`${prefix}/auth/phone/request-otp`)
+      .set('Authorization', `Bearer ${custDaily.token}`)
+      .send({ phone: '9200000022' })
+      .expect(429);
+    expect(dailyLimitRes.body.code).toBe('OTP_DAILY_LIMIT_EXCEEDED');
+
+    // Hold limit: concurrent reservation attempts yield 1 success + 1 409 TOO_MANY_OPEN_HOLDS (and PAYMENT_PENDING also blocks)
+    const [conc1, conc2] = await Promise.all([
+      request(app.getHttpServer())
+        .post(`${prefix}/reservations`)
+        .set('Authorization', `Bearer ${custUnverified.token}`)
+        .send({ locationId: merchant.locationId, items: [{ listingId: listing.id, quantity: 1 }] }),
+      request(app.getHttpServer())
+        .post(`${prefix}/reservations`)
+        .set('Authorization', `Bearer ${custUnverified.token}`)
+        .send({ locationId: merchant.locationId, items: [{ listingId: listing.id, quantity: 1 }] }),
+    ]);
+    const wonHold = conc1.status === 201 ? conc1 : conc2;
+    const rejectedHold = conc1.status === 201 ? conc2 : conc1;
+    expect(wonHold.status).toBe(201);
+    expect(rejectedHold.status).toBe(409);
+    expect(rejectedHold.body.code).toBe('TOO_MANY_OPEN_HOLDS');
+
+    // Move first hold to PAYMENT_PENDING via payment/initiate -> still counts as open hold
+    const initHoldPay = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${wonHold.body.id}/payment/initiate`)
+      .set('Authorization', `Bearer ${custUnverified.token}`)
+      .send({})
+      .expect(201);
+    expect(initHoldPay.body.amountPaise).toBe(15800);
+
+    const rejectedWhilePaymentPending = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${custUnverified.token}`)
+      .send({ locationId: merchant.locationId, items: [{ listingId: listing.id, quantity: 1 }] })
+      .expect(409);
+    expect(rejectedWhilePaymentPending.body.code).toBe('TOO_MANY_OPEN_HOLDS');
+
+    // Expire this hold (1 of 5) and 4 more holds -> 5th expiry blocks reservations for 24h (429 RESERVATION_TEMPORARILY_BLOCKED)
+    const expireHoldViaWorker = async (orderId: string) => {
+      await db.execute(
+        'UPDATE orders SET reservation_expires_at = DATE_SUB(NOW(3), INTERVAL 5 SECOND) WHERE id = ?',
+        [orderId],
+      );
+      await db.execute(
+        'UPDATE background_jobs SET run_at = DATE_SUB(NOW(3), INTERVAL 5 SECOND) WHERE dedupe_key = ?',
+        [`expire:${orderId}`],
+      );
+      await jobsWorker.runOnce();
+    };
+
+    await expireHoldViaWorker(wonHold.body.id);
+    for (let attempt = 2; attempt <= 5; attempt++) {
+      const holdRes = await request(app.getHttpServer())
+        .post(`${prefix}/reservations`)
+        .set('Authorization', `Bearer ${custUnverified.token}`)
+        .send({ locationId: merchant.locationId, items: [{ listingId: listing.id, quantity: 1 }] })
+        .expect(201);
+      await expireHoldViaWorker(holdRes.body.id);
+    }
+
+    const [blockedUserRow] = await db.query<any[]>(
+      'SELECT expired_holds_24h_count, reservation_blocked_until FROM users WHERE id = ?',
+      [custUnverified.userId],
+    );
+    expect(Number(blockedUserRow.expired_holds_24h_count)).toBe(5);
+    expect(new Date(blockedUserRow.reservation_blocked_until).getTime()).toBeGreaterThan(
+      Date.now(),
+    );
+
+    const blockedRes = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${custUnverified.token}`)
+      .send({ locationId: merchant.locationId, items: [{ listingId: listing.id, quantity: 1 }] })
+      .expect(429);
+    expect(blockedRes.body.code).toBe('RESERVATION_TEMPORARILY_BLOCKED');
+
+    // Daily worker reset clears expired_holds_24h_count once block window & 24h have elapsed
+    await db.execute(
+      'UPDATE users SET reservation_blocked_until = DATE_SUB(NOW(3), INTERVAL 1 MINUTE) WHERE id = ?',
+      [custUnverified.userId],
+    );
+    await db.execute(
+      "UPDATE platform_settings SET last_hold_reset_at = DATE_SUB(NOW(3), INTERVAL 25 HOUR) WHERE id = 'default'",
+    );
+    await jobsWorker.runOnce();
+
+    const [resetUserRow] = await db.query<any[]>(
+      'SELECT expired_holds_24h_count FROM users WHERE id = ?',
+      [custUnverified.userId],
+    );
+    expect(Number(resetUserRow.expired_holds_24h_count)).toBe(0);
+
+    // Per-user rate limit (10/min) on POST /reservations and /payment/initiate
+    const rlUser1 = await registerCustomer('p7a-rl1');
+    const rlUser2 = await registerCustomer('p7a-rl2');
+
+    const rlOrder = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${rlUser1.token}`)
+      .set('x-enforce-rate-limit', 'true')
+      .send({ locationId: merchant.locationId, items: [{ listingId: listing.id, quantity: 1 }] })
+      .expect(201);
+
+    // Requests #2..#10 hit 409 TOO_MANY_OPEN_HOLDS (passing middleware); #11 hits 429 RATE_LIMIT_EXCEEDED
+    for (let i = 2; i <= 10; i++) {
+      await request(app.getHttpServer())
+        .post(`${prefix}/reservations`)
+        .set('Authorization', `Bearer ${rlUser1.token}`)
+        .set('x-enforce-rate-limit', 'true')
+        .send({ locationId: merchant.locationId, items: [{ listingId: listing.id, quantity: 1 }] })
+        .expect(409);
+    }
+    const rlRes11 = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${rlUser1.token}`)
+      .set('x-enforce-rate-limit', 'true')
+      .send({ locationId: merchant.locationId, items: [{ listingId: listing.id, quantity: 1 }] })
+      .expect(429);
+    expect(rlRes11.body.code).toBe('RATE_LIMIT_EXCEEDED');
+
+    // Second user on the same IP is unaffected by user 1's per-user reservation limit
+    const rlUser2Order = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${rlUser2.token}`)
+      .set('x-enforce-rate-limit', 'true')
+      .send({ locationId: merchant.locationId, items: [{ listingId: listing.id, quantity: 1 }] })
+      .expect(201);
+
+    // 10 /payment/initiate requests for rlUser1 pass middleware; 11th returns 429 RATE_LIMIT_EXCEEDED
+    for (let i = 1; i <= 10; i++) {
+      await request(app.getHttpServer())
+        .post(`${prefix}/orders/${rlOrder.body.id}/payment/initiate`)
+        .set('Authorization', `Bearer ${rlUser1.token}`)
+        .set('x-enforce-rate-limit', 'true')
+        .send({})
+        .expect(201);
+    }
+    const rlPay11 = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${rlOrder.body.id}/payment/initiate`)
+      .set('Authorization', `Bearer ${rlUser1.token}`)
+      .set('x-enforce-rate-limit', 'true')
+      .send({})
+      .expect(429);
+    expect(rlPay11.body.code).toBe('RATE_LIMIT_EXCEEDED');
+
+    // Second user can still initiate payment on the same IP
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${rlUser2Order.body.id}/payment/initiate`)
+      .set('Authorization', `Bearer ${rlUser2.token}`)
+      .set('x-enforce-rate-limit', 'true')
+      .send({})
+      .expect(201);
+  });
+
+  test('14. Phase 7b: Disputes lifecycle, payout freeze/release, post-payout negative adjustment, fairness thresholds & no-show stats', async () => {
+    const windowFrom = new Date().toISOString();
+    const m1 = await registerVerifiedMerchant('p7b-m1');
+    const m2 = await registerVerifiedMerchant('p7b-m2');
+    const cust = await registerCustomer('p7b-c1');
+    const otherCust = await registerCustomer('p7b-c2');
+
+    // Configure & verify payout accounts for both merchants
+    for (const [m, upi] of [
+      [m1, 'p7bm1@okaxis'],
+      [m2, 'p7bm2@okaxis'],
+    ] as const) {
+      await request(app.getHttpServer())
+        .put(`${prefix}/merchant/payout-account`)
+        .set('Authorization', `Bearer ${m.token}`)
+        .send({ accountHolderName: `Payee ${upi}`, upiVpa: upi })
+        .expect(200);
+      await request(app.getHttpServer())
+        .post(`${prefix}/admin/merchants/${m.merchantId}/payout-account/verify`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({})
+        .expect(200);
+    }
+
+    const l1 = await publishListing(m1.token, m1.locationId, {
+      title: 'Phase 7b Fairness Box 1',
+      originalPricePaise: 30000,
+      discountedPricePaise: 15000, // food 15000 + fee 800 = 15800
+      totalQty: 30,
+      maxPerOrder: 2,
+      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
+      pickupEnd: new Date(Date.now() + 5 * 3600_000).toISOString(),
+      bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
+    });
+    const l2 = await publishListing(m2.token, m2.locationId, {
+      title: 'Phase 7b Fairness Box 2',
+      originalPricePaise: 40000,
+      discountedPricePaise: 20000, // food 20000 + fee 1000 = 21000
+      totalQty: 20,
+      maxPerOrder: 2,
+      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
+      pickupEnd: new Date(Date.now() + 5 * 3600_000).toISOString(),
+      bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
+    });
+
+    const createPaidOrder = async (
+      buyerToken: string,
+      locationId: string,
+      listingId: string,
+    ) => {
+      const res = await request(app.getHttpServer())
+        .post(`${prefix}/reservations`)
+        .set('Authorization', `Bearer ${buyerToken}`)
+        .send({ locationId, items: [{ listingId, quantity: 1 }] })
+        .expect(201);
+      const pay = await request(app.getHttpServer())
+        .post(`${prefix}/orders/${res.body.id}/payment/simulate`)
+        .set('Authorization', `Bearer ${buyerToken}`)
+        .send({ outcome: 'success' })
+        .expect(200);
+      return { orderId: res.body.id as string, qrToken: pay.body.qrToken as string };
+    };
+
+    const makeNoShowForfeited = async (
+      buyerToken: string,
+      merchantToken: string,
+      locationId: string,
+      listingId: string,
+    ) => {
+      const ord = await createPaidOrder(buyerToken, locationId, listingId);
+      await db.execute(
+        'UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR) WHERE id = ?',
+        [ord.orderId],
+      );
+      await noShowService.detectAndMarkNoShows(50);
+      await request(app.getHttpServer())
+        .post(`${prefix}/merchant/no-shows/${ord.orderId}/decision`)
+        .set('Authorization', `Bearer ${merchantToken}`)
+        .send({ outcome: 'UNSOLD' })
+        .expect(200);
+      return ord.orderId;
+    };
+
+    const makeNoShowResold = async (
+      buyerToken: string,
+      merchantToken: string,
+      locationId: string,
+      listingId: string,
+    ) => {
+      const ord = await createPaidOrder(buyerToken, locationId, listingId);
+      await db.execute(
+        'UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR) WHERE id = ?',
+        [ord.orderId],
+      );
+      await noShowService.detectAndMarkNoShows(50);
+      await request(app.getHttpServer())
+        .post(`${prefix}/merchant/no-shows/${ord.orderId}/decision`)
+        .set('Authorization', `Bearer ${merchantToken}`)
+        .send({ outcome: 'RESOLD' })
+        .expect(200);
+      await jobsWorker.runOnce();
+      return ord.orderId;
+    };
+
+    // (a) + (e) Dispute freezes payable (payout batch skips it), creates REFUND_REQUEST ticket, notifies admin+merchant; other customer gets 403
+    const forfeitedA = await makeNoShowForfeited(cust.token, m1.token, m1.locationId, l1.id);
+    await db.execute(
+      'UPDATE merchant_payables SET eligible_at = DATE_SUB(NOW(3), INTERVAL 1 HOUR) WHERE order_id = ?',
+      [forfeitedA],
+    );
+    await payoutsService.processPayoutEligibilityPass();
+
+    // Check order detail shows canDispute = true and deadline before opening dispute
+    const detailBeforeDispute = await request(app.getHttpServer())
+      .get(`${prefix}/orders/${forfeitedA}`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .expect(200);
+    expect(detailBeforeDispute.body.canDispute).toBe(true);
+    expect(detailBeforeDispute.body.dispute).toBeNull();
+    expect(detailBeforeDispute.body.disputeDeadlineAt).toBeTruthy();
+
+    // (e) Another customer cannot dispute someone else's order -> 403
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${forfeitedA}/dispute`)
+      .set('Authorization', `Bearer ${otherCust.token}`)
+      .send({ kind: 'I_WAS_THERE', description: 'Trying to dispute another user order' })
+      .expect(403);
+
+    // Open dispute as owner customer
+    const openDisputeA = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${forfeitedA}/dispute`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        kind: 'STORE_CLOSED',
+        description: 'Reached counter 20 mins before window closed and shutter was down',
+      })
+      .expect(201);
+    expect(openDisputeA.body.status).toBe('OPEN');
+    expect(openDisputeA.body.ticketId).toBeTruthy();
+
+    // (d) Cannot dispute twice -> 409
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${forfeitedA}/dispute`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ kind: 'I_WAS_THERE', description: 'Duplicate dispute attempt' })
+      .expect(409);
+
+    // Verify customer detail now reflects OPEN dispute & canDispute = false
+    const detailDuringDispute = await request(app.getHttpServer())
+      .get(`${prefix}/orders/${forfeitedA}`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .expect(200);
+    expect(detailDuringDispute.body.canDispute).toBe(false);
+    expect(detailDuringDispute.body.dispute).toMatchObject({
+      status: 'OPEN',
+      kind: 'STORE_CLOSED',
+      resolution: null,
+    });
+
+    // Verify support ticket (REFUND_REQUEST) and admin/merchant notifications created
+    const [ticketRow] = await db.query<any[]>(
+      "SELECT category, status FROM support_tickets WHERE id = ?",
+      [openDisputeA.body.ticketId],
+    );
+    expect(ticketRow.category).toBe('REFUND_REQUEST');
+    expect(ticketRow.status).toBe('OPEN');
+
+    // Payout batch skips HELD_DISPUTE payable
+    const [payableFrozen] = await db.query<any[]>(
+      'SELECT status FROM merchant_payables WHERE order_id = ?',
+      [forfeitedA],
+    );
+    expect(payableFrozen.status).toBe('HELD_DISPUTE');
+    await request(app.getHttpServer())
+      .post(`${prefix}/admin/payouts/batches`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ notes: 'Should skip disputed payable' })
+      .expect(409);
+
+    // Admin list disputes filters properly
+    const openList = await request(app.getHttpServer())
+      .get(`${prefix}/admin/disputes?status=OPEN`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    const dispA = openList.body.disputes.find((d: any) => d.id === openDisputeA.body.id);
+    expect(dispA).toBeTruthy();
+    expect(dispA.sellerDecision).toBe('UNSOLD');
+    expect(dispA.payableStatus).toBe('HELD_DISPUTE');
+    expect(dispA.timeline?.disputeOpenedAt).toBeTruthy();
+    expect(dispA.platformFeePaise).toBeGreaterThan(0);
+
+    // (b) Resolve REFUND_FULL -> returns food + fee (15800), voids payable, settlement_outcome=REFUNDED_FULL, checkPaise = 0
+    const resolveFullRes = await request(app.getHttpServer())
+      .post(`${prefix}/admin/disputes/${openDisputeA.body.id}/resolve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        resolution: 'REFUND_FULL',
+        note: 'Verified store closed early; full goodwill refund approved',
+      })
+      .expect(200);
+    expect(resolveFullRes.body.status).toBe('RESOLVED_CUSTOMER');
+    expect(resolveFullRes.body.resolution).toBe('REFUND_FULL');
+    expect(resolveFullRes.body.refund.totalRefundedPaise).toBe(15800);
+    expect(resolveFullRes.body.refund.settlementOutcome).toBe('REFUNDED_FULL');
+
+    const [voidedAfterFull] = await db.query<any[]>(
+      'SELECT status FROM merchant_payables WHERE order_id = ?',
+      [forfeitedA],
+    );
+    expect(voidedAfterFull.status).toBe('VOID');
+
+    const detailAfterFull = await request(app.getHttpServer())
+      .get(`${prefix}/orders/${forfeitedA}`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .expect(200);
+    expect(detailAfterFull.body.dispute).toMatchObject({
+      status: 'RESOLVED_CUSTOMER',
+      kind: 'STORE_CLOSED',
+      resolution: 'REFUND_FULL',
+    });
+
+    // (c) UPHELD releases the hold so the payable becomes eligible again and can be batched
+    const forfeitedUpheld = await makeNoShowForfeited(cust.token, m1.token, m1.locationId, l1.id);
+    await db.execute(
+      'UPDATE merchant_payables SET eligible_at = DATE_SUB(NOW(3), INTERVAL 1 HOUR) WHERE order_id = ?',
+      [forfeitedUpheld],
+    );
+    await payoutsService.processPayoutEligibilityPass();
+
+    const disputeUpheld = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${forfeitedUpheld}/dispute`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ kind: 'I_WAS_THERE', description: 'Claiming I showed up' })
+      .expect(201);
+
+    const resolveUpheld = await request(app.getHttpServer())
+      .post(`${prefix}/admin/disputes/${disputeUpheld.body.id}/resolve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ resolution: 'UPHELD', note: 'CCTV confirms store open entire pickup window' })
+      .expect(200);
+    expect(resolveUpheld.body.status).toBe('RESOLVED_MERCHANT');
+    expect(resolveUpheld.body.refund).toBeNull();
+
+    const [releasedPayable] = await db.query<any[]>(
+      'SELECT status FROM merchant_payables WHERE order_id = ?',
+      [forfeitedUpheld],
+    );
+    expect(releasedPayable.status).toBe('ELIGIBLE');
+
+    const upheldBatch = await request(app.getHttpServer())
+      .post(`${prefix}/admin/payouts/batches`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ notes: 'Batch after UPHELD dispute release' })
+      .expect(201);
+    expect(upheldBatch.body.totalPaise).toBe(15000);
+    await request(app.getHttpServer())
+      .post(`${prefix}/admin/payouts/batches/${upheldBatch.body.id}/mark-paid`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ items: [{ itemId: upheldBatch.body.items[0].id, utr: 'UTR-P7B-UPHELD' }] })
+      .expect(200);
+
+    // (d) Cannot dispute after 24-hour window (both NO_SHOW_FORFEITED and COLLECTED)
+    const forfeitedExpired = await makeNoShowForfeited(cust.token, m1.token, m1.locationId, l1.id);
+    await db.execute(
+      'UPDATE orders SET seller_decision_at = DATE_SUB(NOW(3), INTERVAL 25 HOUR) WHERE id = ?',
+      [forfeitedExpired],
+    );
+    const expiredDetail = await request(app.getHttpServer())
+      .get(`${prefix}/orders/${forfeitedExpired}`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .expect(200);
+    expect(expiredDetail.body.canDispute).toBe(false);
+    const expiredDispute = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${forfeitedExpired}/dispute`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ kind: 'OTHER', description: 'Too late to dispute' })
+      .expect(409);
+    expect(expiredDispute.body.code).toBe('DISPUTE_WINDOW_EXPIRED');
+
+    // Also test CANCELLED-with-decision allows dispute while early CANCELLED does not
+    const earlyCancelOrd = await createPaidOrder(cust.token, m1.locationId, l1.id);
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${earlyCancelOrd.orderId}/cancel`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .expect(201);
+    await jobsWorker.runOnce();
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${earlyCancelOrd.orderId}/dispute`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ kind: 'OTHER', description: 'Cannot dispute early cancel' })
+      .expect(409);
+
+    const lateCancelOrd = await createPaidOrder(cust.token, m1.locationId, l1.id);
+    await db.execute(
+      'UPDATE orders SET pickup_slot_start = DATE_ADD(NOW(3), INTERVAL 5 MINUTE) WHERE id = ?',
+      [lateCancelOrd.orderId],
+    );
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${lateCancelOrd.orderId}/cancel`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .expect(201);
+    // Before decision, CANCELLED cannot be disputed
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${lateCancelOrd.orderId}/dispute`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ kind: 'I_WAS_THERE', description: 'Before seller decision' })
+      .expect(409);
+    await request(app.getHttpServer())
+      .post(`${prefix}/merchant/no-shows/${lateCancelOrd.orderId}/decision`)
+      .set('Authorization', `Bearer ${m1.token}`)
+      .send({ outcome: 'UNSOLD' })
+      .expect(200);
+    const lateCancelDispute = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${lateCancelOrd.orderId}/dispute`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ kind: 'OTHER', description: 'Disputing CANCELLED with UNSOLD decision' })
+      .expect(201);
+
+    // At 1 lost dispute (forfeitedA) and 4 decisions, m1 is NOT flagged yet
+    const m1AtOneLost = await request(app.getHttpServer())
+      .get(`${prefix}/admin/merchants/${m1.merchantId}/no-show-stats`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(m1AtOneLost.body.last30Days.disputesLost).toBe(1);
+    expect(m1AtOneLost.body.reviewFlag).toBe(false);
+
+    // Resolve lateCancelDispute with REFUND_FOOD_ONLY -> 2nd lost dispute triggers reviewFlag = true!
+    const resolveFoodOnly = await request(app.getHttpServer())
+      .post(`${prefix}/admin/disputes/${lateCancelDispute.body.id}/resolve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ resolution: 'REFUND_FOOD_ONLY', note: 'Refund food only; keep platform fee' })
+      .expect(200);
+    expect(resolveFoodOnly.body.status).toBe('RESOLVED_CUSTOMER');
+    expect(resolveFoodOnly.body.refund.totalRefundedPaise).toBe(15000);
+    expect(resolveFoodOnly.body.refund.settlementOutcome).toBe('REFUNDED_FOOD');
+
+    // (g) Negative adjustment created when refunding after payable already PAID, recovered in next batch
+    // First clear existing eligible payables (forfeitedExpired) by leaving it PENDING_HOLD or batching it
+    const collectedPaidOrd = await createPaidOrder(cust.token, m1.locationId, l1.id);
+    await db.execute(
+      'UPDATE orders SET pickup_slot_start = DATE_SUB(NOW(3), INTERVAL 10 MINUTE) WHERE id = ?',
+      [collectedPaidOrd.orderId],
+    );
+    await request(app.getHttpServer())
+      .post(`${prefix}/merchant/qr/collect`)
+      .set('Authorization', `Bearer ${m1.token}`)
+      .send({ qrToken: collectedPaidOrd.qrToken, foodHandedOverConfirmed: true })
+      .expect(200);
+
+    // COLLECTED order rejects kind !== WRONG_FOOD
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${collectedPaidOrd.orderId}/dispute`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ kind: 'STORE_CLOSED', description: 'Wrong kind for collected order' })
+      .expect(400);
+
+    // Make collectedPaidOrd payable ELIGIBLE, batch & mark PAID
+    await db.execute(
+      'UPDATE merchant_payables SET eligible_at = DATE_SUB(NOW(3), INTERVAL 1 HOUR) WHERE order_id = ?',
+      [collectedPaidOrd.orderId],
+    );
+    await payoutsService.processPayoutEligibilityPass();
+    const paidBatch1 = await request(app.getHttpServer())
+      .post(`${prefix}/admin/payouts/batches`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ notes: 'Pay collected order before dispute' })
+      .expect(201);
+    await request(app.getHttpServer())
+      .post(`${prefix}/admin/payouts/batches/${paidBatch1.body.id}/mark-paid`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ items: [{ itemId: paidBatch1.body.items[0].id, utr: 'UTR-P7B-PRE' }] })
+      .expect(200);
+
+    // Now customer disputes COLLECTED order with WRONG_FOOD -> admin resolves REFUND_FULL -> creates -15000 ADJUSTMENT row
+    const wrongFoodDispute = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${collectedPaidOrd.orderId}/dispute`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ kind: 'WRONG_FOOD', description: 'Received spoiled wrong food items' })
+      .expect(201);
+    const resolveWrongFood = await request(app.getHttpServer())
+      .post(`${prefix}/admin/disputes/${wrongFoodDispute.body.id}/resolve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ resolution: 'REFUND_FULL', note: 'Wrong food verified; refund after payout' })
+      .expect(200);
+    expect(resolveWrongFood.body.negativeAdjustmentPaise).toBe(-15000);
+
+    const [adjRow] = await db.query<any[]>(
+      "SELECT kind, amount_paise, status FROM merchant_payables WHERE order_id = ? AND kind = 'ADJUSTMENT'",
+      [collectedPaidOrd.orderId],
+    );
+    expect(adjRow.kind).toBe('ADJUSTMENT');
+    expect(Number(adjRow.amount_paise)).toBe(-15000);
+    expect(adjRow.status).toBe('ELIGIBLE');
+
+    // Run eligibility pass -> negative adjustment MUST remain ELIGIBLE (not voided)
+    await payoutsService.processPayoutEligibilityPass();
+    const [adjStillElig] = await db.query<any[]>(
+      "SELECT status FROM merchant_payables WHERE order_id = ? AND kind = 'ADJUSTMENT'",
+      [collectedPaidOrd.orderId],
+    );
+    expect(adjStillElig.status).toBe('ELIGIBLE');
+
+    // While m1 has only -15000 net eligible, batch creation returns 409 (no negative payout)
+    await request(app.getHttpServer())
+      .post(`${prefix}/admin/payouts/batches`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ notes: 'Should not create negative batch' })
+      .expect(409);
+
+    // Next positive order (+15000 + +15000 = +30000) minus -15000 adjustment recovers +15000 in next batch!
+    const recoveryOrd1 = await createPaidOrder(cust.token, m1.locationId, l1.id);
+    const recoveryOrd2 = await createPaidOrder(cust.token, m1.locationId, l1.id);
+    for (const oid of [recoveryOrd1.orderId, recoveryOrd2.orderId]) {
+      await db.execute(
+        'UPDATE orders SET pickup_slot_start = DATE_SUB(NOW(3), INTERVAL 10 MINUTE) WHERE id = ?',
+        [oid],
+      );
+      const qr = oid === recoveryOrd1.orderId ? recoveryOrd1.qrToken : recoveryOrd2.qrToken;
+      await request(app.getHttpServer())
+        .post(`${prefix}/merchant/qr/collect`)
+        .set('Authorization', `Bearer ${m1.token}`)
+        .send({ qrToken: qr, foodHandedOverConfirmed: true })
+        .expect(200);
+      await db.execute(
+        'UPDATE merchant_payables SET eligible_at = DATE_SUB(NOW(3), INTERVAL 1 HOUR) WHERE order_id = ?',
+        [oid],
+      );
+    }
+    await payoutsService.processPayoutEligibilityPass();
+
+    const recoveryBatch = await request(app.getHttpServer())
+      .post(`${prefix}/admin/payouts/batches`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ notes: 'Recovery batch netting post-payout adjustment' })
+      .expect(201);
+    expect(recoveryBatch.body.totalPaise).toBe(15000); // 15000 + 15000 - 15000
+    await request(app.getHttpServer())
+      .post(`${prefix}/admin/payouts/batches/${recoveryBatch.body.id}/mark-paid`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ items: [{ itemId: recoveryBatch.body.items[0].id, utr: 'UTR-P7B-RECOVER' }] })
+      .expect(200);
+
+    // (f) Fairness flags & signals:
+    // Check m1 current decisions: forfeitedA (UNSOLD), forfeitedUpheld (UNSOLD), forfeitedExpired (UNSOLD), lateCancelOrd (UNSOLD) = 4 UNSOLD decisions (< 10) -> NOT flagged yet!
+    const m1StatsBefore = await request(app.getHttpServer())
+      .get(`${prefix}/admin/merchants/${m1.merchantId}/no-show-stats`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(m1StatsBefore.body.last30Days.decisionsCount).toBe(4);
+    expect(m1StatsBefore.body.last30Days.unsoldCount).toBe(4);
+    expect(m1StatsBefore.body.last30Days.disputesLost).toBe(3);
+    expect(m1StatsBefore.body.reviewFlag).toBe(true);
+
+    // Test exact unsold-rate threshold on m2 (clean merchant with 0 disputes lost):
+    // 7 UNSOLD + 3 RESOLD = 10 decisions, 70.0% (NOT above 70%) -> NOT flagged!
+    for (let i = 0; i < 6; i++) {
+      await makeNoShowForfeited(otherCust.token, m2.token, m2.locationId, l2.id);
+    }
+    for (let i = 0; i < 3; i++) {
+      await makeNoShowResold(otherCust.token, m2.token, m2.locationId, l2.id);
+    }
+    // 9 decisions (6/9 = 66.7%) -> NOT flagged
+    await makeNoShowForfeited(otherCust.token, m2.token, m2.locationId, l2.id);
+    // Now 10 decisions (7 UNSOLD + 3 RESOLD = 70.0% exact) -> NOT flagged!
+    const m2At70 = await request(app.getHttpServer())
+      .get(`${prefix}/admin/merchants/${m2.merchantId}/no-show-stats`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(m2At70.body.last30Days.decisionsCount).toBe(10);
+    expect(m2At70.body.last30Days.unsoldCount).toBe(7);
+    expect(m2At70.body.last30Days.resoldCount).toBe(3);
+    expect(m2At70.body.last30Days.unsoldRate).toBe(0.7);
+    expect(m2At70.body.reviewFlag).toBe(false);
+
+    // 11th decision UNSOLD -> 8/11 = 72.7% (> 70% with >= 10 decisions) -> FLAGGED!
+    await makeNoShowForfeited(otherCust.token, m2.token, m2.locationId, l2.id);
+    const m2Above70 = await request(app.getHttpServer())
+      .get(`${prefix}/admin/merchants/${m2.merchantId}/no-show-stats`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(m2Above70.body.last30Days.decisionsCount).toBe(11);
+    expect(m2Above70.body.last30Days.unsoldCount).toBe(8);
+    expect(m2Above70.body.reviewFlag).toBe(true);
+    expect(m2Above70.body.reviewFlagReason).toContain('> 70%');
+
+    // GET /admin/merchants exposes reviewFlag and reviewFlagReason
+    const adminMerchants = await request(app.getHttpServer())
+      .get(`${prefix}/admin/merchants`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    const m2Row = adminMerchants.body.find((m: any) => m.id === m2.merchantId);
+    expect(m2Row.reviewFlag).toBe(true);
+    expect(m2Row.reviewFlagReason).toContain('8/11');
+    expect(m2Row.payoutAccount).toBeTruthy();
+    expect(m2Row.payoutAccount.verified).toBe(true);
+    expect(m2Row.payoutAccount.bankAccountEnc).toBeUndefined();
+
+    // users.no_show_count_30d tracks settled no-shows and daily recompute in DETECT drops >30d records
+    const [custNoShowRow] = await db.query<any[]>(
+      'SELECT no_show_count_30d FROM users WHERE id = ?',
+      [otherCust.userId],
+    );
+    expect(Number(custNoShowRow.no_show_count_30d)).toBe(11);
+
+    await db.execute(
+      `UPDATE orders
+       SET no_show_at = DATE_SUB(NOW(3), INTERVAL 35 DAY),
+           seller_decision_at = DATE_SUB(NOW(3), INTERVAL 35 DAY)
+       WHERE customer_id = ?`,
+      [otherCust.userId],
+    );
+    await db.execute(
+      "UPDATE platform_settings SET last_noshow_recompute_at = DATE_SUB(NOW(3), INTERVAL 25 HOUR) WHERE id = 'default'",
+    );
+    await noShowService.detectAndMarkNoShows(50);
+
+    const [custNoShowAfterDaily] = await db.query<any[]>(
+      'SELECT no_show_count_30d FROM users WHERE id = ?',
+      [otherCust.userId],
+    );
+    expect(Number(custNoShowAfterDaily.no_show_count_30d)).toBe(0);
+
+    // Finance summary checkPaise must be 0 globally AND in window after mixed disputes, refunds, upheld & post-payout recovery!
+    const windowTo = new Date().toISOString();
+    const financeWindow = await request(app.getHttpServer())
+      .get(`${prefix}/admin/finance/summary`)
+      .query({ from: windowFrom, to: windowTo })
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(financeWindow.body.checkPaise).toBe(0);
+
+    const financeGlobal = await request(app.getHttpServer())
+      .get(`${prefix}/admin/finance/summary`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(financeGlobal.body.checkPaise).toBe(0);
+  });
+
+  it('15. Phase 8b: Hosted checkout HTML/CSP, token validation, completion redirect, and rejection of expired/wrong-customer tokens', async () => {
+    const m = await registerVerifiedMerchant('p8bh-host');
+    const listing = await publishListing(m.token, m.locationId, { totalQty: 10 });
+    const custA = await registerCustomer('p8b-host-a');
+    const custB = await registerCustomer('p8b-host-b');
+
+    const resOrder = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${custA.token}`)
+      .send({
+        locationId: m.locationId,
+        items: [{ listingId: listing.id, quantity: 1 }],
+      })
+      .expect(201);
+    const orderId = resOrder.body.id as string;
+
+    const initRes = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${orderId}/payment/initiate`)
+      .set('Authorization', `Bearer ${custA.token}`)
+      .send({})
+      .expect(201);
+
+    const attemptId = initRes.body.attemptId as string;
+    const gatewayOrderId = initRes.body.gatewayOrderId as string;
+    const checkoutUrl = initRes.body.checkoutUrl as string;
+    expect(checkoutUrl).toContain(`${prefix}/checkout/${attemptId}?t=`);
+
+    const parsedUrl = new URL(checkoutUrl);
+    const validToken = parsedUrl.searchParams.get('t')!;
+    expect(validToken).toBeTruthy();
+
+    // GET checkout page returns minimal HTML + relaxed CSP ONLY on checkout routes
+    const pageRes = await request(app.getHttpServer())
+      .get(`${prefix}/checkout/${attemptId}`)
+      .query({ t: validToken })
+      .expect(200);
+    expect(pageRes.headers['content-type']).toContain('text/html');
+    expect(pageRes.text).toContain('https://checkout.razorpay.com/v1/checkout.js');
+    const checkoutCsp = String(pageRes.headers['content-security-policy'] ?? '');
+    expect(checkoutCsp).toContain('https://checkout.razorpay.com');
+    expect(checkoutCsp).toContain('https://api.razorpay.com');
+    expect(checkoutCsp).toContain('https://lumberjack.razorpay.com');
+
+    // Other routes retain strict CSP without checkout.razorpay.com
+    const publicRes = await request(app.getHttpServer())
+      .get(`${prefix}/config/public`)
+      .expect(200);
+    expect(publicRes.body.providerMode).toBe('simulated');
+    const strictCsp = String(publicRes.headers['content-security-policy'] ?? '');
+    expect(strictCsp).not.toContain('https://checkout.razorpay.com');
+
+    // Expired token is rejected (401) on GET & POST complete
+    const expiredToken = signCheckoutToken(
+      {
+        attemptId,
+        customerId: custA.userId,
+        exp: Math.floor(Date.now() / 1000) - 30,
+      },
+      config.CHECKOUT_TOKEN_SECRET,
+    );
+    await request(app.getHttpServer())
+      .get(`${prefix}/checkout/${attemptId}`)
+      .query({ t: expiredToken })
+      .expect(401);
+    await request(app.getHttpServer())
+      .post(`${prefix}/checkout/${attemptId}/complete`)
+      .query({ t: expiredToken })
+      .send({
+        razorpay_order_id: gatewayOrderId,
+        razorpay_payment_id: 'pay_expired_test',
+        razorpay_signature: '0123456789abcdef0123456789abcdef',
+      })
+      .expect(401);
+
+    // Wrong-customer token is rejected (403) on GET & POST complete
+    const wrongCustToken = signCheckoutToken(
+      { attemptId, customerId: custB.userId },
+      config.CHECKOUT_TOKEN_SECRET,
+    );
+    await request(app.getHttpServer())
+      .get(`${prefix}/checkout/${attemptId}`)
+      .query({ t: wrongCustToken })
+      .expect(403);
+    await request(app.getHttpServer())
+      .post(`${prefix}/checkout/${attemptId}/complete`)
+      .query({ t: wrongCustToken })
+      .send({
+        razorpay_order_id: gatewayOrderId,
+        razorpay_payment_id: 'pay_wrong_cust',
+        razorpay_signature: '0123456789abcdef0123456789abcdef',
+      })
+      .expect(403);
+
+    // Record simulated captured payment on payment_attempts for fetchPayment verification
+    const gatewayPaymentId = `pay_hosted_${crypto.randomBytes(6).toString('hex')}`;
+    await db.execute(
+      `UPDATE payment_attempts
+       SET raw_response_json = ?
+       WHERE id = ?`,
+      [
+        JSON.stringify({
+          simulatedPayments: [
+            {
+              id: gatewayPaymentId,
+              orderId: gatewayOrderId,
+              status: 'captured',
+              captured: true,
+              amountPaise: initRes.body.amountPaise,
+              currency: 'INR',
+            },
+          ],
+        }),
+        attemptId,
+      ],
+    );
+
+    const validSignature = hmacSha256Hex(
+      config.RAZORPAY_KEY_SECRET,
+      `${gatewayOrderId}|${gatewayPaymentId}`,
+    );
+
+    // Invalid Razorpay signature with valid token redirects with status=failed
+    const badSigComplete = await request(app.getHttpServer())
+      .post(`${prefix}/checkout/${attemptId}/complete`)
+      .query({ t: validToken })
+      .send({
+        razorpay_order_id: gatewayOrderId,
+        razorpay_payment_id: gatewayPaymentId,
+        razorpay_signature: '00000000000000000000000000000000',
+      })
+      .expect(302);
+    expect(badSigComplete.headers.location).toBe(
+      `dezzlr://payment-result?orderId=${orderId}&status=failed`,
+    );
+
+    // Valid token + valid Razorpay payload confirms order and redirects with status=success
+    const completeRes = await request(app.getHttpServer())
+      .post(`${prefix}/checkout/${attemptId}/complete`)
+      .query({ t: validToken })
+      .send({
+        razorpay_order_id: gatewayOrderId,
+        razorpay_payment_id: gatewayPaymentId,
+        razorpay_signature: validSignature,
+      })
+      .expect(302);
+    expect(completeRes.headers.location).toBe(
+      `dezzlr://payment-result?orderId=${orderId}&status=success`,
+    );
+
+    const orderAfter = await request(app.getHttpServer())
+      .get(`${prefix}/orders/${orderId}`)
+      .set('Authorization', `Bearer ${custA.token}`)
+      .expect(200);
+    expect(orderAfter.body.status).toBe('CONFIRMED');
+    expect(orderAfter.body.qrToken).toBeTruthy();
+    expect(orderAfter.body.pickupCode).toBeTruthy();
+  });
+
+  it('16. Phase 8b: Customer account deletion (409 on active orders/disputes, anonymisation, accounting preserved, login blocked)', async () => {
+    const m = await registerVerifiedMerchant('p8bd-del');
+    const listing = await publishListing(m.token, m.locationId, { totalQty: 10 });
+    const cust = await registerCustomer('p8b-del-cust');
+
+    // Merchant role cannot delete via DELETE /auth/me
+    await request(app.getHttpServer())
+      .delete(`${prefix}/auth/me`)
+      .set('Authorization', `Bearer ${m.token}`)
+      .expect(403);
+
+    // Register a push token for this customer
+    await request(app.getHttpServer())
+      .post(`${prefix}/notifications/push-tokens`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        expoPushToken: `ExponentPushToken[del_${cust.userId.slice(0, 8)}]`,
+        platform: 'ios',
+        deviceName: 'iPhone Test',
+      })
+      .expect(201);
+
+    // Create FEE_PENDING order -> 409
+    const ordRes = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        locationId: m.locationId,
+        items: [{ listingId: listing.id, quantity: 1 }],
+      })
+      .expect(201);
+    const orderId = ordRes.body.id as string;
+
+    await request(app.getHttpServer())
+      .delete(`${prefix}/auth/me`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .expect(409);
+
+    // PAYMENT_PENDING -> 409
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${orderId}/payment/initiate`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({})
+      .expect(201);
+    await request(app.getHttpServer())
+      .delete(`${prefix}/auth/me`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .expect(409);
+
+    // CONFIRMED -> 409
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${orderId}/payment/simulate`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ outcome: 'success' })
+      .expect(200);
+    await request(app.getHttpServer())
+      .delete(`${prefix}/auth/me`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .expect(409);
+
+    // NO_SHOW -> 409
+    await db.execute(
+      `UPDATE orders
+       SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR)
+       WHERE id = ?`,
+      [orderId],
+    );
+    await noShowService.detectAndMarkNoShows(50);
+    await request(app.getHttpServer())
+      .delete(`${prefix}/auth/me`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .expect(409);
+
+    // Settle as NO_SHOW_FORFEITED, then open a dispute -> 409 while dispute is OPEN
+    await request(app.getHttpServer())
+      .post(`${prefix}/merchant/no-shows/${orderId}/decision`)
+      .set('Authorization', `Bearer ${m.token}`)
+      .send({ outcome: 'UNSOLD' })
+      .expect(200);
+    const dispRes = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${orderId}/dispute`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ kind: 'I_WAS_THERE', description: 'Arrived before close' })
+      .expect(201);
+    await request(app.getHttpServer())
+      .delete(`${prefix}/auth/me`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .expect(409);
+
+    // Resolve the dispute -> creates REFUND_FOOD_ONLY refund + settles order cleanly
+    await request(app.getHttpServer())
+      .post(`${prefix}/admin/disputes/${dispRes.body.id}/resolve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        resolution: 'REFUND_FOOD_ONLY',
+        note: 'Verified arrival; refund food subtotal',
+      })
+      .expect(200);
+    await jobsWorker.runOnce();
+
+    // Now account deletion succeeds
+    const delRes = await request(app.getHttpServer())
+      .delete(`${prefix}/auth/me`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .expect(200);
+    expect(delRes.body.deleted).toBe(true);
+
+    // User row is anonymised & suspended
+    const [userRow] = await db.query<any[]>(
+      'SELECT full_name, email, phone, verified_phone, status FROM users WHERE id = ?',
+      [cust.userId],
+    );
+    expect(userRow.full_name).toBe('Deleted user');
+    expect(userRow.email).toBe(`deleted+${cust.userId}@invalid`);
+    expect(userRow.phone).toBeNull();
+    expect(userRow.verified_phone).toBeNull();
+    expect(userRow.status).toBe('SUSPENDED');
+
+    // Push tokens deleted & refresh tokens revoked
+    const [pushRows, refreshRows] = await Promise.all([
+      db.query<any[]>('SELECT id FROM push_tokens WHERE user_id = ?', [cust.userId]),
+      db.query<any[]>(
+        'SELECT revoked_at FROM refresh_tokens WHERE user_id = ?',
+        [cust.userId],
+      ),
+    ]);
+    expect(pushRows.length).toBe(0);
+    expect(refreshRows.length).toBeGreaterThan(0);
+    expect(refreshRows.every((r: any) => r.revoked_at !== null)).toBe(true);
+
+    // Accounting rows (orders, payment_attempts, refunds) preserved untouched
+    const [orderRows, attemptRows, refundRows] = await Promise.all([
+      db.query<any[]>('SELECT id, total_paise, refunded_paise FROM orders WHERE id = ?', [
+        orderId,
+      ]),
+      db.query<any[]>(
+        'SELECT id, amount_paise FROM payment_attempts WHERE order_id = ?',
+        [orderId],
+      ),
+      db.query<any[]>('SELECT id, amount_paise FROM refunds WHERE order_id = ?', [
+        orderId,
+      ]),
+    ]);
+    expect(orderRows.length).toBe(1);
+    expect(attemptRows.length).toBe(1);
+    expect(refundRows.length).toBe(1);
+
+    // Login, refresh, and existing access token all fail afterwards
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/login`)
+      .send({ email: 'cust-p8b-del-cust@test.local', password: 'CustomerPass123!' })
+      .expect(401);
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/login`)
+      .send({
+        email: `deleted+${cust.userId}@invalid`,
+        password: 'CustomerPass123!',
+      })
+      .expect(400);
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/refresh`)
+      .send({ refreshToken: cust.refreshToken })
+      .expect(401);
+    await request(app.getHttpServer())
+      .get(`${prefix}/auth/me`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .expect(403);
   });
 });

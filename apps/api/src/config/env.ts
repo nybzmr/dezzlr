@@ -93,6 +93,10 @@ const envSchema = z
       .string()
       .min(24)
       .default('dev-only-doc-signing-secret-change-in-production'),
+    CHECKOUT_TOKEN_SECRET: z
+      .string()
+      .min(24)
+      .default('dev-only-checkout-token-secret-change-in-production-32c'),
     MAX_UPLOAD_BYTES: z.coerce.number().int().min(10240).max(20_971_520).default(5_242_880),
 
     RESERVATION_TTL_SECONDS: z.coerce.number().int().min(5).max(3600).default(600),
@@ -131,6 +135,25 @@ const envSchema = z
     RATE_LIMIT_PAYMENT_PER_MIN: z.coerce.number().int().min(5).max(500).default(30),
     RATE_LIMIT_QR_PER_MIN: z.coerce.number().int().min(5).max(500).default(40),
     RATE_LIMIT_GLOBAL_PER_MIN: z.coerce.number().int().min(20).max(5000).default(180),
+    RATE_LIMIT_USER_CHECKOUT_PER_MIN: z.coerce.number().int().min(1).max(500).default(10),
+
+    SMS_PROVIDER: z.enum(['console', 'msg91']).default('console'),
+    SMS_AUTH_KEY: z
+      .string()
+      .optional()
+      .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined)),
+    SMS_TEMPLATE_ID: z
+      .string()
+      .optional()
+      .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined)),
+    SMS_SENDER_ID: z
+      .string()
+      .optional()
+      .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined)),
+    OTP_HMAC_SECRET: z
+      .string()
+      .optional()
+      .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined)),
 
     METRICS_TOKEN: z
       .string()
@@ -151,6 +174,7 @@ const envSchema = z
         ['JWT_REFRESH_SECRET', cfg.JWT_REFRESH_SECRET],
         ['QR_SIGNING_SECRET', cfg.QR_SIGNING_SECRET],
         ['DOCUMENT_SIGNING_SECRET', cfg.DOCUMENT_SIGNING_SECRET],
+        ['CHECKOUT_TOKEN_SECRET', cfg.CHECKOUT_TOKEN_SECRET],
         ['DB_PASSWORD', cfg.DB_PASSWORD],
       ];
       for (const [key, val] of secretFields) {
@@ -193,6 +217,68 @@ const envSchema = z
           code: z.ZodIssueCode.custom,
           path: ['CORS_ORIGINS'],
           message: 'Wildcard CORS_ORIGINS=* is forbidden in production',
+        });
+      }
+      if (cfg.SMS_PROVIDER === 'console') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['SMS_PROVIDER'],
+          message: 'SMS_PROVIDER=console is forbidden in production; configure SMS_PROVIDER=msg91',
+        });
+      }
+      if (!cfg.SMS_AUTH_KEY || looksLikePlaceholder(cfg.SMS_AUTH_KEY)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['SMS_AUTH_KEY'],
+          message: 'SMS_AUTH_KEY must be configured in production',
+        });
+      }
+      if (!cfg.SMS_TEMPLATE_ID || looksLikePlaceholder(cfg.SMS_TEMPLATE_ID)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['SMS_TEMPLATE_ID'],
+          message: 'SMS_TEMPLATE_ID must be configured in production',
+        });
+      }
+      if (!cfg.SMS_SENDER_ID || looksLikePlaceholder(cfg.SMS_SENDER_ID)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['SMS_SENDER_ID'],
+          message: 'SMS_SENDER_ID must be configured in production',
+        });
+      }
+      if (
+        cfg.OTP_HMAC_SECRET &&
+        (looksLikePlaceholder(cfg.OTP_HMAC_SECRET) || cfg.OTP_HMAC_SECRET.length < 32)
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['OTP_HMAC_SECRET'],
+          message: 'OTP_HMAC_SECRET must be a strong non-placeholder secret (>= 32 chars) in production',
+        });
+      }
+    }
+
+    if (cfg.SMS_PROVIDER === 'msg91' && cfg.NODE_ENV !== 'production') {
+      if (!cfg.SMS_AUTH_KEY) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['SMS_AUTH_KEY'],
+          message: 'SMS_AUTH_KEY is required when SMS_PROVIDER=msg91',
+        });
+      }
+      if (!cfg.SMS_TEMPLATE_ID) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['SMS_TEMPLATE_ID'],
+          message: 'SMS_TEMPLATE_ID is required when SMS_PROVIDER=msg91',
+        });
+      }
+      if (!cfg.SMS_SENDER_ID) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['SMS_SENDER_ID'],
+          message: 'SMS_SENDER_ID is required when SMS_PROVIDER=msg91',
         });
       }
     }

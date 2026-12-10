@@ -128,6 +128,21 @@ export const DISPUTE_STATUSES = [
 ] as const;
 export type DisputeStatus = (typeof DISPUTE_STATUSES)[number];
 
+export const DISPUTE_KINDS = [
+  'I_WAS_THERE',
+  'STORE_CLOSED',
+  'WRONG_FOOD',
+  'OTHER',
+] as const;
+export type DisputeKind = (typeof DISPUTE_KINDS)[number];
+
+export const DISPUTE_RESOLUTIONS = [
+  'REFUND_FULL',
+  'REFUND_FOOD_ONLY',
+  'UPHELD',
+] as const;
+export type DisputeResolution = (typeof DISPUTE_RESOLUTIONS)[number];
+
 export const REFUND_KINDS = ['FULL', 'FOOD_ONLY', 'FEE_ONLY', 'PARTIAL'] as const;
 export type RefundKind = (typeof REFUND_KINDS)[number];
 

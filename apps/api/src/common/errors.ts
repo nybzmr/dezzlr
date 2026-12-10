@@ -30,4 +30,14 @@ export const Errors = {
     new NotFoundException({ code, message }),
   conflict: (code: string, message: string, details?: Record<string, unknown>) =>
     new ConflictException({ code, message, details }),
+  tooManyRequests: (
+    code: string,
+    message: string,
+    details?: Record<string, unknown>,
+  ) => new DomainError(code, message, HttpStatus.TOO_MANY_REQUESTS, details),
+  badGateway: (
+    code: string,
+    message: string,
+    details?: Record<string, unknown>,
+  ) => new DomainError(code, message, HttpStatus.BAD_GATEWAY, details),
 };

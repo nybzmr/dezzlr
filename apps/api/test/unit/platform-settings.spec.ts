@@ -46,6 +46,7 @@ describe('PlatformSettingsService prepay/no-show fields', () => {
     expect(settings.maxOpenHoldsPerUser).toBe(3);
 
     const pub = await svc.getPublicConfig();
+    expect(pub.providerMode).toBe('simulated');
     expect(pub.policies).toMatchObject({
       cancellationRefundCutoffMinutes: 30,
       refundFeeOnEarlyCancel: false,

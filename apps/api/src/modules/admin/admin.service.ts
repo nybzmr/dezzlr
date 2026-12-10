@@ -150,7 +150,7 @@ export class AdminService {
   }
 
   async listMerchants() {
-    const [merchants, docs, locations] = await Promise.all([
+    const [merchants, docs, locations, payoutAccounts] = await Promise.all([
       this.db.query<RowDataPacket[]>(
         `SELECT m.*, u.email AS owner_email, u.full_name AS owner_name, u.phone AS owner_phone
          FROM merchants m
@@ -163,48 +163,80 @@ export class AdminService {
       this.db.query<RowDataPacket[]>(
         `SELECT id, merchant_id, name, neighborhood, city, is_active FROM merchant_locations`,
       ),
+      this.db.query<RowDataPacket[]>(
+        `SELECT id, merchant_id, account_holder_name, upi_vpa, bank_ifsc, bank_account_last4,
+                verified_at, updated_at
+         FROM merchant_payout_accounts`,
+      ),
     ]);
 
-    return merchants.map((m) => ({
-      id: String(m.id),
-      businessName: String(m.business_name),
-      legalName: m.legal_name,
-      businessType: String(m.business_type),
-      fssaiLicenseNo: String(m.fssai_license_no),
-      fssaiValidUntil: m.fssai_valid_until,
-      fssaiStatus: String(m.fssai_status ?? 'PENDING'),
-      gstNo: m.gst_no,
-      contactPhone: m.contact_phone,
-      verificationStatus: String(m.verification_status),
-      verificationNotes: m.verification_notes,
-      ownerName: String(m.owner_name),
-      ownerEmail: String(m.owner_email),
-      ownerPhone: m.owner_phone,
-      isDemoFixture: Boolean(m.is_demo_fixture),
-      verifiedAt: m.verified_at,
-      createdAt: m.created_at,
-      documents: docs
-        .filter((d) => String(d.merchant_id) === String(m.id))
-        .map((d) => ({
-          id: String(d.id),
-          docType: String(d.doc_type),
-          documentNumber: String(d.document_number),
-          fileName: String(d.file_name),
-          mimeType: d.mime_type,
-          fileSizeBytes: d.file_size_bytes ? Number(d.file_size_bytes) : null,
-          hasPrivateFile: Boolean(d.storage_key),
-          status: String(d.status),
-        })),
-      locations: locations
-        .filter((l) => String(l.merchant_id) === String(m.id))
-        .map((l) => ({
-          id: String(l.id),
-          name: String(l.name),
-          neighborhood: String(l.neighborhood),
-          city: String(l.city),
-          isActive: Boolean(l.is_active),
-        })),
-    }));
+    const payoutByMerchant = new Map<string, RowDataPacket>();
+    for (const acc of payoutAccounts) {
+      payoutByMerchant.set(String(acc.merchant_id), acc);
+    }
+
+    return merchants.map((m) => {
+      const acc = payoutByMerchant.get(String(m.id));
+      return {
+        id: String(m.id),
+        businessName: String(m.business_name),
+        legalName: m.legal_name,
+        businessType: String(m.business_type),
+        fssaiLicenseNo: String(m.fssai_license_no),
+        fssaiValidUntil: m.fssai_valid_until,
+        fssaiStatus: String(m.fssai_status ?? 'PENDING'),
+        gstNo: m.gst_no,
+        contactPhone: m.contact_phone,
+        verificationStatus: String(m.verification_status),
+        verificationNotes: m.verification_notes,
+        ownerName: String(m.owner_name),
+        ownerEmail: String(m.owner_email),
+        ownerPhone: m.owner_phone,
+        reviewFlag: Boolean(m.review_flag),
+        reviewFlagReason: m.review_flag_reason ? String(m.review_flag_reason) : null,
+        isDemoFixture: Boolean(m.is_demo_fixture),
+        verifiedAt: m.verified_at,
+        createdAt: m.created_at,
+        payoutAccount: acc
+          ? {
+              id: String(acc.id),
+              accountHolderName: String(acc.account_holder_name),
+              method: acc.upi_vpa ? ('UPI' as const) : ('BANK' as const),
+              upiVpa: acc.upi_vpa ? String(acc.upi_vpa) : null,
+              bankIfsc: acc.bank_ifsc ? String(acc.bank_ifsc) : null,
+              bankAccountLast4: acc.bank_account_last4
+                ? String(acc.bank_account_last4)
+                : null,
+              verified: Boolean(acc.verified_at),
+              verifiedAt: acc.verified_at
+                ? new Date(acc.verified_at).toISOString()
+                : null,
+              updatedAt: new Date(acc.updated_at).toISOString(),
+            }
+          : null,
+        documents: docs
+          .filter((d) => String(d.merchant_id) === String(m.id))
+          .map((d) => ({
+            id: String(d.id),
+            docType: String(d.doc_type),
+            documentNumber: String(d.document_number),
+            fileName: String(d.file_name),
+            mimeType: d.mime_type,
+            fileSizeBytes: d.file_size_bytes ? Number(d.file_size_bytes) : null,
+            hasPrivateFile: Boolean(d.storage_key),
+            status: String(d.status),
+          })),
+        locations: locations
+          .filter((l) => String(l.merchant_id) === String(m.id))
+          .map((l) => ({
+            id: String(l.id),
+            name: String(l.name),
+            neighborhood: String(l.neighborhood),
+            city: String(l.city),
+            isActive: Boolean(l.is_active),
+          })),
+      };
+    });
   }
 
   async readAdminDocumentBinary(docId: string) {

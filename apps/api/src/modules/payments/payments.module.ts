@@ -1,4 +1,5 @@
 import { forwardRef, Module } from '@nestjs/common';
+import { PayoutsModule } from '../payouts/payouts.module';
 import { ReservationsModule } from '../reservations/reservations.module';
 import { PAYMENT_GATEWAY } from './payment-gateway.interface';
 import { PaymentsController } from './payments.controller';
@@ -7,7 +8,7 @@ import { RazorpayGateway } from './razorpay.gateway';
 import { RefundsService } from './refunds.service';
 
 @Module({
-  imports: [forwardRef(() => ReservationsModule)],
+  imports: [PayoutsModule, forwardRef(() => ReservationsModule)],
   controllers: [PaymentsController],
   providers: [
     RazorpayGateway,

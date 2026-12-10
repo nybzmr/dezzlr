@@ -14,28 +14,69 @@ export function configureApp(app: INestApplication, config: AppConfig): void {
 
   app.use(cookieParser());
 
-  app.use(
-    helmet({
-      contentSecurityPolicy: {
-        directives: {
-          defaultSrc: ["'self'"],
-          scriptSrc: ["'self'", "'unsafe-inline'"],
-          styleSrc: ["'self'", "'unsafe-inline'"],
-          imgSrc: ["'self'", 'data:', 'https:'],
-          connectSrc: ["'self'", 'https:'],
-          fontSrc: ["'self'", 'data:'],
-          objectSrc: ["'none'"],
-          frameAncestors: ["'none'"],
-          baseUri: ["'self'"],
-        },
-      },
-      crossOriginResourcePolicy: { policy: 'cross-origin' },
-      hsts:
-        config.NODE_ENV === 'production'
-          ? { maxAge: 31536000, includeSubDomains: true }
-          : false,
-    }),
-  );
+  app.use((req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const prefix = config.API_PREFIX.replace(/^\/+|\/+$/g, '').replace(
+      /[.*+?^${}()|[\]\\]/g,
+      '\\$&',
+    );
+    const isHostedCheckoutRoute = new RegExp(
+      `^/${prefix}/checkout/[^/]+(?:/complete)?$`,
+    ).test(req.path);
+
+    const middleware = isHostedCheckoutRoute
+      ? helmet({
+          contentSecurityPolicy: {
+            directives: {
+              defaultSrc: ["'self'"],
+              scriptSrc: [
+                "'self'",
+                "'unsafe-inline'",
+                'https://checkout.razorpay.com',
+              ],
+              styleSrc: ["'self'", "'unsafe-inline'"],
+              imgSrc: ["'self'", 'data:', 'https:'],
+              frameSrc: ['https://api.razorpay.com'],
+              connectSrc: [
+                "'self'",
+                'https://lumberjack.razorpay.com',
+                'https://api.razorpay.com',
+              ],
+              fontSrc: ["'self'", 'data:'],
+              objectSrc: ["'none'"],
+              frameAncestors: ["'none'"],
+              baseUri: ["'self'"],
+              formAction: ["'self'", 'dezzlr:'],
+            },
+          },
+          crossOriginResourcePolicy: { policy: 'cross-origin' },
+          hsts:
+            config.NODE_ENV === 'production'
+              ? { maxAge: 31536000, includeSubDomains: true }
+              : false,
+        })
+      : helmet({
+          contentSecurityPolicy: {
+            directives: {
+              defaultSrc: ["'self'"],
+              scriptSrc: ["'self'", "'unsafe-inline'"],
+              styleSrc: ["'self'", "'unsafe-inline'"],
+              imgSrc: ["'self'", 'data:', 'https:'],
+              connectSrc: ["'self'", 'https:'],
+              fontSrc: ["'self'", 'data:'],
+              objectSrc: ["'none'"],
+              frameAncestors: ["'none'"],
+              baseUri: ["'self'"],
+            },
+          },
+          crossOriginResourcePolicy: { policy: 'cross-origin' },
+          hsts:
+            config.NODE_ENV === 'production'
+              ? { maxAge: 31536000, includeSubDomains: true }
+              : false,
+        });
+
+    middleware(req, res, next);
+  });
 
   app.use(
     '/assets',

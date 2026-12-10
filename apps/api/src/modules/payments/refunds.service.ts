@@ -8,6 +8,7 @@ import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../auth/auth.types';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ObservabilityService } from '../observability/observability.service';
+import { PayoutsService } from '../payouts/payouts.service';
 import { ReservationsService } from '../reservations/reservations.service';
 import { PAYMENT_GATEWAY, PaymentGateway } from './payment-gateway.interface';
 
@@ -60,6 +61,7 @@ export class RefundsService {
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(ObservabilityService) private readonly obs: ObservabilityService,
+    @Inject(PayoutsService) private readonly payouts: PayoutsService,
   ) {}
 
   async requestRefundInTx(
@@ -431,6 +433,11 @@ export class RefundsService {
         orderId,
       ],
     );
+
+    if (kind === 'FULL' || kind === 'FOOD_ONLY' || newOrderRefunded >= amountCharged) {
+      await this.payouts.releaseAfterDispute(orderId, 'RESOLVED_CUSTOMER', conn);
+      await this.payouts.createPostPayoutAdjustmentInTx(conn, orderId);
+    }
 
     const eventActorRole = actorOverride?.role
       ? toOrderEventActorType(actorOverride.role)

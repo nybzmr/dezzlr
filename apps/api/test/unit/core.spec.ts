@@ -6,8 +6,11 @@ import {
   encryptField,
   generatePickupCode,
   hashPassword,
+  hashPhoneOtp,
   hmacSha256Hex,
+  sha256Hex,
   verifyPassword,
+  verifyPhoneOtpHash,
 } from '../../src/common/crypto';
 import { InMemoryCacheService } from '../../src/common/cache.service';
 import { PrivateStorageService } from '../../src/common/storage.service';
@@ -121,10 +124,16 @@ describe('Core Cryptography, Config Hardening, Storage, QR & Cache Unit Tests', 
       JWT_REFRESH_SECRET: '1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c',
       QR_SIGNING_SECRET: '4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d',
       DOCUMENT_SIGNING_SECRET: '7c6b5a49382716f5e4d3c2b1a0f9e8d7c6b5a4f3e2',
+      CHECKOUT_TOKEN_SECRET: '3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c',
       PAYOUT_DATA_KEY: Buffer.alloc(32, 7).toString('base64'),
+      SMS_PROVIDER: 'msg91',
+      SMS_AUTH_KEY: 'msg91_live_auth_key_actual_secret',
+      SMS_TEMPLATE_ID: '675800000000000000000001',
+      SMS_SENDER_ID: 'DEZZLR',
     });
     expect(validProd.NODE_ENV).toBe('production');
     expect(validProd.PAYMENT_PROVIDER).toBe('razorpay');
+    expect(validProd.SMS_PROVIDER).toBe('msg91');
 
     expect(() =>
       validateEnvObject({
@@ -139,8 +148,97 @@ describe('Core Cryptography, Config Hardening, Storage, QR & Cache Unit Tests', 
         JWT_REFRESH_SECRET: '1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c',
         QR_SIGNING_SECRET: '4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d',
         DOCUMENT_SIGNING_SECRET: '7c6b5a49382716f5e4d3c2b1a0f9e8d7c6b5a4f3e2',
+        CHECKOUT_TOKEN_SECRET: '3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c',
+        SMS_PROVIDER: 'msg91',
+        SMS_AUTH_KEY: 'msg91_live_auth_key_actual_secret',
+        SMS_TEMPLATE_ID: '675800000000000000000001',
+        SMS_SENDER_ID: 'DEZZLR',
       }),
     ).toThrow(/PAYOUT_DATA_KEY/);
+
+    expect(() =>
+      validateEnvObject({
+        NODE_ENV: 'production',
+        DB_PASSWORD: 'prod_strong_mysql_password_9876',
+        CORS_ORIGINS: 'https://dezzlr.in',
+        PAYMENT_PROVIDER: 'razorpay',
+        RAZORPAY_KEY_ID: 'rzp_live_actualkey123456',
+        RAZORPAY_KEY_SECRET: 'actual_razorpay_live_secret_9876543210',
+        RAZORPAY_WEBHOOK_SECRET: 'actual_razorpay_webhook_secret_9876543210',
+        JWT_ACCESS_SECRET: '9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c',
+        JWT_REFRESH_SECRET: '1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c',
+        QR_SIGNING_SECRET: '4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d',
+        DOCUMENT_SIGNING_SECRET: '7c6b5a49382716f5e4d3c2b1a0f9e8d7c6b5a4f3e2',
+        CHECKOUT_TOKEN_SECRET: '3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c',
+        PAYOUT_DATA_KEY: Buffer.alloc(32, 7).toString('base64'),
+        SMS_PROVIDER: 'console',
+      }),
+    ).toThrow(/SMS_PROVIDER/);
+
+    expect(() =>
+      validateEnvObject({
+        NODE_ENV: 'production',
+        DB_PASSWORD: 'prod_strong_mysql_password_9876',
+        CORS_ORIGINS: 'https://dezzlr.in',
+        PAYMENT_PROVIDER: 'razorpay',
+        RAZORPAY_KEY_ID: 'rzp_live_actualkey123456',
+        RAZORPAY_KEY_SECRET: 'actual_razorpay_live_secret_9876543210',
+        RAZORPAY_WEBHOOK_SECRET: 'actual_razorpay_webhook_secret_9876543210',
+        JWT_ACCESS_SECRET: '9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c',
+        JWT_REFRESH_SECRET: '1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c',
+        QR_SIGNING_SECRET: '4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d',
+        DOCUMENT_SIGNING_SECRET: '7c6b5a49382716f5e4d3c2b1a0f9e8d7c6b5a4f3e2',
+        PAYOUT_DATA_KEY: Buffer.alloc(32, 7).toString('base64'),
+        SMS_PROVIDER: 'msg91',
+        SMS_AUTH_KEY: 'msg91_live_auth_key_actual_secret',
+        SMS_TEMPLATE_ID: '675800000000000000000001',
+        SMS_SENDER_ID: 'DEZZLR',
+      }),
+    ).toThrow(/CHECKOUT_TOKEN_SECRET/);
+
+    expect(() =>
+      validateEnvObject({
+        NODE_ENV: 'production',
+        DB_PASSWORD: 'prod_strong_mysql_password_9876',
+        CORS_ORIGINS: 'https://dezzlr.in',
+        PAYMENT_PROVIDER: 'razorpay',
+        RAZORPAY_KEY_ID: 'rzp_live_actualkey123456',
+        RAZORPAY_KEY_SECRET: 'actual_razorpay_live_secret_9876543210',
+        RAZORPAY_WEBHOOK_SECRET: 'actual_razorpay_webhook_secret_9876543210',
+        JWT_ACCESS_SECRET: '9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c',
+        JWT_REFRESH_SECRET: '1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c',
+        QR_SIGNING_SECRET: '4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d',
+        DOCUMENT_SIGNING_SECRET: '7c6b5a49382716f5e4d3c2b1a0f9e8d7c6b5a4f3e2',
+        CHECKOUT_TOKEN_SECRET: '3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c',
+        PAYOUT_DATA_KEY: Buffer.alloc(32, 7).toString('base64'),
+        SMS_PROVIDER: 'msg91',
+      }),
+    ).toThrow(/SMS_AUTH_KEY/);
+  });
+
+  test('hashPhoneOtp uses server-keyed HMAC-SHA256 distinct from plain sha256', () => {
+    const secret = 'otp-hmac-secret-at-least-32-chars-long-value';
+    const digest = hashPhoneOtp(secret, 'user-1', '+919876543210', '482913');
+    const plain = sha256Hex('user-1:+919876543210:482913');
+
+    expect(digest).toMatch(/^[a-f0-9]{64}$/);
+    expect(digest).not.toBe(plain);
+    expect(digest).not.toBe(sha256Hex('482913'));
+    expect(
+      verifyPhoneOtpHash(secret, 'user-1', '+919876543210', '482913', digest),
+    ).toBe(true);
+    expect(
+      verifyPhoneOtpHash(secret, 'user-1', '+919876543210', '000000', digest),
+    ).toBe(false);
+    expect(
+      verifyPhoneOtpHash(
+        'different-secret-at-least-32-chars-long-val',
+        'user-1',
+        '+919876543210',
+        '482913',
+        digest,
+      ),
+    ).toBe(false);
   });
 
   test('encryptField and decryptField provide AES-256-GCM round-trip and tamper detection', () => {

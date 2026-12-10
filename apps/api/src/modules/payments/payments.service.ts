@@ -16,6 +16,7 @@ import { hashQrToken, signQrToken } from '../qr-collection/qr-token.util';
 import { ReservationsService } from '../reservations/reservations.service';
 import { PAYMENT_GATEWAY, PaymentGateway } from './payment-gateway.interface';
 import { RefundsService } from './refunds.service';
+import { signCheckoutToken, verifyCheckoutToken } from './checkout-token.util';
 
 function formatReceiptNumber(): string {
   const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -37,10 +38,27 @@ export class PaymentsService {
     @Inject(ObservabilityService) private readonly obs: ObservabilityService,
   ) {}
 
+  private buildCheckoutUrl(
+    attemptId: string,
+    customerId: string,
+    baseOrigin?: string,
+  ): string {
+    const token = signCheckoutToken(
+      { attemptId, customerId },
+      this.config.CHECKOUT_TOKEN_SECRET,
+    );
+    const origin = (
+      baseOrigin?.trim() || `http://127.0.0.1:${this.config.API_PORT}`
+    ).replace(/\/+$/, '');
+    const prefix = this.config.API_PREFIX.replace(/^\/+|\/+$/g, '');
+    return `${origin}/${prefix}/checkout/${attemptId}?t=${encodeURIComponent(token)}`;
+  }
+
   async initiatePayment(
     customerId: string,
     orderId: string,
     providedIdempotencyKey?: string,
+    baseOrigin?: string,
   ) {
     await this.reservations.expireOrderIfPastDeadline(orderId);
 
@@ -108,6 +126,11 @@ export class PaymentsService {
           currency: String(existing.currency),
           status: String(existing.status),
           reservationExpiresAt: order.reservation_expires_at,
+          checkoutUrl: this.buildCheckoutUrl(
+            String(existing.id),
+            customerId,
+            baseOrigin,
+          ),
         };
       }
 
@@ -131,6 +154,11 @@ export class PaymentsService {
           currency: String(open.currency),
           status: String(open.status),
           reservationExpiresAt: order.reservation_expires_at,
+          checkoutUrl: this.buildCheckoutUrl(
+            String(open.id),
+            customerId,
+            baseOrigin,
+          ),
         };
       }
 
@@ -210,8 +238,241 @@ export class PaymentsService {
         currency: String(order.currency),
         status: 'CREATED',
         reservationExpiresAt: order.reservation_expires_at,
+        checkoutUrl: this.buildCheckoutUrl(attemptId, customerId, baseOrigin),
       };
     });
+  }
+
+  async getHostedCheckoutPage(
+    attemptId: string,
+    token: string,
+  ): Promise<{ html?: string; redirectUrl?: string }> {
+    const payload = verifyCheckoutToken(
+      token,
+      this.config.CHECKOUT_TOKEN_SECRET,
+      attemptId,
+    );
+    if (!payload) {
+      throw Errors.unauthorized(
+        'INVALID_CHECKOUT_TOKEN',
+        'Checkout token is missing, invalid, or expired',
+      );
+    }
+
+    const rows = await this.db.query<RowDataPacket[]>(
+      `SELECT pa.id AS attempt_id, pa.order_id, pa.gateway_order_id, pa.amount_paise, pa.currency,
+              o.customer_id, o.order_number, o.status AS order_status, o.reservation_expires_at,
+              u.verified_phone, u.phone
+       FROM payment_attempts pa
+       JOIN orders o ON o.id = pa.order_id
+       JOIN users u ON u.id = o.customer_id
+       WHERE pa.id = ?
+       LIMIT 1`,
+      [attemptId],
+    );
+    const row = rows[0];
+    if (!row) {
+      throw Errors.notFound('PAYMENT_ATTEMPT_NOT_FOUND', 'Payment attempt not found');
+    }
+    if (String(row.customer_id) !== payload.customerId) {
+      throw Errors.forbidden(
+        'ORDER_ACCESS_DENIED',
+        'Checkout token does not match reservation owner',
+      );
+    }
+
+    const orderId = String(row.order_id);
+    const orderStatus = String(row.order_status);
+    if (orderStatus === 'CONFIRMED' || orderStatus === 'COLLECTED') {
+      return {
+        redirectUrl: `dezzlr://payment-result?orderId=${encodeURIComponent(orderId)}&status=success`,
+      };
+    }
+
+    const expiresAtMs = new Date(row.reservation_expires_at).getTime();
+    if (
+      !['FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING'].includes(orderStatus) ||
+      expiresAtMs <= Date.now()
+    ) {
+      return {
+        redirectUrl: `dezzlr://payment-result?orderId=${encodeURIComponent(orderId)}&status=failed`,
+      };
+    }
+
+    const prefix = this.config.API_PREFIX.replace(/^\/+|\/+$/g, '');
+    const completeActionUrl = `/${prefix}/checkout/${encodeURIComponent(attemptId)}/complete?t=${encodeURIComponent(token)}`;
+    const cancelRedirectUrl = `dezzlr://payment-result?orderId=${encodeURIComponent(orderId)}&status=failed`;
+
+    const safeJson = (val: unknown) =>
+      JSON.stringify(val).replace(/</g, '\\u003c');
+
+    const checkoutConfig = {
+      key: this.config.RAZORPAY_KEY_ID,
+      orderId: String(row.gateway_order_id),
+      amount: Number(row.amount_paise),
+      currency: String(row.currency),
+      orderNumber: String(row.order_number),
+      contact: String(row.verified_phone ?? row.phone ?? ''),
+      completeActionUrl,
+      cancelRedirectUrl,
+    };
+
+    const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dezzlr Checkout</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f5f5f4; color: #1c1917; display: flex; min-height: 100vh; align-items: center; justify-content: center; margin: 0; padding: 20px; }
+    .card { background: #ffffff; border: 1px solid #e7e5e4; border-radius: 16px; padding: 24px; max-width: 360px; width: 100%; text-align: center; box-shadow: 0 4px 16px rgba(0,0,0,0.06); }
+    h1 { font-size: 18px; margin: 0 0 8px; color: #064e3b; }
+    p { font-size: 13px; color: #57534e; margin: 0 0 16px; line-height: 1.5; }
+    button, a.btn { display: inline-block; width: 100%; box-sizing: border-box; border: 0; border-radius: 12px; padding: 12px 16px; font-size: 14px; font-weight: 700; text-decoration: none; cursor: pointer; }
+    .primary { background: #064e3b; color: #ffffff; margin-bottom: 10px; }
+    .secondary { background: #f5f5f4; color: #1c1917; }
+  </style>
+  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+</head>
+<body>
+  <div class="card">
+    <h1>Dezzlr Checkout</h1>
+    <p id="statusText">Opening secure Razorpay checkout...</p>
+    <button id="retryBtn" type="button" class="primary" style="display:none;">Open Payment</button>
+    <a id="cancelLink" class="btn secondary" href="${cancelRedirectUrl}">Return to Dezzlr</a>
+  </div>
+  <form id="completeForm" method="POST" action="${completeActionUrl}" style="display:none;">
+    <input type="hidden" name="razorpay_order_id" id="rzpOrderId" />
+    <input type="hidden" name="razorpay_payment_id" id="rzpPaymentId" />
+    <input type="hidden" name="razorpay_signature" id="rzpSignature" />
+  </form>
+  <script>
+    (function () {
+      var cfg = ${safeJson(checkoutConfig)};
+      var submitted = false;
+      var statusEl = document.getElementById('statusText');
+      var retryBtn = document.getElementById('retryBtn');
+      function launch() {
+        if (typeof window.Razorpay !== 'function') {
+          statusEl.textContent = 'Unable to load Razorpay Checkout. Check your connection and retry.';
+          retryBtn.style.display = 'inline-block';
+          return;
+        }
+        var rzp = new window.Razorpay({
+          key: cfg.key,
+          order_id: cfg.orderId,
+          amount: cfg.amount,
+          currency: cfg.currency,
+          name: 'Dezzlr',
+          description: 'Order ' + cfg.orderNumber,
+          prefill: { contact: cfg.contact },
+          handler: function (res) {
+            submitted = true;
+            statusEl.textContent = 'Verifying payment...';
+            document.getElementById('rzpOrderId').value = res.razorpay_order_id || '';
+            document.getElementById('rzpPaymentId').value = res.razorpay_payment_id || '';
+            document.getElementById('rzpSignature').value = res.razorpay_signature || '';
+            document.getElementById('completeForm').submit();
+          },
+          modal: {
+            ondismiss: function () {
+              if (!submitted) {
+                window.location.href = cfg.cancelRedirectUrl;
+              }
+            }
+          }
+        });
+        rzp.open();
+      }
+      retryBtn.addEventListener('click', launch);
+      launch();
+    })();
+  </script>
+</body>
+</html>`;
+
+    return { html };
+  }
+
+  async completeHostedCheckout(
+    attemptId: string,
+    token: string,
+    body: {
+      razorpay_order_id?: string;
+      razorpay_payment_id?: string;
+      razorpay_signature?: string;
+      gatewayOrderId?: string;
+      gatewayPaymentId?: string;
+      signature?: string;
+    },
+  ): Promise<{ redirectUrl: string }> {
+    const payload = verifyCheckoutToken(
+      token,
+      this.config.CHECKOUT_TOKEN_SECRET,
+      attemptId,
+    );
+    if (!payload) {
+      throw Errors.unauthorized(
+        'INVALID_CHECKOUT_TOKEN',
+        'Checkout token is missing, invalid, or expired',
+      );
+    }
+
+    const rows = await this.db.query<RowDataPacket[]>(
+      `SELECT pa.id AS attempt_id, pa.order_id, o.customer_id
+       FROM payment_attempts pa
+       JOIN orders o ON o.id = pa.order_id
+       WHERE pa.id = ?
+       LIMIT 1`,
+      [attemptId],
+    );
+    const row = rows[0];
+    if (!row) {
+      throw Errors.notFound('PAYMENT_ATTEMPT_NOT_FOUND', 'Payment attempt not found');
+    }
+    if (String(row.customer_id) !== payload.customerId) {
+      throw Errors.forbidden(
+        'ORDER_ACCESS_DENIED',
+        'Checkout token does not match reservation owner',
+      );
+    }
+
+    const orderId = String(row.order_id);
+    const gatewayOrderId = String(
+      body.razorpay_order_id ?? body.gatewayOrderId ?? '',
+    ).trim();
+    const gatewayPaymentId = String(
+      body.razorpay_payment_id ?? body.gatewayPaymentId ?? '',
+    ).trim();
+    const signature = String(
+      body.razorpay_signature ?? body.signature ?? '',
+    ).trim();
+
+    if (!gatewayOrderId || !gatewayPaymentId || !signature) {
+      return {
+        redirectUrl: `dezzlr://payment-result?orderId=${encodeURIComponent(orderId)}&status=failed`,
+      };
+    }
+
+    try {
+      await this.verifyCheckoutPayment(payload.customerId, orderId, {
+        gatewayOrderId,
+        gatewayPaymentId,
+        signature,
+      });
+      return {
+        redirectUrl: `dezzlr://payment-result?orderId=${encodeURIComponent(orderId)}&status=success`,
+      };
+    } catch (err) {
+      this.obs.log('warn', 'hosted_checkout_verify_failed', {
+        attemptId,
+        orderId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return {
+        redirectUrl: `dezzlr://payment-result?orderId=${encodeURIComponent(orderId)}&status=failed`,
+      };
+    }
   }
 
   async verifyCheckoutPayment(

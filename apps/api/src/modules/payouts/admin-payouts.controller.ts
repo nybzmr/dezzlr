@@ -33,6 +33,11 @@ export class AdminPayoutsController {
     @Inject(PayoutsService) private readonly payouts: PayoutsService,
   ) {}
 
+  @Get('payouts/eligible-preview')
+  previewEligiblePayouts() {
+    return this.payouts.previewEligiblePayouts();
+  }
+
   @Post('payouts/batches')
   createBatch(
     @CurrentUser() user: AuthUser,

@@ -7,6 +7,7 @@ import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { CatalogModule } from './modules/catalog/catalog.module';
 import { DiscoveryModule } from './modules/discovery/discovery.module';
+import { DisputesModule } from './modules/disputes/disputes.module';
 import { JobsModule } from './modules/jobs/jobs.module';
 import { MerchantsModule } from './modules/merchants/merchants.module';
 import { NoShowModule } from './modules/no-show/no-show.module';
@@ -38,6 +39,7 @@ import { SupportModule } from './modules/support/support.module';
     QrCollectionModule,
     NoShowModule,
     PayoutsModule,
+    DisputesModule,
     JobsModule,
     ReviewsModule,
     SupportModule,

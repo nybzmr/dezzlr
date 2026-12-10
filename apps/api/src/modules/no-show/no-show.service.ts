@@ -7,6 +7,7 @@ import { AppConfig } from '../../config/env';
 import { APP_CONFIG, DatabaseService } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../auth/auth.types';
+import { DisputesService } from '../disputes/disputes.service';
 import { MerchantsService } from '../merchants/merchants.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ObservabilityService } from '../observability/observability.service';
@@ -43,7 +44,23 @@ export class NoShowService {
     private readonly notifications: NotificationsService,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(ObservabilityService) private readonly obs: ObservabilityService,
+    @Inject(DisputesService) private readonly disputes: DisputesService,
   ) {}
+
+  async recomputeUsersNoShowCount30d(): Promise<void> {
+    await this.db.execute(
+      `UPDATE users u
+       LEFT JOIN (
+         SELECT customer_id, COUNT(*) AS cnt
+         FROM orders
+         WHERE seller_decision IN ('RESOLD', 'UNSOLD', 'DEFAULT_REFUND')
+           AND COALESCE(no_show_at, seller_decision_at, created_at) >= DATE_SUB(NOW(3), INTERVAL 30 DAY)
+         GROUP BY customer_id
+       ) ns ON ns.customer_id = u.id
+       SET u.no_show_count_30d = COALESCE(ns.cnt, 0)
+       WHERE u.no_show_count_30d <> COALESCE(ns.cnt, 0)`,
+    );
+  }
 
   async detectAndMarkNoShows(limit = 50): Promise<number> {
     const candidates = await this.db.query<RowDataPacket[]>(
@@ -57,16 +74,26 @@ export class NoShowService {
       [this.config.QR_LATE_GRACE_MINUTES, limit],
     );
 
-    if (candidates.length === 0) return 0;
-    const settings = await this.platformSettings.getSettings();
     let marked = 0;
+    if (candidates.length > 0) {
+      const settings = await this.platformSettings.getSettings();
+      for (const candidate of candidates) {
+        const changed = await this.markSingleOrderNoShow(
+          String(candidate.id),
+          settings.sellerDecisionHours,
+        );
+        if (changed) marked += 1;
+      }
+    }
 
-    for (const candidate of candidates) {
-      const changed = await this.markSingleOrderNoShow(
-        String(candidate.id),
-        settings.sellerDecisionHours,
-      );
-      if (changed) marked += 1;
+    const dailyRecomputeClaim = await this.db.execute(
+      `UPDATE platform_settings
+       SET last_noshow_recompute_at = NOW(3)
+       WHERE id = 'default'
+         AND last_noshow_recompute_at <= DATE_SUB(NOW(3), INTERVAL 24 HOUR)`,
+    );
+    if (dailyRecomputeClaim.affectedRows > 0) {
+      await this.recomputeUsersNoShowCount30d();
     }
 
     return marked;
@@ -538,6 +565,19 @@ export class NoShowService {
         [sellerDecisionValue, now, note, orderId],
       );
 
+      await conn.execute(
+        `UPDATE users
+         SET no_show_count_30d = (
+           SELECT COUNT(*)
+           FROM orders
+           WHERE customer_id = ?
+             AND seller_decision IN ('RESOLD', 'UNSOLD', 'DEFAULT_REFUND')
+             AND COALESCE(no_show_at, seller_decision_at, created_at) >= DATE_SUB(NOW(3), INTERVAL 30 DAY)
+         )
+         WHERE id = ?`,
+        [String(order.customer_id), String(order.customer_id)],
+      );
+
       const refundReq = await this.refunds.requestRefundInTx(conn, {
         orderId,
         kind: 'FOOD_ONLY',
@@ -640,6 +680,19 @@ export class NoShowService {
       [nextStatus, sellerDecisionValue, now, note, foodSubtotalPaise, orderId],
     );
 
+    await conn.execute(
+      `UPDATE users
+       SET no_show_count_30d = (
+         SELECT COUNT(*)
+         FROM orders
+         WHERE customer_id = ?
+           AND seller_decision IN ('RESOLD', 'UNSOLD', 'DEFAULT_REFUND')
+           AND COALESCE(no_show_at, seller_decision_at, created_at) >= DATE_SUB(NOW(3), INTERVAL 30 DAY)
+       )
+       WHERE id = ?`,
+      [String(order.customer_id), String(order.customer_id)],
+    );
+
     await this.payouts.createPayableInTx(conn, {
       orderId,
       merchantId: String(order.merchant_id),
@@ -649,6 +702,11 @@ export class NoShowService {
       payoutHoldHours,
       now,
     });
+
+    await this.disputes.evaluateMerchantFairnessFlagsInTx(
+      conn,
+      String(order.merchant_id),
+    );
 
     await conn.execute(
       `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason, metadata_json)
