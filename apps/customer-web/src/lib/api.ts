@@ -1,3 +1,5 @@
+import { DisputeKind, ReservationFeeConfig } from '@dezzlr/shared';
+
 export interface StoredSession {
   accessToken: string;
   user: {
@@ -9,6 +11,116 @@ export interface StoredSession {
     preferredLocale: 'en' | 'hi';
     role: string;
   };
+}
+
+export interface PublicPolicies {
+  cancellationRefundCutoffMinutes: number;
+  refundFeeOnEarlyCancel: boolean;
+  sellerDecisionHours: number;
+  noShowDefaultOutcome: string;
+  payoutHoldHours: number;
+  maxOpenHoldsPerUser: number;
+  cancellationPolicyText: string;
+  noShowPolicyText: string;
+}
+
+export interface PublicConfigResponse {
+  businessModel: string;
+  feeRule: ReservationFeeConfig;
+  policies?: PublicPolicies;
+  grievanceOfficer?: {
+    name: string;
+    email: string;
+    phone: string;
+  };
+  paymentProvider?: 'simulated_razorpay' | 'razorpay';
+  providerMode?: 'simulated' | 'razorpay';
+}
+
+export interface InitiatePaymentResponse {
+  attemptId: string;
+  orderId: string;
+  provider: string;
+  keyId: string;
+  gatewayOrderId: string;
+  amountPaise: number;
+  payNowPaise: number;
+  payAtPickupPaise: number;
+  currency: string;
+  status: string;
+  reservationExpiresAt: string;
+}
+
+export interface CustomerOrderNoShow {
+  state: string;
+  deadlineAt: string | null;
+  decision: string | null;
+  refundedPaise: number;
+  settlementOutcome: string | null;
+  platformFeeRetainedPaise: number;
+}
+
+export interface CustomerOrderDispute {
+  id: string;
+  status: string;
+  kind: string;
+  resolution: string | null;
+  description: string;
+  adminNote: string | null;
+  createdAt: string | null;
+  resolvedAt: string | null;
+}
+
+export interface CustomerOrder {
+  id: string;
+  orderNumber: string;
+  businessName: string;
+  locationName: string;
+  addressLine1: string;
+  neighborhood: string;
+  pickupInstructions: string;
+  status: string;
+  reservationFeePaymentStatus: string;
+  merchantPaymentStatus: string;
+  merchantConfirmedPaymentMethod: string | null;
+  foodSubtotalPaise: number;
+  platformFeePaise: number;
+  platformFeeTaxPaise: number;
+  totalPayablePaise: number;
+  amountChargedPaise: number;
+  refundedPaise: number;
+  payAtPickupPaise: number;
+  reservationFeePaise: number;
+  reservationFeeTaxPaise: number;
+  amountCollectedByDezzlrPaise: number;
+  payNowPaise?: number;
+  totalPaise?: number;
+  dezzlrReceiptNumber: string | null;
+  cancellationPolicySnapshot: string | null;
+  reservationExpiresAt: string;
+  pickupSlotStart: string | null;
+  pickupSlotEnd: string | null;
+  confirmedAt: string | null;
+  collectedAt: string | null;
+  cancelledAt: string | null;
+  cancellationReason: string | null;
+  noShow: CustomerOrderNoShow | null;
+  dispute: CustomerOrderDispute | null;
+  canDispute: boolean;
+  disputeDeadlineAt: string | null;
+  disputeAllowedKinds: DisputeKind[];
+  pickupCode: string | null;
+  qrToken: string | null;
+  hasReview: boolean;
+  createdAt: string;
+  items: Array<{
+    id: string;
+    title: string;
+    quantity: number;
+    lineTotalPaise: number;
+    pickupStart: string;
+    pickupEnd: string;
+  }>;
 }
 
 // Access tokens live strictly in memory (XSS-safe); refresh tokens use HttpOnly cookies.
@@ -88,13 +200,20 @@ export async function apiFetch<T>(
   }
 
   const text = await res.text();
-  const body = text ? JSON.parse(text) : {};
+  let body: Record<string, unknown> = {};
+  if (text) {
+    try {
+      body = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      body = { message: text };
+    }
+  }
 
   if (!res.ok) {
     throw new ApiError(
       res.status,
-      body.code ?? 'HTTP_ERROR',
-      body.message ?? `Request failed (${res.status})`,
+      typeof body.code === 'string' ? body.code : 'HTTP_ERROR',
+      typeof body.message === 'string' ? body.message : `Request failed (${res.status})`,
       body.details,
     );
   }

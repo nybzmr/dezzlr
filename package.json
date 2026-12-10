@@ -25,7 +25,7 @@
     "dev:customer-mobile": "npm run start --workspace=@dezzlr/customer-mobile",
     "dev:merchant": "npm run dev --workspace=@dezzlr/merchant",
     "dev:admin": "npm run dev --workspace=@dezzlr/admin",
-    "test:unit": "npm run test:unit --workspace=@dezzlr/shared && npm run test:unit --workspace=@dezzlr/api",
+    "test:unit": "npm run test:unit --workspace=@dezzlr/shared && npm run test:unit --workspace=@dezzlr/api && npm run test:unit --workspace=@dezzlr/customer-web",
     "test:integration": "npm run test:integration --workspace=@dezzlr/api",
     "test:bench": "npm run test:bench --workspace=@dezzlr/api",
     "typecheck": "npm run typecheck --workspace=@dezzlr/shared && npm run typecheck --workspace=@dezzlr/api && npm run typecheck --workspace=@dezzlr/customer-web && npm run typecheck --workspace=@dezzlr/customer-mobile && npm run typecheck --workspace=@dezzlr/merchant && npm run typecheck --workspace=@dezzlr/admin"

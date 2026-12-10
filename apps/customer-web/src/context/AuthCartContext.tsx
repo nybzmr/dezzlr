@@ -1,8 +1,9 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { SupportedLocale } from '@dezzlr/shared';
+import { DEFAULT_RESERVATION_FEE_CONFIG, SupportedLocale } from '@dezzlr/shared';
 import {
   apiFetch,
   bindSessionListener,
+  PublicConfigResponse,
   refreshViaCookie,
   setMemorySession,
   StoredSession,
@@ -32,6 +33,8 @@ interface AuthCartContextValue {
   setSession: (s: StoredSession | null) => void;
   locale: SupportedLocale;
   setLocale: (l: SupportedLocale) => void;
+  publicConfig: PublicConfigResponse | null;
+  isSimulatedCheckoutAllowed: boolean;
   logout: () => Promise<void>;
   cart: CartState | null;
   addToCart: (
@@ -55,6 +58,7 @@ export function AuthCartProvider({ children }: { children: React.ReactNode }) {
   const [session, setSessionState] = useState<StoredSession | null>(null);
   const [locale, setLocale] = useState<SupportedLocale>('en');
   const [cart, setCart] = useState<CartState | null>(null);
+  const [publicConfig, setPublicConfig] = useState<PublicConfigResponse | null>(null);
 
   useEffect(() => {
     bindSessionListener((s) => {
@@ -62,7 +66,27 @@ export function AuthCartProvider({ children }: { children: React.ReactNode }) {
       if (s?.user.preferredLocale) setLocale(s.user.preferredLocale);
     });
     void refreshViaCookie().finally(() => setBootstrapping(false));
+    apiFetch<PublicConfigResponse>('/config/public', { auth: false })
+      .then((cfg) => {
+        if (cfg && cfg.feeRule) {
+          setPublicConfig(cfg);
+        }
+      })
+      .catch(() => {
+        setPublicConfig({
+          businessModel: 'RESERVATION_FEE_MARKETPLACE',
+          feeRule: DEFAULT_RESERVATION_FEE_CONFIG,
+        });
+      });
   }, []);
+
+  const isSimulatedCheckoutAllowed = Boolean(
+    import.meta.env.DEV &&
+      publicConfig &&
+      (publicConfig.providerMode === 'simulated' ||
+        (!publicConfig.providerMode &&
+          publicConfig.paymentProvider === 'simulated_razorpay')),
+  );
 
   const setSession = (s: StoredSession | null) => {
     setMemorySession(s);
@@ -153,6 +177,8 @@ export function AuthCartProvider({ children }: { children: React.ReactNode }) {
         setSession,
         locale,
         setLocale,
+        publicConfig,
+        isSimulatedCheckoutAllowed,
         logout,
         cart,
         addToCart,

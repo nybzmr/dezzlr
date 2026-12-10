@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import {
   ALLERGENS,
-  calculateReservationFee,
+  calculateOrderTotals,
   DEFAULT_LAUNCH_CITY,
   DEFAULT_RESERVATION_FEE_CONFIG,
   DIETARY_TAGS,
@@ -22,8 +22,12 @@ import {
   ReservationFeeConfig,
 } from '@dezzlr/shared';
 import { useNavigate } from 'react-router-dom';
+import { PhoneVerificationGate } from '../components/PhoneVerificationGate';
+import { PolicyNotice } from '../components/PolicyNotice';
+import { PricingBreakdown } from '../components/PricingBreakdown';
 import { useAuthCart } from '../context/AuthCartContext';
 import { ApiError, apiFetch } from '../lib/api';
+import { t } from '../lib/translations';
 
 interface DiscoveryListing {
   id: string;
@@ -88,8 +92,18 @@ function formatTimeRange(startIso: string, endIso: string): string {
 
 export function DiscoverPage() {
   const navigate = useNavigate();
-  const { session, locale, setLocale, cart, addToCart, replaceCart, updateCartQty, clearCart } =
-    useAuthCart();
+  const {
+    session,
+    setSession,
+    locale,
+    setLocale,
+    publicConfig,
+    cart,
+    addToCart,
+    replaceCart,
+    updateCartQty,
+    clearCart,
+  } = useAuthCart();
 
   const [coords, setCoords] = useState<{
     labelEn: string;
@@ -104,7 +118,8 @@ export function DiscoverPage() {
       lng: DEFAULT_LAUNCH_CITY.lng,
     },
   );
-  const [feeRule, setFeeRule] = useState<ReservationFeeConfig>(DEFAULT_RESERVATION_FEE_CONFIG);
+  const feeRule: ReservationFeeConfig =
+    publicConfig?.feeRule ?? DEFAULT_RESERVATION_FEE_CONFIG;
   const [radiusKm, setRadiusKm] = useState<number>(DEFAULT_LAUNCH_CITY.radiusKm);
   const [searchQ, setSearchQ] = useState('');
   const [category, setCategory] = useState('');
@@ -121,18 +136,12 @@ export function DiscoverPage() {
   const [detailQty, setDetailQty] = useState(1);
   const [cartOpen, setCartOpen] = useState(false);
   const [reserving, setReserving] = useState(false);
+  const [reserveError, setReserveError] = useState('');
+  const [phoneGateOpen, setPhoneGateOpen] = useState(false);
   const [conflictPrompt, setConflictPrompt] = useState<{
     conflictStore: string;
     pending: { listing: DiscoveryListing; qty: number };
   } | null>(null);
-
-  useEffect(() => {
-    apiFetch<{ feeRule: ReservationFeeConfig }>('/config/public', { auth: false })
-      .then((c) => {
-        if (c.feeRule) setFeeRule(c.feeRule);
-      })
-      .catch(() => null);
-  }, []);
 
   const loadListings = async () => {
     setLoading(true);
@@ -239,6 +248,7 @@ export function DiscoverPage() {
     }
     setReserving(true);
     setError('');
+    setReserveError('');
     try {
       const order = await apiFetch<{ id: string }>('/reservations', {
         method: 'POST',
@@ -250,15 +260,21 @@ export function DiscoverPage() {
           })),
         }),
       });
+      setPhoneGateOpen(false);
       clearCart();
       setCartOpen(false);
       navigate(`/orders?highlight=${order.id}`);
     } catch (err) {
-      setError(
+      if (err instanceof ApiError && err.code === 'PHONE_NOT_VERIFIED') {
+        setPhoneGateOpen(true);
+        return;
+      }
+      const msg =
         err instanceof ApiError
           ? err.message
-          : 'Could not complete reservation. Stock may have changed.',
-      );
+          : t(locale, 'reserveFailedFallback');
+      setReserveError(msg);
+      setError(msg);
       void loadListings();
     } finally {
       setReserving(false);
@@ -267,7 +283,7 @@ export function DiscoverPage() {
 
   const cartFoodSubtotalPaise =
     cart?.items.reduce((sum, i) => sum + i.unitDiscountedPaise * i.quantity, 0) ?? 0;
-  const cartFeeBreakdown = calculateReservationFee(cartFoodSubtotalPaise, feeRule);
+  const cartTotals = calculateOrderTotals(cartFoodSubtotalPaise, feeRule);
 
   return (
     <div className="space-y-4 pb-24">
@@ -486,15 +502,28 @@ export function DiscoverPage() {
                     <h3 className="text-base font-bold text-stone-900">{item.title}</h3>
                   </div>
                   <div className="text-right">
-                    <div className="text-sm font-extrabold text-stone-900">
-                      {formatInr(item.discountedPricePaise)}{' '}
-                      <span className="text-[11px] font-medium text-stone-500">
-                        at store
-                      </span>
-                    </div>
-                    <div className="text-[11px] font-bold text-emerald-800">
-                      Reserve for {formatInr(item.estimatedReservationFeePaise)}
-                    </div>
+                    {(() => {
+                      const itemTotals = calculateOrderTotals(
+                        item.discountedPricePaise,
+                        feeRule,
+                      );
+                      const feeAndTaxPaise =
+                        itemTotals.platformFeePaise + itemTotals.platformFeeTaxPaise;
+                      return (
+                        <>
+                          <div className="text-sm font-extrabold text-stone-900">
+                            {formatInr(itemTotals.totalPayablePaise)}{' '}
+                            <span className="text-[11px] font-medium text-emerald-700">
+                              {t(locale, 'prepaidFeedTag')}
+                            </span>
+                          </div>
+                          <div className="text-[11px] font-medium text-stone-600">
+                            {t(locale, 'foodShort')} {formatInr(itemTotals.foodSubtotalPaise)} +{' '}
+                            {t(locale, 'feeShort')} {formatInr(feeAndTaxPaise)}
+                          </div>
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -532,13 +561,15 @@ export function DiscoverPage() {
               <div>
                 <div className="text-xs text-emerald-200">{cart.businessName}</div>
                 <div className="text-sm font-bold">
-                  {cart.items.reduce((s, i) => s + i.quantity, 0)} item(s) · Pay at store{' '}
-                  {formatInr(cartFoodSubtotalPaise)}
+                  {cart.items.reduce((s, i) => s + i.quantity, 0)} item(s) ·{' '}
+                  {t(locale, 'foodShort')} {formatInr(cartTotals.foodSubtotalPaise)} +{' '}
+                  {t(locale, 'feeShort')}{' '}
+                  {formatInr(cartTotals.platformFeePaise + cartTotals.platformFeeTaxPaise)}
                 </div>
               </div>
             </div>
             <div className="text-sm font-extrabold">
-              Fee {formatInr(cartFeeBreakdown.payNowPaise)} →
+              {t(locale, 'payLabel')} {formatInr(cartTotals.totalPayablePaise)} →
             </div>
           </button>
         </div>
@@ -573,33 +604,23 @@ export function DiscoverPage() {
             <h2 className="mt-3 text-lg font-extrabold text-stone-900">{detail.title}</h2>
             <p className="mt-1 text-sm text-stone-600">{detail.description}</p>
 
-            {/* Transparent Reservation-Fee Breakdown */}
+            {/* Transparent Prepay Breakdown */}
             {(() => {
-              const bd = calculateReservationFee(
+              const bd = calculateOrderTotals(
                 detail.discountedPricePaise * detailQty,
                 detail.feeRule ?? feeRule,
               );
               return (
-                <div className="mt-3 space-y-1 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs">
-                  <div className="flex justify-between">
-                    <span>Food price payable at merchant:</span>
-                    <strong>{formatInr(bd.foodSubtotalPaise)}</strong>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Dezzlr reservation fee:</span>
-                    <strong>{formatInr(bd.reservationFeePaise)}</strong>
-                  </div>
-                  <div className="flex justify-between border-t border-emerald-200 pt-1 text-sm font-extrabold text-emerald-950">
-                    <span>Pay now:</span>
-                    <span>{formatInr(bd.payNowPaise)}</span>
-                  </div>
-                  <div className="flex justify-between font-bold text-amber-900">
-                    <span>Pay at pickup:</span>
-                    <span>{formatInr(bd.payAtPickupPaise)}</span>
-                  </div>
-                  <p className="pt-1 text-[11px] text-emerald-800">
-                    Dezzlr collects ONLY the reservation fee online. Food value is paid
-                    directly to the merchant (UPI / Cash) when you pick up.
+                <div className="mt-3 space-y-1.5">
+                  <PricingBreakdown
+                    foodSubtotalPaise={bd.foodSubtotalPaise}
+                    platformFeePaise={bd.platformFeePaise}
+                    platformFeeTaxPaise={bd.platformFeeTaxPaise}
+                    totalPayablePaise={bd.totalPayablePaise}
+                    locale={locale}
+                  />
+                  <p className="px-1 text-[11px] font-medium text-emerald-800">
+                    {t(locale, 'prepaidOnlineSummary')}
                   </p>
                 </div>
               );
@@ -658,7 +679,7 @@ export function DiscoverPage() {
                 onClick={() => handleAddItem(detail, detailQty)}
                 className="flex-1 rounded-xl bg-emerald-800 py-2.5 text-sm font-bold text-white hover:bg-emerald-700"
               >
-                Add to Reservation
+                {t(locale, 'addToReservation')}
               </button>
             </div>
           </div>
@@ -719,11 +740,11 @@ export function DiscoverPage() {
 
       {cartOpen && cart && (
         <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/50 sm:items-center">
-          <div className="w-full max-w-md rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl">
+          <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl">
             <div className="flex items-center justify-between border-b border-stone-200 pb-3">
               <div>
                 <h3 className="text-base font-extrabold text-stone-900">
-                  Reservation Summary
+                  {t(locale, 'reservationSummary')}
                 </h3>
                 <p className="text-xs text-stone-500">
                   {cart.businessName} · {cart.locationName}
@@ -731,7 +752,11 @@ export function DiscoverPage() {
               </div>
               <button
                 type="button"
-                onClick={() => setCartOpen(false)}
+                onClick={() => {
+                  setCartOpen(false);
+                  setPhoneGateOpen(false);
+                  setReserveError('');
+                }}
                 className="rounded-full bg-stone-100 p-1.5"
               >
                 <X className="h-4 w-4" />
@@ -747,7 +772,7 @@ export function DiscoverPage() {
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-semibold">{item.title}</div>
                     <div className="text-xs text-stone-600">
-                      {formatInr(item.unitDiscountedPaise)} payable at store
+                      {formatInr(item.unitDiscountedPaise)} {t(locale, 'eachLabel')}
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -771,37 +796,57 @@ export function DiscoverPage() {
               ))}
             </div>
 
-            <div className="mt-3 space-y-1 rounded-xl bg-emerald-50 p-3 text-xs">
-              <div className="flex justify-between">
-                <span>Food price payable at merchant:</span>
-                <strong>{formatInr(cartFeeBreakdown.foodSubtotalPaise)}</strong>
-              </div>
-              <div className="flex justify-between">
-                <span>Dezzlr reservation fee:</span>
-                <strong>{formatInr(cartFeeBreakdown.reservationFeePaise)}</strong>
-              </div>
-              <div className="flex justify-between border-t border-emerald-200 pt-1 text-sm font-extrabold text-emerald-950">
-                <span>Pay now (Dezzlr fee):</span>
-                <span>{formatInr(cartFeeBreakdown.payNowPaise)}</span>
-              </div>
-              <div className="flex justify-between font-bold text-amber-900">
-                <span>Pay at pickup (to merchant):</span>
-                <span>{formatInr(cartFeeBreakdown.payAtPickupPaise)}</span>
-              </div>
+            <PricingBreakdown
+              className="mt-3"
+              foodSubtotalPaise={cartTotals.foodSubtotalPaise}
+              platformFeePaise={cartTotals.platformFeePaise}
+              platformFeeTaxPaise={cartTotals.platformFeeTaxPaise}
+              totalPayablePaise={cartTotals.totalPayablePaise}
+              locale={locale}
+            />
+
+            <div className="mt-3">
+              <PolicyNotice locale={locale} publicConfig={publicConfig} />
             </div>
 
-            <button
-              type="button"
-              disabled={reserving}
-              onClick={handleReserve}
-              className="mt-4 w-full rounded-xl bg-emerald-800 py-3 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
-            >
-              {session
-                ? reserving
-                  ? 'Locking Inventory...'
-                  : `Lock Hold & Pay Now (${formatInr(cartFeeBreakdown.payNowPaise)})`
-                : 'Sign In to Reserve'}
-            </button>
+            {reserveError && (
+              <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {reserveError}
+              </div>
+            )}
+
+            {phoneGateOpen && session ? (
+              <PhoneVerificationGate
+                initialPhone={session.user.phone}
+                locale={locale}
+                onCancel={() => setPhoneGateOpen(false)}
+                onVerified={async (verifiedPhone) => {
+                  setSession({
+                    ...session,
+                    user: {
+                      ...session.user,
+                      phone: verifiedPhone,
+                      phoneVerified: true,
+                    },
+                  });
+                  setPhoneGateOpen(false);
+                  await handleReserve();
+                }}
+              />
+            ) : (
+              <button
+                type="button"
+                disabled={reserving}
+                onClick={handleReserve}
+                className="mt-4 w-full rounded-xl bg-emerald-800 py-3 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {session
+                  ? reserving
+                    ? t(locale, 'lockingInventory')
+                    : `${t(locale, 'reserveAndPayNow')} (${formatInr(cartTotals.totalPayablePaise)})`
+                  : t(locale, 'signInToReserve')}
+              </button>
+            )}
           </div>
         </div>
       )}
