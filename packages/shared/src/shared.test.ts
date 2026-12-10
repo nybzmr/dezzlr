@@ -85,15 +85,18 @@ test('createListingSchema rejects discountedPrice >= originalPrice and missing f
   assert.equal(bad.success, false);
 });
 
-test('confirmQrCollectionSchema requires direct payment & handover confirmations', () => {
+test('confirmQrCollectionSchema requires food handover confirmation', () => {
   const missingConfirm = confirmQrCollectionSchema.safeParse({
     pickupCode: 'ABC123',
-    offlinePaymentMethod: 'UPI',
-    confirmedAmountPaise: 15000,
-    paymentReceivedConfirmed: false,
-    foodHandedOverConfirmed: true,
+    foodHandedOverConfirmed: false,
   });
   assert.equal(missingConfirm.success, false);
+
+  const valid = confirmQrCollectionSchema.safeParse({
+    pickupCode: 'ABC123',
+    foodHandedOverConfirmed: true,
+  });
+  assert.equal(valid.success, true);
 });
 
 test('calculateOrderTotals computes prepay totals with rounding boundaries and min/max clamps', () => {

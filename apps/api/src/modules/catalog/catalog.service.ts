@@ -276,6 +276,46 @@ export class CatalogService {
       const reservedQty = Number(existing.reserved_qty);
       const collectedQty = Number(existing.collected_qty);
       const totalQty = input.totalQty ?? Number(existing.total_qty);
+
+      const [paidOrderRows] = await conn.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS cnt
+         FROM order_items oi
+         JOIN orders o ON o.id = oi.order_id
+         WHERE oi.listing_id = ? AND o.status = 'CONFIRMED'`,
+        [listingId],
+      );
+      const hasPaidOrders = Number(paidOrderRows[0]?.cnt ?? 0) > 0;
+      if (hasPaidOrders) {
+        const existingPickupStartMs = new Date(existing.pickup_start).getTime();
+        const existingPickupEndMs = new Date(existing.pickup_end).getTime();
+        const existingBestBeforeMs = new Date(existing.best_before).getTime();
+        const normalizedEq = (a: string[], b: string[]) => {
+          const sa = [...a].map((x) => x.trim()).sort();
+          const sb = [...b].map((x) => x.trim()).sort();
+          return sa.length === sb.length && sa.every((v, idx) => v === sb[idx]);
+        };
+        const allergensChanged =
+          input.allergens !== undefined &&
+          !normalizedEq(input.allergens, parseJsonArray(existing.allergens_json));
+        const dietaryTagsChanged =
+          input.dietaryTags !== undefined &&
+          !normalizedEq(input.dietaryTags, parseJsonArray(existing.dietary_tags_json));
+
+        if (
+          pickupEnd.getTime() < existingPickupEndMs ||
+          pickupStart.getTime() > existingPickupStartMs ||
+          bestBefore.getTime() < existingBestBeforeMs ||
+          allergensChanged ||
+          dietaryTagsChanged ||
+          totalQty < reservedQty + collectedQty
+        ) {
+          throw Errors.conflict(
+            'LISTING_HAS_PAID_ORDERS',
+            'Cannot shorten pickup window, move best-before earlier, alter allergens/dietary tags, or reduce totalQty below committed units while CONFIRMED orders exist',
+          );
+        }
+      }
+
       if (totalQty < reservedQty + collectedQty) {
         throw Errors.conflict(
           'INVALID_INVENTORY_TOTAL',
@@ -376,6 +416,21 @@ export class CatalogService {
       }
       if (targetStatus === 'ACTIVE') {
         this.assertMerchantComplianceForActive(existing);
+      }
+      if (targetStatus === 'WITHDRAWN') {
+        const [paidOrderRows] = await conn.query<RowDataPacket[]>(
+          `SELECT COUNT(*) AS cnt
+           FROM order_items oi
+           JOIN orders o ON o.id = oi.order_id
+           WHERE oi.listing_id = ? AND o.status = 'CONFIRMED'`,
+          [listingId],
+        );
+        if (Number(paidOrderRows[0]?.cnt ?? 0) > 0) {
+          throw Errors.conflict(
+            'LISTING_HAS_PAID_ORDERS',
+            'Cannot withdraw a listing with active CONFIRMED orders. Please cancel those orders first so customers receive a full refund.',
+          );
+        }
       }
 
       const finalStatus =

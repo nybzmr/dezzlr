@@ -9,6 +9,8 @@ import { RowDataPacket } from 'mysql2/promise';
 import { AppConfig } from '../../config/env';
 import { APP_CONFIG, DatabaseService } from '../../database/database.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { DETECT_NO_SHOWS_DEDUPE_KEY } from '../no-show/no-show.jobs';
+import { NoShowService } from '../no-show/no-show.service';
 import { ObservabilityService } from '../observability/observability.service';
 import { PaymentsService } from '../payments/payments.service';
 import { RefundsService } from '../payments/refunds.service';
@@ -26,6 +28,7 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
     @Inject(ReservationsService) private readonly reservations: ReservationsService,
     @Inject(PaymentsService) private readonly payments: PaymentsService,
     @Inject(RefundsService) private readonly refunds: RefundsService,
+    @Inject(NoShowService) private readonly noShows: NoShowService,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(ObservabilityService) private readonly obs: ObservabilityService,
   ) {}
@@ -36,6 +39,12 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
     }
     await this.ensureReconcileGatewayJobScheduled().catch((err) => {
       this.obs.log('error', 'reconcile_gateway_seed_error', {
+        workerId: this.workerId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+    await this.ensureDetectNoShowsJobScheduled().catch((err) => {
+      this.obs.log('error', 'detect_no_shows_seed_error', {
         workerId: this.workerId,
         error: err instanceof Error ? err.message : String(err),
       });
@@ -71,6 +80,30 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
       `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
        VALUES (?, 'RECONCILE_GATEWAY', 'reconcile-gateway', '{}', 'PENDING', NOW(3))`,
       [crypto.randomUUID()],
+    );
+  }
+
+  async ensureDetectNoShowsJobScheduled(): Promise<void> {
+    const existing = await this.db.query<RowDataPacket[]>(
+      `SELECT id FROM background_jobs
+       WHERE job_type = 'DETECT_NO_SHOWS'
+         AND status IN ('PENDING', 'PROCESSING')
+       LIMIT 1`,
+    );
+    if (existing.length > 0) {
+      return;
+    }
+    await this.db.execute(
+      `UPDATE background_jobs
+       SET dedupe_key = NULL
+       WHERE dedupe_key = ?
+         AND status NOT IN ('PENDING', 'PROCESSING')`,
+      [DETECT_NO_SHOWS_DEDUPE_KEY],
+    );
+    await this.db.execute(
+      `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
+       VALUES (?, 'DETECT_NO_SHOWS', ?, '{}', 'PENDING', NOW(3))`,
+      [crypto.randomUUID(), DETECT_NO_SHOWS_DEDUPE_KEY],
     );
   }
 
@@ -252,6 +285,35 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
         body: `Your pickup window ends soon! Show QR/code ${order.pickup_code} at the store counter.`,
         metadata: { orderId: String(payload.orderId), pickupCode: order.pickup_code },
       });
+      return;
+    }
+    if (jobType === 'DETECT_NO_SHOWS') {
+      await this.noShows.detectAndMarkNoShows(50);
+      await this.db.execute(
+        `UPDATE background_jobs
+         SET dedupe_key = NULL
+         WHERE dedupe_key = ?`,
+        [DETECT_NO_SHOWS_DEDUPE_KEY],
+      );
+      await this.db.execute(
+        `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
+         VALUES (?, 'DETECT_NO_SHOWS', ?, '{}', 'PENDING', DATE_ADD(NOW(3), INTERVAL 60 SECOND))`,
+        [crypto.randomUUID(), DETECT_NO_SHOWS_DEDUPE_KEY],
+      );
+      return;
+    }
+    if (jobType === 'SELLER_DECISION_REMINDER') {
+      if (!payload.orderId) {
+        throw new Error('SELLER_DECISION_REMINDER missing orderId');
+      }
+      await this.noShows.processDecisionReminder(String(payload.orderId));
+      return;
+    }
+    if (jobType === 'SELLER_DECISION_TIMEOUT') {
+      if (!payload.orderId) {
+        throw new Error('SELLER_DECISION_TIMEOUT missing orderId');
+      }
+      await this.noShows.processDecisionTimeout(String(payload.orderId));
       return;
     }
 

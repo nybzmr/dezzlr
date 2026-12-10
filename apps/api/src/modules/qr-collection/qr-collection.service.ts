@@ -44,19 +44,22 @@ export class QrCollectionService {
     return decoded;
   }
 
-  private assertPickupWindowValid(items: RowDataPacket[]): void {
-    if (items.length === 0) return;
-    const minPickupStartMs = Math.min(
-      ...items.map((i) => new Date(i.pickup_start).getTime()),
-    );
-    const maxPickupEndMs = Math.max(
-      ...items.map((i) => new Date(i.pickup_end).getTime()),
-    );
+  private assertPickupWindowValid(order: RowDataPacket, items: RowDataPacket[]): void {
+    const startMs = order.pickup_slot_start
+      ? new Date(order.pickup_slot_start).getTime()
+      : items.length > 0
+        ? Math.min(...items.map((i) => new Date(i.pickup_start).getTime()))
+        : Date.now();
+    const endMs = order.pickup_slot_end
+      ? new Date(order.pickup_slot_end).getTime()
+      : items.length > 0
+        ? Math.max(...items.map((i) => new Date(i.pickup_end).getTime()))
+        : Date.now();
     const nowMs = Date.now();
     const earliestAllowed =
-      minPickupStartMs - this.config.QR_EARLY_PICKUP_MINUTES * 60_000;
+      startMs - this.config.QR_EARLY_PICKUP_MINUTES * 60_000;
     const latestAllowed =
-      maxPickupEndMs + this.config.QR_LATE_GRACE_MINUTES * 60_000;
+      endMs + this.config.QR_LATE_GRACE_MINUTES * 60_000;
     if (nowMs < earliestAllowed || nowMs > latestAllowed) {
       throw Errors.conflict(
         'OUTSIDE_PICKUP_WINDOW',
@@ -148,9 +151,14 @@ export class QrCollectionService {
       [order.id],
     );
 
-    this.assertPickupWindowValid(items);
+    this.assertPickupWindowValid(order, items);
 
-    const foodDuePaise = Number(order.food_subtotal_paise || order.subtotal_paise);
+    const foodSubtotalPaise = Number(order.food_subtotal_paise || order.subtotal_paise);
+    const platformFeePaise = Number(
+      order.platform_fee_paise ||
+        Number(order.reservation_fee_paise) + Number(order.reservation_fee_tax_paise),
+    );
+    const amountChargedPaise = Number(order.amount_charged_paise || order.total_paise);
 
     return {
       orderId: String(order.id),
@@ -159,10 +167,16 @@ export class QrCollectionService {
       locationName: String(order.location_name),
       customerName: String(order.customer_name),
       customerPhone: order.customer_phone ? String(order.customer_phone) : null,
-      foodPayableAtMerchantPaise: foodDuePaise,
+      prepaid: true,
+      paymentStatusLabel: 'Prepaid, hand over',
+      foodSubtotalPaise,
+      platformFeePaise,
+      amountChargedPaise,
       reservationFeePaidPaise: Number(order.reservation_fee_paise) + Number(order.reservation_fee_tax_paise),
       dezzlrReceiptNumber: order.dezzlr_receipt_number,
       pickupCode: order.pickup_code,
+      pickupSlotStart: order.pickup_slot_start ? new Date(order.pickup_slot_start).toISOString() : null,
+      pickupSlotEnd: order.pickup_slot_end ? new Date(order.pickup_slot_end).toISOString() : null,
       items: items.map((i) => ({
         listingId: String(i.listing_id),
         title: String(i.title_snapshot),
@@ -177,7 +191,7 @@ export class QrCollectionService {
   }
 
   /**
-   * Step 2 at counter: atomically verify QR + record merchant-confirmed direct food payment & handover.
+   * Step 2 at counter: atomically verify QR + confirm handover of prepaid order.
    */
   async verifyAndCollect(
     user: AuthUser,
@@ -197,7 +211,7 @@ export class QrCollectionService {
         : `SELECT o.*, u.full_name AS customer_name
            FROM orders o
            JOIN users u ON u.id = o.customer_id
-           WHERE o.merchant_id = ? AND o.pickup_code = ? AND o.status IN ('CONFIRMED', 'COLLECTED')
+           WHERE o.merchant_id = ? AND o.pickup_code = ? AND o.status IN ('CONFIRMED', 'COLLECTED', 'NO_SHOW')
            ORDER BY o.created_at DESC
            LIMIT 1
            FOR UPDATE`;
@@ -272,7 +286,7 @@ export class QrCollectionService {
         [order.id],
       );
 
-      this.assertPickupWindowValid(items);
+      this.assertPickupWindowValid(order, items);
 
       if (items.length > 0) {
         const listingIds = items.map((i) => String(i.listing_id));
@@ -298,41 +312,22 @@ export class QrCollectionService {
       await conn.execute(
         `UPDATE orders
          SET status = 'COLLECTED',
-             merchant_payment_status = 'CONFIRMED_BY_MERCHANT',
-             merchant_confirmed_amount_paise = ?,
-             merchant_confirmed_payment_method = ?,
-             merchant_payment_ref = ?,
-             merchant_payment_confirmed_at = ?,
-             merchant_payment_confirmed_by = ?,
+             settlement_outcome = 'COLLECTED',
              food_handed_over_at = ?,
              collected_at = ?,
              collected_by_user_id = ?
          WHERE id = ? AND status = 'CONFIRMED'`,
-        [
-          input.confirmedAmountPaise,
-          input.offlinePaymentMethod,
-          input.paymentReference ?? null,
-          now,
-          user.id,
-          now,
-          now,
-          user.id,
-          order.id,
-        ],
+        [now, now, user.id, order.id],
       );
 
       await conn.execute(
         `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason, metadata_json)
-         VALUES (?, ?, 'CONFIRMED', 'COLLECTED', 'MERCHANT', ?, 'QR verified, merchant confirmed offline food payment & handover', ?)`,
+         VALUES (?, ?, 'CONFIRMED', 'COLLECTED', 'MERCHANT', ?, 'QR verified, merchant confirmed prepaid food handover', ?)`,
         [
           crypto.randomUUID(),
           order.id,
           user.id,
-          JSON.stringify({
-            offlinePaymentMethod: input.offlinePaymentMethod,
-            confirmedAmountPaise: input.confirmedAmountPaise,
-            paymentReference: input.paymentReference ?? null,
-          }),
+          JSON.stringify({ collectedBy: user.id }),
         ],
       );
 
@@ -341,7 +336,7 @@ export class QrCollectionService {
           userId: String(order.customer_id),
           type: 'ORDER_COLLECTED',
           title: `Pickup complete (${order.order_number})!`,
-          body: 'Enjoy your rescued food! Merchant confirmed direct pickup payment. Rate your experience in Orders.',
+          body: 'Enjoy your rescued food! Pickup handover confirmed. Rate your experience in Orders.',
           metadata: { orderId: order.id },
         },
         conn,
@@ -366,12 +361,10 @@ export class QrCollectionService {
           action: 'ORDER_QR_COLLECTED',
           entityType: 'order',
           entityId: String(order.id),
-          before: { status: 'CONFIRMED', merchantPaymentStatus: 'UNPAID' },
+          before: { status: 'CONFIRMED' },
           after: {
             status: 'COLLECTED',
-            merchantPaymentStatus: 'CONFIRMED_BY_MERCHANT',
-            offlinePaymentMethod: input.offlinePaymentMethod,
-            confirmedAmountPaise: input.confirmedAmountPaise,
+            settlementOutcome: 'COLLECTED',
             collectedBy: user.id,
           },
           ipAddress: meta?.ip,
@@ -382,18 +375,25 @@ export class QrCollectionService {
 
       this.obs.inc('dezzlr_qr_collected_total');
 
+      const foodSubtotalPaise = Number(order.food_subtotal_paise || order.subtotal_paise);
+      const platformFeePaise = Number(
+        order.platform_fee_paise ||
+          Number(order.reservation_fee_paise) + Number(order.reservation_fee_tax_paise),
+      );
+      const amountChargedPaise = Number(order.amount_charged_paise || order.total_paise);
+
       return {
         orderId: String(order.id),
         orderNumber: String(order.order_number),
         status: 'COLLECTED',
-        merchantPaymentStatus: 'CONFIRMED_BY_MERCHANT',
-        offlinePaymentMethod: input.offlinePaymentMethod,
-        merchantConfirmedAmountPaise: input.confirmedAmountPaise,
-        paymentVerificationNote:
-          'Payment confirmation recorded by authorized merchant staff (offline direct settlement; not independently bank-verified by Dezzlr).',
+        settlementOutcome: 'COLLECTED',
+        prepaid: true,
+        paymentStatusLabel: 'Prepaid, hand over',
         collectedAt: now.toISOString(),
         customerName: String(order.customer_name),
-        foodPayableAtMerchantPaise: Number(order.food_subtotal_paise || order.subtotal_paise),
+        foodSubtotalPaise,
+        platformFeePaise,
+        amountChargedPaise,
         reservationFeePaidPaise:
           Number(order.reservation_fee_paise) + Number(order.reservation_fee_tax_paise),
         items: items.map((i) => ({

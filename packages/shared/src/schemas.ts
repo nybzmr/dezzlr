@@ -187,11 +187,7 @@ export const confirmQrCollectionSchema = z
   .object({
     qrToken: z.string().min(10).optional(),
     pickupCode: z.string().trim().min(6).max(12).optional(),
-    offlinePaymentMethod: z.enum(OFFLINE_PAYMENT_METHODS),
-    confirmedAmountPaise: z.number().int().min(0).max(500_000_00),
-    paymentReceivedConfirmed: z.literal(true),
     foodHandedOverConfirmed: z.literal(true),
-    paymentReference: z.string().trim().max(120).optional(),
   })
   .refine((v) => Boolean(v.qrToken || v.pickupCode), {
     message: 'Either qrToken or pickupCode is required',

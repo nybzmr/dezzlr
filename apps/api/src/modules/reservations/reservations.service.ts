@@ -14,6 +14,7 @@ import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../auth/auth.types';
 import { MerchantsService } from '../merchants/merchants.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { scheduleSellerDecisionJobsInTx } from '../no-show/no-show.jobs';
 import { ObservabilityService } from '../observability/observability.service';
 import { RefundsService } from '../payments/refunds.service';
 import { PlatformSettingsService } from '../platform/platform-settings.service';
@@ -585,6 +586,29 @@ export class ReservationsService {
           reason: 'Customer cancelled before refund cutoff',
           actor: { id: customerId, role: 'CUSTOMER' },
         });
+      } else {
+        const now = new Date();
+        const pickupEndGraceMs =
+          (order.pickup_slot_end
+            ? new Date(order.pickup_slot_end).getTime()
+            : now.getTime()) +
+          this.config.QR_LATE_GRACE_MINUTES * 60_000;
+        const deadlineBaseMs = Math.max(now.getTime(), pickupEndGraceMs);
+        const sellerDecisionDeadlineAt = new Date(
+          deadlineBaseMs + currentSettings.sellerDecisionHours * 3600_000,
+        );
+        await conn.execute(
+          `UPDATE orders
+           SET no_show_at = ?,
+               seller_decision = 'PENDING',
+               seller_decision_deadline_at = ?
+           WHERE id = ?`,
+          [now, sellerDecisionDeadlineAt, orderId],
+        );
+        await scheduleSellerDecisionJobsInTx(conn, {
+          orderId,
+          deadlineAt: sellerDecisionDeadlineAt,
+        });
       }
 
       await this.notifications.enqueueNotifyUserJob(
@@ -947,6 +971,33 @@ export class ReservationsService {
         ? Number(o.amount_charged_paise)
         : totalPayablePaise;
     const refundedPaise = Number(o.refunded_paise ?? 0);
+    const feeTotalPaise = platformFeePaise + platformFeeTaxPaise;
+    const settlementOutcome = o.settlement_outcome
+      ? String(o.settlement_outcome)
+      : null;
+    const hasNoShow = Boolean(
+      o.no_show_at ||
+        o.seller_decision ||
+        status === 'NO_SHOW' ||
+        status === 'NO_SHOW_FORFEITED' ||
+        settlementOutcome === 'FORFEITED_TO_MERCHANT' ||
+        settlementOutcome === 'REFUNDED_FOOD',
+    );
+    const noShow = hasNoShow
+      ? {
+          state: status,
+          deadlineAt: o.seller_decision_deadline_at
+            ? new Date(o.seller_decision_deadline_at).toISOString()
+            : null,
+          decision: o.seller_decision ? String(o.seller_decision) : null,
+          refundedPaise,
+          settlementOutcome,
+          platformFeeRetainedPaise:
+            settlementOutcome === 'REFUNDED_FULL' || refundedPaise >= amountChargedPaise
+              ? 0
+              : Math.min(feeTotalPaise, Math.max(0, amountChargedPaise - refundedPaise)),
+        }
+      : null;
 
     return {
       id: String(o.id),
@@ -1009,6 +1060,7 @@ export class ReservationsService {
       collectedAt: o.collected_at,
       cancelledAt: o.cancelled_at,
       cancellationReason: o.cancellation_reason,
+      noShow,
       pickupCode:
         includeQrForCustomer && status === 'CONFIRMED' ? o.pickup_code : null,
       qrToken,

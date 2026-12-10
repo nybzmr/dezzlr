@@ -1,10 +1,11 @@
 import { Module } from '@nestjs/common';
+import { NoShowModule } from '../no-show/no-show.module';
 import { PaymentsModule } from '../payments/payments.module';
 import { ReservationsModule } from '../reservations/reservations.module';
 import { JobsWorkerService } from './jobs-worker.service';
 
 @Module({
-  imports: [ReservationsModule, PaymentsModule],
+  imports: [ReservationsModule, PaymentsModule, NoShowModule],
   providers: [JobsWorkerService],
   exports: [JobsWorkerService],
 })
