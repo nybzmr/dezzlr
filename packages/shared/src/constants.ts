@@ -221,3 +221,19 @@ export type JobType = (typeof JOB_TYPES)[number];
 
 export const SUPPORTED_LOCALES = ['en', 'hi'] as const;
 export type SupportedLocale = (typeof SUPPORTED_LOCALES)[number];
+
+export const PAYABLE_STATUSES = [
+  'PENDING_HOLD',
+  'ELIGIBLE',
+  'HELD_DISPUTE',
+  'BATCHED',
+  'PAID',
+  'VOID',
+] as const;
+export type PayableStatus = (typeof PAYABLE_STATUSES)[number];
+
+export const PAYOUT_BATCH_STATUSES = ['DRAFT', 'EXPORTED', 'PAID'] as const;
+export type PayoutBatchStatus = (typeof PAYOUT_BATCH_STATUSES)[number];
+
+export const PAYOUT_METHODS = ['UPI', 'BANK'] as const;
+export type PayoutMethod = (typeof PAYOUT_METHODS)[number];

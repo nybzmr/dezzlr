@@ -167,12 +167,4 @@ export class AdminController {
   listAuditLogs() {
     return this.admin.listAuditLogs();
   }
-
-  /**
-   * @deprecated Returns 410 Gone under reservation-fee business model.
-   */
-  @Post('settlements/generate')
-  generateSettlements() {
-    return this.admin.generateSettlementsDeprecated();
-  }
 }

@@ -155,12 +155,4 @@ export class MerchantsController {
   getAnalytics(@CurrentUser() user: AuthUser) {
     return this.merchantsService.getAnalytics(user);
   }
-
-  /**
-   * @deprecated Food-order settlements have been retired under the reservation-fee business model.
-   */
-  @Get('settlements')
-  getSettlements(@CurrentUser() user: AuthUser) {
-    return this.merchantsService.getHistoricalSettlementsDeprecated(user);
-  }
 }

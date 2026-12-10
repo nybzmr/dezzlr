@@ -14,6 +14,8 @@ import { NoShowService } from '../no-show/no-show.service';
 import { ObservabilityService } from '../observability/observability.service';
 import { PaymentsService } from '../payments/payments.service';
 import { RefundsService } from '../payments/refunds.service';
+import { PAYOUT_ELIGIBILITY_DEDUPE_KEY } from '../payouts/payouts.jobs';
+import { PayoutsService } from '../payouts/payouts.service';
 import { ReservationsService } from '../reservations/reservations.service';
 
 @Injectable()
@@ -29,6 +31,7 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
     @Inject(PaymentsService) private readonly payments: PaymentsService,
     @Inject(RefundsService) private readonly refunds: RefundsService,
     @Inject(NoShowService) private readonly noShows: NoShowService,
+    @Inject(PayoutsService) private readonly payouts: PayoutsService,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(ObservabilityService) private readonly obs: ObservabilityService,
   ) {}
@@ -45,6 +48,12 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
     });
     await this.ensureDetectNoShowsJobScheduled().catch((err) => {
       this.obs.log('error', 'detect_no_shows_seed_error', {
+        workerId: this.workerId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+    await this.ensurePayoutEligibilityJobScheduled().catch((err) => {
+      this.obs.log('error', 'payout_eligibility_seed_error', {
         workerId: this.workerId,
         error: err instanceof Error ? err.message : String(err),
       });
@@ -104,6 +113,30 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
       `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
        VALUES (?, 'DETECT_NO_SHOWS', ?, '{}', 'PENDING', NOW(3))`,
       [crypto.randomUUID(), DETECT_NO_SHOWS_DEDUPE_KEY],
+    );
+  }
+
+  async ensurePayoutEligibilityJobScheduled(): Promise<void> {
+    const existing = await this.db.query<RowDataPacket[]>(
+      `SELECT id FROM background_jobs
+       WHERE job_type = 'PAYOUT_ELIGIBILITY'
+         AND status IN ('PENDING', 'PROCESSING')
+       LIMIT 1`,
+    );
+    if (existing.length > 0) {
+      return;
+    }
+    await this.db.execute(
+      `UPDATE background_jobs
+       SET dedupe_key = NULL
+       WHERE dedupe_key = ?
+         AND status NOT IN ('PENDING', 'PROCESSING')`,
+      [PAYOUT_ELIGIBILITY_DEDUPE_KEY],
+    );
+    await this.db.execute(
+      `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
+       VALUES (?, 'PAYOUT_ELIGIBILITY', ?, '{}', 'PENDING', NOW(3))`,
+      [crypto.randomUUID(), PAYOUT_ELIGIBILITY_DEDUPE_KEY],
     );
   }
 
@@ -314,6 +347,21 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
         throw new Error('SELLER_DECISION_TIMEOUT missing orderId');
       }
       await this.noShows.processDecisionTimeout(String(payload.orderId));
+      return;
+    }
+    if (jobType === 'PAYOUT_ELIGIBILITY') {
+      await this.payouts.processPayoutEligibilityPass();
+      await this.db.execute(
+        `UPDATE background_jobs
+         SET dedupe_key = NULL
+         WHERE dedupe_key = ?`,
+        [PAYOUT_ELIGIBILITY_DEDUPE_KEY],
+      );
+      await this.db.execute(
+        `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
+         VALUES (?, 'PAYOUT_ELIGIBILITY', ?, '{}', 'PENDING', DATE_ADD(NOW(3), INTERVAL 10 MINUTE))`,
+        [crypto.randomUUID(), PAYOUT_ELIGIBILITY_DEDUPE_KEY],
+      );
       return;
     }
 

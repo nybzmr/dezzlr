@@ -15,6 +15,7 @@ import { GlobalExceptionFilter } from './modules/observability/http-exception.fi
 import { ObservabilityModule } from './modules/observability/observability.module';
 import { RequestContextMiddleware } from './modules/observability/request-context.middleware';
 import { PaymentsModule } from './modules/payments/payments.module';
+import { PayoutsModule } from './modules/payouts/payouts.module';
 import { PlatformModule } from './modules/platform/platform.module';
 import { QrCollectionModule } from './modules/qr-collection/qr-collection.module';
 import { ReservationsModule } from './modules/reservations/reservations.module';
@@ -36,6 +37,7 @@ import { SupportModule } from './modules/support/support.module';
     PaymentsModule,
     QrCollectionModule,
     NoShowModule,
+    PayoutsModule,
     JobsModule,
     ReviewsModule,
     SupportModule,

@@ -532,32 +532,4 @@ export class MerchantsService {
       })),
     };
   }
-
-  /**
-   * Deprecated food-order settlement endpoint retained read-only for historical records.
-   */
-  async getHistoricalSettlementsDeprecated(user: AuthUser) {
-    const merchantId = await this.resolveMerchantIdForUser(user);
-    const settlementRows = await this.db.query<RowDataPacket[]>(
-      'SELECT * FROM merchant_settlements WHERE merchant_id = ? ORDER BY created_at DESC',
-      [merchantId],
-    );
-
-    return {
-      deprecated: true,
-      notice:
-        'Food-order settlements are retired. Customers pay food amounts directly to merchants at pickup; Dezzlr collects only its reservation fee.',
-      historicalSettlements: settlementRows.map((s) => ({
-        id: s.id,
-        periodStart: s.period_start,
-        periodEnd: s.period_end,
-        grossSalesPaise: Number(s.gross_sales_paise),
-        netPayoutPaise: Number(s.net_payout_paise),
-        orderCount: Number(s.order_count),
-        status: s.status,
-        payoutReference: s.payout_reference,
-        settledAt: s.settled_at,
-      })),
-    };
-  }
 }

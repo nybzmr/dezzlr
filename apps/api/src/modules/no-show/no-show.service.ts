@@ -11,6 +11,7 @@ import { MerchantsService } from '../merchants/merchants.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ObservabilityService } from '../observability/observability.service';
 import { RefundsService } from '../payments/refunds.service';
+import { PayoutsService } from '../payouts/payouts.service';
 import { PlatformSettingsService } from '../platform/platform-settings.service';
 import { scheduleSellerDecisionJobsInTx } from './no-show.jobs';
 
@@ -35,6 +36,7 @@ export class NoShowService {
     @Inject(MerchantsService) private readonly merchants: MerchantsService,
     @Inject(forwardRef(() => RefundsService))
     private readonly refunds: RefundsService,
+    @Inject(PayoutsService) private readonly payouts: PayoutsService,
     @Inject(PlatformSettingsService)
     private readonly platformSettings: PlatformSettingsService,
     @Inject(NotificationsService)
@@ -74,6 +76,7 @@ export class NoShowService {
     orderId: string,
     sellerDecisionHours: number,
   ): Promise<boolean> {
+    const currentSettings = await this.platformSettings.getSettings();
     return this.db.withTransaction(async (conn) => {
       const [orderRows] = await conn.query<RowDataPacket[]>(
         'SELECT * FROM orders WHERE id = ? FOR UPDATE SKIP LOCKED',
@@ -347,6 +350,7 @@ export class NoShowService {
       }
     }
 
+    const currentSettings = await this.platformSettings.getSettings();
     return this.db.withTransaction(async (conn) => {
       const [rows] = await conn.query<RowDataPacket[]>(
         'SELECT * FROM orders WHERE id = ? FOR UPDATE',
@@ -419,6 +423,7 @@ export class NoShowService {
           role: user.role,
           eventActorType: 'MERCHANT',
         },
+        currentSettings.payoutHoldHours,
         meta,
       );
     });
@@ -462,6 +467,7 @@ export class NoShowService {
     const defaultOutcome: 'RESOLD' | 'UNSOLD' =
       settings.noShowDefaultOutcome === 'KEEP_FOR_MERCHANT' ? 'UNSOLD' : 'RESOLD';
 
+    const currentSettings = await this.platformSettings.getSettings();
     return this.db.withTransaction(async (conn) => {
       const [rows] = await conn.query<RowDataPacket[]>(
         'SELECT * FROM orders WHERE id = ? FOR UPDATE',
@@ -491,6 +497,7 @@ export class NoShowService {
           role: 'SYSTEM',
           eventActorType: 'SYSTEM',
         },
+        settings.payoutHoldHours,
       );
 
       return { skipped: false, ...result };
@@ -508,6 +515,7 @@ export class NoShowService {
       role: string;
       eventActorType: 'MERCHANT' | 'SYSTEM';
     },
+    payoutHoldHours: number,
     meta?: { ip?: string; requestId?: string },
   ) {
     const now = new Date();
@@ -631,6 +639,16 @@ export class NoShowService {
        WHERE id = ?`,
       [nextStatus, sellerDecisionValue, now, note, foodSubtotalPaise, orderId],
     );
+
+    await this.payouts.createPayableInTx(conn, {
+      orderId,
+      merchantId: String(order.merchant_id),
+      amountPaise: foodSubtotalPaise,
+      refundedPaise: Number(order.refunded_paise ?? 0),
+      disputeStatus: order.dispute_status ? String(order.dispute_status) : 'NONE',
+      payoutHoldHours,
+      now,
+    });
 
     await conn.execute(
       `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason, metadata_json)

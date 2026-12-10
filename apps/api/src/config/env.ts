@@ -26,6 +26,17 @@ const PLACEHOLDER_TOKENS = [
   'placeholder',
 ];
 
+const DEV_DEFAULT_PAYOUT_DATA_KEY = Buffer.from(
+  'dev-only-payout-key-change-prod!',
+  'utf8',
+).toString('base64');
+
+function isValidBase64Key32(val: string): boolean {
+  const trimmed = val.trim();
+  if (!trimmed || !/^[A-Za-z0-9+/=]+$/.test(trimmed)) return false;
+  return Buffer.from(trimmed, 'base64').length === 32;
+}
+
 function looksLikePlaceholder(val: string): boolean {
   const lower = val.toLowerCase();
   return PLACEHOLDER_TOKENS.some((tok) => lower.includes(tok));
@@ -125,6 +136,13 @@ const envSchema = z
       .string()
       .optional()
       .transform((v) => (v && v.trim().length > 0 ? v : undefined)),
+
+    PAYOUT_DATA_KEY: z
+      .string()
+      .default(DEV_DEFAULT_PAYOUT_DATA_KEY)
+      .refine(isValidBase64Key32, {
+        message: 'PAYOUT_DATA_KEY must be base64 encoding of 32 bytes',
+      }),
   })
   .superRefine((cfg, ctx) => {
     if (cfg.NODE_ENV === 'production') {
@@ -161,6 +179,13 @@ const envSchema = z
           code: z.ZodIssueCode.custom,
           path: ['RAZORPAY_KEY_ID'],
           message: 'Live Razorpay credentials must be configured in production',
+        });
+      }
+      if (cfg.PAYOUT_DATA_KEY === DEV_DEFAULT_PAYOUT_DATA_KEY) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['PAYOUT_DATA_KEY'],
+          message: 'PAYOUT_DATA_KEY (base64 of 32 random bytes) must be set in production',
         });
       }
       if (cfg.CORS_ORIGINS.trim() === '*') {

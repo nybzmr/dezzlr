@@ -53,3 +53,48 @@ export function generatePickupCode(): string {
   }
   return out;
 }
+
+const AES_GCM_IV_BYTES = 12;
+const AES_GCM_TAG_BYTES = 16;
+
+function parseAes256KeyBase64(keyBase64: string): Buffer {
+  const trimmed = keyBase64.trim();
+  if (!trimmed || !/^[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    throw new Error('PAYOUT_DATA_KEY must be a valid base64 string');
+  }
+  const key = Buffer.from(trimmed, 'base64');
+  if (key.length !== 32) {
+    throw new Error('PAYOUT_DATA_KEY must decode to exactly 32 bytes');
+  }
+  return key;
+}
+
+/**
+ * Encrypts a string using AES-256-GCM with a random 12-byte IV.
+ * Output layout: iv (12 bytes) || authTag (16 bytes) || ciphertext.
+ */
+export function encryptField(plaintext: string, keyBase64: string): Buffer {
+  const key = parseAes256KeyBase64(keyBase64);
+  const iv = crypto.randomBytes(AES_GCM_IV_BYTES);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([iv, tag, ciphertext]);
+}
+
+/**
+ * Decrypts a buffer produced by encryptField (iv + tag + ciphertext).
+ */
+export function decryptField(payload: Buffer, keyBase64: string): string {
+  const key = parseAes256KeyBase64(keyBase64);
+  if (!Buffer.isBuffer(payload) || payload.length < AES_GCM_IV_BYTES + AES_GCM_TAG_BYTES) {
+    throw new Error('Encrypted payload is malformed or truncated');
+  }
+  const iv = payload.subarray(0, AES_GCM_IV_BYTES);
+  const tag = payload.subarray(AES_GCM_IV_BYTES, AES_GCM_IV_BYTES + AES_GCM_TAG_BYTES);
+  const ciphertext = payload.subarray(AES_GCM_IV_BYTES + AES_GCM_TAG_BYTES);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(tag);
+  const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  return plaintext.toString('utf8');
+}

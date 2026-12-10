@@ -268,6 +268,76 @@ export const resolveIncidentSchema = z.object({
   blockListing: z.boolean().default(false),
 });
 
+export const upsertPayoutAccountSchema = z
+  .object({
+    accountHolderName: z.string().trim().min(2).max(160),
+    upiVpa: z
+      .string()
+      .trim()
+      .regex(/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,64}$/, 'Invalid UPI VPA format')
+      .optional(),
+    bankAccountNumber: z
+      .string()
+      .trim()
+      .regex(/^\d{6,24}$/, 'Bank account number must be 6 to 24 digits')
+      .optional(),
+    bankIfsc: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(/^[A-Z]{4}0[A-Z0-9]{6}$/, 'Invalid 11-character IFSC code')
+      .optional(),
+  })
+  .superRefine((v, ctx) => {
+    const hasUpi = Boolean(v.upiVpa);
+    const hasBankNumber = Boolean(v.bankAccountNumber);
+    const hasBankIfsc = Boolean(v.bankIfsc);
+    const hasAnyBank = hasBankNumber || hasBankIfsc;
+
+    if (hasUpi && hasAnyBank) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['upiVpa'],
+        message: 'Specify either UPI VPA or bank account + IFSC, not both',
+      });
+      return;
+    }
+    if (!hasUpi && !hasAnyBank) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['upiVpa'],
+        message: 'Provide either upiVpa or bankAccountNumber with bankIfsc',
+      });
+      return;
+    }
+    if (hasAnyBank && !(hasBankNumber && hasBankIfsc)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: hasBankNumber ? ['bankIfsc'] : ['bankAccountNumber'],
+        message: 'Both bankAccountNumber and bankIfsc are required for bank payouts',
+      });
+    }
+  });
+
+export const verifyPayoutAccountSchema = z.object({
+  notes: z.string().trim().max(300).optional(),
+});
+
+export const createPayoutBatchSchema = z.object({
+  notes: z.string().trim().max(500).optional(),
+});
+
+export const markPayoutBatchPaidSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        itemId: z.string().uuid(),
+        utr: z.string().trim().min(3).max(60),
+      }),
+    )
+    .min(1),
+});
+
 export type RegisterCustomerInput = z.infer<typeof registerCustomerSchema>;
 export type RegisterMerchantInput = z.infer<typeof registerMerchantSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
@@ -276,3 +346,6 @@ export type CreateReservationInput = z.infer<typeof createReservationSchema>;
 export type InspectQrInput = z.infer<typeof inspectQrSchema>;
 export type ConfirmQrCollectionInput = z.infer<typeof confirmQrCollectionSchema>;
 export type SellerNoShowDecisionInput = z.infer<typeof sellerNoShowDecisionSchema>;
+export type UpsertPayoutAccountInput = z.infer<typeof upsertPayoutAccountSchema>;
+export type CreatePayoutBatchInput = z.infer<typeof createPayoutBatchSchema>;
+export type MarkPayoutBatchPaidInput = z.infer<typeof markPayoutBatchPaidSchema>;

@@ -18,6 +18,7 @@ import {
   PAYMENT_GATEWAY,
   PaymentGateway,
 } from '../../src/modules/payments/payment-gateway.interface';
+import { PayoutsService } from '../../src/modules/payouts/payouts.service';
 import { RefundsService } from '../../src/modules/payments/refunds.service';
 
 describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', () => {
@@ -25,6 +26,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
   let db: DatabaseService;
   let jobsWorker: JobsWorkerService;
   let noShowService: NoShowService;
+  let payoutsService: PayoutsService;
   let refundsService: RefundsService;
   let paymentGateway: PaymentGateway;
   let adminToken: string;
@@ -63,6 +65,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
         'food_safety_incidents',
         'merchant_documents',
         'merchant_locations',
+        'merchant_payables',
+        'merchant_payout_accounts',
         'merchant_settlements',
         'merchant_staff',
         'merchants',
@@ -72,6 +76,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
         'orders',
         'payment_attempts',
         'payment_webhook_events',
+        'payout_batch_items',
+        'payout_batches',
         'phone_verification_otps',
         'push_tokens',
         'refresh_tokens',
@@ -121,6 +127,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     db = app.get(DatabaseService);
     jobsWorker = app.get(JobsWorkerService);
     noShowService = app.get(NoShowService);
+    payoutsService = app.get(PayoutsService);
     refundsService = app.get(RefundsService);
     paymentGateway = app.get<PaymentGateway>(PAYMENT_GATEWAY);
 
@@ -533,11 +540,19 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(analytics.body.directFoodCollection.upiConfirmedPaise).toBe(0);
     expect(analytics.body.inventory.rescuedUnits).toBe(1);
 
-    // Food-order settlement generation is permanently retired (410 Gone) & 0 settlement rows created
+    // Legacy food-order settlements/generate endpoint removed in Phase 6; /merchant/settlements aliases /merchant/payouts
     await request(app.getHttpServer())
       .post(`${prefix}/admin/settlements/generate`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .expect(410);
+      .expect(404);
+
+    const legacyMerchantSettlements = await request(app.getHttpServer())
+      .get(`${prefix}/merchant/settlements`)
+      .set('Authorization', `Bearer ${pendingToken}`)
+      .expect(200);
+    expect(legacyMerchantSettlements.body.deprecatedAliasFor).toBe('/api/v1/merchant/payouts');
+    expect(legacyMerchantSettlements.body.totals.pendingHold).toBe(15000);
+    expect(legacyMerchantSettlements.body.lines.length).toBe(1);
 
     const [settlementCountRow] = await db.query<any[]>(
       'SELECT COUNT(*) AS cnt FROM merchant_settlements',
@@ -2436,5 +2451,448 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       expect(raceFinal.status).toBe('NO_SHOW');
       expect(detectedRaceCount).toBe(1);
     }
+  });
+
+  test('12. Phase 6: Merchant payouts ledger, encryption/masking, batches, CSV, dispute freeze & finance summary check = 0', async () => {
+    const windowFrom = new Date().toISOString();
+
+    const m1 = await registerVerifiedMerchant('p6-m1');
+    const m2 = await registerVerifiedMerchant('p6-m2');
+    const cust = await registerCustomer('p6-cust');
+
+    // Create COUNTER_STAFF to verify owner-only payout-account access
+    await request(app.getHttpServer())
+      .post(`${prefix}/merchant/staff`)
+      .set('Authorization', `Bearer ${m1.token}`)
+      .send({
+        email: 'p6-staff@test.local',
+        password: 'StaffPass123!',
+        fullName: 'P6 Staff',
+        locationId: m1.locationId,
+        staffRole: 'COUNTER_STAFF',
+      })
+      .expect(201);
+    const staffLogin = await request(app.getHttpServer())
+      .post(`${prefix}/auth/login`)
+      .send({ email: 'p6-staff@test.local', password: 'StaffPass123!' })
+      .expect(200);
+    const staffToken = staffLogin.body.accessToken as string;
+
+    await request(app.getHttpServer())
+      .get(`${prefix}/merchant/payout-account`)
+      .set('Authorization', `Bearer ${staffToken}`)
+      .expect(403);
+
+    // Merchant 1 sets BANK account (never returned unmasked); Merchant 2 sets UPI (unverified initially)
+    const fullBankNumber = '9988776655443322';
+    const bankPut = await request(app.getHttpServer())
+      .put(`${prefix}/merchant/payout-account`)
+      .set('Authorization', `Bearer ${m1.token}`)
+      .send({
+        accountHolderName: 'M1 Bakery Foods LLP',
+        bankAccountNumber: fullBankNumber,
+        bankIfsc: 'hdfc0001234',
+      })
+      .expect(200);
+    expect(bankPut.body.verified).toBe(false);
+    expect(bankPut.body.account.method).toBe('BANK');
+    expect(bankPut.body.account.bankIfsc).toBe('HDFC0001234');
+    expect(bankPut.body.account.bankAccountLast4).toBe('3322');
+    expect(JSON.stringify(bankPut.body)).not.toContain(fullBankNumber);
+
+    // Admin verifies M1 payout account
+    const verifyM1 = await request(app.getHttpServer())
+      .post(`${prefix}/admin/merchants/${m1.merchantId}/payout-account/verify`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ notes: 'Cancelled cheque matched' })
+      .expect(200);
+    expect(verifyM1.body.verified).toBe(true);
+    expect(JSON.stringify(verifyM1.body)).not.toContain(fullBankNumber);
+
+    // Changing destination resets verified_at and writes audit log; identical re-save preserves verified_at
+    const samePut = await request(app.getHttpServer())
+      .put(`${prefix}/merchant/payout-account`)
+      .set('Authorization', `Bearer ${m1.token}`)
+      .send({
+        accountHolderName: 'M1 Bakery Foods LLP',
+        bankAccountNumber: fullBankNumber,
+        bankIfsc: 'HDFC0001234',
+      })
+      .expect(200);
+    expect(samePut.body.verified).toBe(true);
+
+    const changedPut = await request(app.getHttpServer())
+      .put(`${prefix}/merchant/payout-account`)
+      .set('Authorization', `Bearer ${m1.token}`)
+      .send({
+        accountHolderName: 'M1 Bakery Foods LLP',
+        bankAccountNumber: '1122334455667788',
+        bankIfsc: 'SBIN0004321',
+      })
+      .expect(200);
+    expect(changedPut.body.verified).toBe(false);
+    expect(changedPut.body.account.bankAccountLast4).toBe('7788');
+    expect(JSON.stringify(changedPut.body)).not.toContain('1122334455667788');
+
+    // Re-verify M1
+    await request(app.getHttpServer())
+      .post(`${prefix}/admin/merchants/${m1.merchantId}/payout-account/verify`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({})
+      .expect(200);
+
+    // M2 sets UPI but leaves it UNVERIFIED for test (d)
+    await request(app.getHttpServer())
+      .put(`${prefix}/merchant/payout-account`)
+      .set('Authorization', `Bearer ${m2.token}`)
+      .send({
+        accountHolderName: 'M2 Cafe Proprietor',
+        upiVpa: 'm2cafe@okaxis',
+      })
+      .expect(200);
+
+    const l1 = await publishListing(m1.token, m1.locationId, {
+      title: 'M1 Surplus Basket',
+      originalPricePaise: 30000,
+      discountedPricePaise: 15000, // 15000 food + 800 fee = 15800
+      totalQty: 10,
+      maxPerOrder: 2,
+      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
+      pickupEnd: new Date(Date.now() + 5 * 3600_000).toISOString(),
+      bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
+    });
+    const l2 = await publishListing(m2.token, m2.locationId, {
+      title: 'M2 Cold Brew Box',
+      originalPricePaise: 40000,
+      discountedPricePaise: 20000, // 20000 food + 1000 fee = 21000
+      totalQty: 6,
+      maxPerOrder: 2,
+      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
+      pickupEnd: new Date(Date.now() + 5 * 3600_000).toISOString(),
+      bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
+    });
+
+    // Helper to create & pay an order
+    const createPaidOrder = async (merchantIdLoc: string, listingId: string) => {
+      const res = await request(app.getHttpServer())
+        .post(`${prefix}/reservations`)
+        .set('Authorization', `Bearer ${cust.token}`)
+        .send({ locationId: merchantIdLoc, items: [{ listingId, quantity: 1 }] })
+        .expect(201);
+      const pay = await request(app.getHttpServer())
+        .post(`${prefix}/orders/${res.body.id}/payment/simulate`)
+        .set('Authorization', `Bearer ${cust.token}`)
+        .send({ outcome: 'success' })
+        .expect(200);
+      return { orderId: res.body.id as string, qrToken: pay.body.qrToken as string };
+    };
+
+    // (a) Collect creates exactly 1 payable; second collect attempt fails cleanly & creates 0 extra payables
+    const m1Collect = await createPaidOrder(m1.locationId, l1.id);
+    await db.execute(
+      'UPDATE orders SET pickup_slot_start = DATE_SUB(NOW(3), INTERVAL 10 MINUTE) WHERE id = ?',
+      [m1Collect.orderId],
+    );
+    await request(app.getHttpServer())
+      .post(`${prefix}/merchant/qr/collect`)
+      .set('Authorization', `Bearer ${m1.token}`)
+      .send({ qrToken: m1Collect.qrToken, foodHandedOverConfirmed: true })
+      .expect(200);
+    await request(app.getHttpServer())
+      .post(`${prefix}/merchant/qr/collect`)
+      .set('Authorization', `Bearer ${m1.token}`)
+      .send({ qrToken: m1Collect.qrToken, foodHandedOverConfirmed: true })
+      .expect(409);
+
+    const m1CollectPayables = await db.query<any[]>(
+      'SELECT * FROM merchant_payables WHERE order_id = ?',
+      [m1Collect.orderId],
+    );
+    expect(m1CollectPayables.length).toBe(1);
+    expect(Number(m1CollectPayables[0].amount_paise)).toBe(15000);
+    expect(m1CollectPayables[0].status).toBe('PENDING_HOLD');
+
+    // (b) UNSOLD creates payable; RESOLD creates NONE
+    const m1Unsold = await createPaidOrder(m1.locationId, l1.id);
+    const m1Resold = await createPaidOrder(m1.locationId, l1.id);
+    await db.execute(
+      'UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR) WHERE id IN (?, ?)',
+      [m1Unsold.orderId, m1Resold.orderId],
+    );
+    await noShowService.detectAndMarkNoShows(50);
+
+    await request(app.getHttpServer())
+      .post(`${prefix}/merchant/no-shows/${m1Unsold.orderId}/decision`)
+      .set('Authorization', `Bearer ${m1.token}`)
+      .send({ outcome: 'UNSOLD' })
+      .expect(200);
+    await request(app.getHttpServer())
+      .post(`${prefix}/merchant/no-shows/${m1Resold.orderId}/decision`)
+      .set('Authorization', `Bearer ${m1.token}`)
+      .send({ outcome: 'RESOLD' })
+      .expect(200);
+    await jobsWorker.runOnce(); // processes AUTO_REFUND for RESOLD
+
+    const m1UnsoldPayables = await db.query<any[]>(
+      'SELECT * FROM merchant_payables WHERE order_id = ?',
+      [m1Unsold.orderId],
+    );
+    const m1ResoldPayables = await db.query<any[]>(
+      'SELECT * FROM merchant_payables WHERE order_id = ?',
+      [m1Resold.orderId],
+    );
+    expect(m1UnsoldPayables.length).toBe(1);
+    expect(m1UnsoldPayables[0].status).toBe('PENDING_HOLD');
+    expect(m1ResoldPayables.length).toBe(0);
+
+    // Early cancelled order (refunded FULL) also has 0 payables
+    const m1Cancelled = await createPaidOrder(m1.locationId, l1.id);
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${m1Cancelled.orderId}/cancel`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .expect(201);
+    await jobsWorker.runOnce(); // AUTO_REFUND
+    const m1CancelPayables = await db.query<any[]>(
+      'SELECT * FROM merchant_payables WHERE order_id = ?',
+      [m1Cancelled.orderId],
+    );
+    expect(m1CancelPayables.length).toBe(0);
+
+    // M2 collected order + disputed M1 order for (c) & (d)
+    const m2Collect = await createPaidOrder(m2.locationId, l2.id);
+    await db.execute(
+      'UPDATE orders SET pickup_slot_start = DATE_SUB(NOW(3), INTERVAL 10 MINUTE) WHERE id = ?',
+      [m2Collect.orderId],
+    );
+    await request(app.getHttpServer())
+      .post(`${prefix}/merchant/qr/collect`)
+      .set('Authorization', `Bearer ${m2.token}`)
+      .send({ qrToken: m2Collect.qrToken, foodHandedOverConfirmed: true })
+      .expect(200);
+
+    const m1Disputed = await createPaidOrder(m1.locationId, l1.id);
+    await db.execute(
+      'UPDATE orders SET pickup_slot_start = DATE_SUB(NOW(3), INTERVAL 10 MINUTE) WHERE id = ?',
+      [m1Disputed.orderId],
+    );
+    await request(app.getHttpServer())
+      .post(`${prefix}/merchant/qr/collect`)
+      .set('Authorization', `Bearer ${m1.token}`)
+      .send({ qrToken: m1Disputed.qrToken, foodHandedOverConfirmed: true })
+      .expect(200);
+
+    // (c) Payable is NOT eligible before eligible_at passes; IS eligible after
+    await jobsWorker.ensurePayoutEligibilityJobScheduled();
+    await jobsWorker.runOnce();
+    const [beforeHoldPass] = await db.query<any[]>(
+      'SELECT status FROM merchant_payables WHERE order_id = ?',
+      [m1Collect.orderId],
+    );
+    expect(beforeHoldPass.status).toBe('PENDING_HOLD');
+
+    // Open dispute freeze check
+    await db.execute("UPDATE orders SET dispute_status = 'OPEN' WHERE id = ?", [
+      m1Disputed.orderId,
+    ]);
+    await payoutsService.holdForDispute(m1Disputed.orderId);
+
+    // Advance eligible_at on M1 collect, M1 unsold, M2 collect, and M1 disputed
+    await db.execute(
+      'UPDATE merchant_payables SET eligible_at = DATE_SUB(NOW(3), INTERVAL 1 HOUR) WHERE order_id IN (?, ?, ?, ?)',
+      [m1Collect.orderId, m1Unsold.orderId, m2Collect.orderId, m1Disputed.orderId],
+    );
+    await db.execute(
+      "UPDATE background_jobs SET run_at = NOW(3) WHERE job_type = 'PAYOUT_ELIGIBILITY' AND status = 'PENDING'",
+    );
+    await jobsWorker.runOnce();
+
+    const [eligM1Collect] = await db.query<any[]>(
+      'SELECT status FROM merchant_payables WHERE order_id = ?',
+      [m1Collect.orderId],
+    );
+    const [eligM1Disputed] = await db.query<any[]>(
+      'SELECT status FROM merchant_payables WHERE order_id = ?',
+      [m1Disputed.orderId],
+    );
+    expect(eligM1Collect.status).toBe('ELIGIBLE');
+    expect(eligM1Disputed.status).toBe('HELD_DISPUTE');
+
+    // Verify self-rescheduled PAYOUT_ELIGIBILITY job exists
+    const [nextEligJob] = await db.query<any[]>(
+      "SELECT id FROM background_jobs WHERE job_type = 'PAYOUT_ELIGIBILITY' AND status = 'PENDING'",
+    );
+    expect(nextEligJob).toBeTruthy();
+
+    // (d) + (e) Concurrent batch creation: excludes M2 (unverified) & HELD_DISPUTE; puts payables into at most 1 batch
+    const [batchRes1, batchRes2] = await Promise.all([
+      request(app.getHttpServer())
+        .post(`${prefix}/admin/payouts/batches`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ notes: 'Cycle 1 batch' }),
+      request(app.getHttpServer())
+        .post(`${prefix}/admin/payouts/batches`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ notes: 'Concurrent duplicate batch' }),
+    ]);
+    const wonBatch = batchRes1.status === 201 ? batchRes1 : batchRes2;
+    const lostBatch = batchRes1.status === 201 ? batchRes2 : batchRes1;
+    expect(wonBatch.status).toBe(201);
+    expect(lostBatch.status).toBe(409);
+
+    const batchId = wonBatch.body.id as string;
+    expect(wonBatch.body.totalPaise).toBe(30000); // M1 collect (15000) + M1 unsold (15000); excludes M2 & HELD_DISPUTE!
+    expect(wonBatch.body.merchantCount).toBe(1);
+    expect(wonBatch.body.items[0].destinationSnapshot).toBe('SBIN0004321 / ****7788');
+    expect(JSON.stringify(wonBatch.body)).not.toContain('1122334455667788');
+
+    // M2's payable stayed ELIGIBLE because M2's payout account is still unverified
+    const [m2PayableRow] = await db.query<any[]>(
+      'SELECT status, batch_id FROM merchant_payables WHERE order_id = ?',
+      [m2Collect.orderId],
+    );
+    expect(m2PayableRow.status).toBe('ELIGIBLE');
+    expect(m2PayableRow.batch_id).toBeNull();
+
+    // CSV export checks format and moves DRAFT -> EXPORTED
+    const csvRes = await request(app.getHttpServer())
+      .get(`${prefix}/admin/payouts/batches/${batchId}/export.csv`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(csvRes.headers['content-type']).toContain('text/csv');
+    expect(csvRes.text).toContain(
+      'merchant,payee_name,method,destination,amount_rupees,reference',
+    );
+    expect(csvRes.text).toContain('M1 Bakery Foods LLP,BANK,SBIN0004321 / ****7788,300.00');
+    expect(csvRes.text).not.toContain('1122334455667788');
+
+    // Merchant sees inFlight BEFORE mark-paid
+    const m1PayoutsBeforePaid = await request(app.getHttpServer())
+      .get(`${prefix}/merchant/payouts`)
+      .set('Authorization', `Bearer ${m1.token}`)
+      .expect(200);
+    expect(m1PayoutsBeforePaid.body.totals.inFlightPaise).toBe(30000);
+    expect(m1PayoutsBeforePaid.body.totals.heldDisputePaise).toBe(15000);
+
+    // Mark batch paid -> partial and full transition to PAID
+    const batchItemId = wonBatch.body.items[0].id as string;
+    const paidRes = await request(app.getHttpServer())
+      .post(`${prefix}/admin/payouts/batches/${batchId}/mark-paid`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ items: [{ itemId: batchItemId, utr: 'UTR-AXIS-998877' }] })
+      .expect(200);
+    expect(paidRes.body.status).toBe('PAID');
+
+    const m1PayoutsAfterPaid = await request(app.getHttpServer())
+      .get(`${prefix}/merchant/payouts`)
+      .set('Authorization', `Bearer ${m1.token}`)
+      .expect(200);
+    expect(m1PayoutsAfterPaid.body.totals.paidPaise).toBe(30000);
+    expect(m1PayoutsAfterPaid.body.totals.inFlightPaise).toBe(0);
+
+    // Now test Admin verify M2 + dispute release (RESOLVED_MERCHANT -> PENDING_HOLD -> ELIGIBLE)
+    // and partial mark-paid when 2 merchants are in a batch
+    await request(app.getHttpServer())
+      .post(`${prefix}/admin/merchants/${m2.merchantId}/payout-account/verify`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({})
+      .expect(200);
+    await db.execute("UPDATE orders SET dispute_status = 'RESOLVED_MERCHANT' WHERE id = ?", [
+      m1Disputed.orderId,
+    ]);
+    await payoutsService.releaseAfterDispute(m1Disputed.orderId, 'RESOLVED_MERCHANT');
+    await payoutsService.processPayoutEligibilityPass();
+
+    const batch2Res = await request(app.getHttpServer())
+      .post(`${prefix}/admin/payouts/batches`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ notes: 'Cycle 2 partial mark-paid check' })
+      .expect(201);
+    expect(batch2Res.body.merchantCount).toBe(2); // M1 disputed released (15000) + M2 collect (20000)
+    expect(batch2Res.body.totalPaise).toBe(35000);
+
+    const b2Item1 = batch2Res.body.items[0].id as string;
+    const b2Item2 = batch2Res.body.items[1].id as string;
+    const partialPaid = await request(app.getHttpServer())
+      .post(`${prefix}/admin/payouts/batches/${batch2Res.body.id}/mark-paid`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ items: [{ itemId: b2Item1, utr: 'UTR-PARTIAL-1' }] })
+      .expect(200);
+    expect(partialPaid.body.status).toBe('DRAFT'); // batch remains DRAFT until all items paid
+    expect(partialPaid.body.paidItemCount).toBe(1);
+
+    const completePaid = await request(app.getHttpServer())
+      .post(`${prefix}/admin/payouts/batches/${batch2Res.body.id}/mark-paid`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ items: [{ itemId: b2Item2, utr: 'UTR-PARTIAL-2' }] })
+      .expect(200);
+    expect(completePaid.body.status).toBe('PAID');
+
+    // Check list & get batch endpoints
+    const batchesList = await request(app.getHttpServer())
+      .get(`${prefix}/admin/payouts/batches`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(batchesList.body.batches.length).toBe(2);
+    const batchDetail = await request(app.getHttpServer())
+      .get(`${prefix}/admin/payouts/batches/${batchId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(batchDetail.body.payables.length).toBe(2);
+
+    // (g) Finance summary: check value MUST be 0 over mixed scenario (from..to) AND globally
+    const windowTo = new Date().toISOString();
+    const financeWindow = await request(app.getHttpServer())
+      .get(`${prefix}/admin/finance/summary`)
+      .query({ from: windowFrom, to: windowTo })
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(financeWindow.body.checkPaise).toBe(0);
+    expect(financeWindow.body.grossChargedPaise).toBe(
+      15800 * 5 + 21000, // 4 M1 orders (collect, unsold, resold, cancel) + M1 disputed + M2 collect => 100000
+    );
+    expect(financeWindow.body.refundedPaise).toBe(15000 + 15800); // RESOLD (15000) + early CANCEL (15800)
+    expect(financeWindow.body.platformFeeRetainedPaise).toBe(800 * 4 + 1000); // all except full early cancel (4200)
+    expect(financeWindow.body.paidOutPaise).toBe(65000); // 15000+15000+15000+20000
+
+    const financeGlobal = await request(app.getHttpServer())
+      .get(`${prefix}/admin/finance/summary`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(financeGlobal.body.checkPaise).toBe(0);
+
+    // Also verify releaseAfterDispute(orderId, 'RESOLVED_CUSTOMER') -> VOID + refund keeps checkPaise = 0
+    const m1VoidedDispute = await createPaidOrder(m1.locationId, l1.id);
+    await db.execute(
+      'UPDATE orders SET pickup_slot_start = DATE_SUB(NOW(3), INTERVAL 10 MINUTE) WHERE id = ?',
+      [m1VoidedDispute.orderId],
+    );
+    await request(app.getHttpServer())
+      .post(`${prefix}/merchant/qr/collect`)
+      .set('Authorization', `Bearer ${m1.token}`)
+      .send({ qrToken: m1VoidedDispute.qrToken, foodHandedOverConfirmed: true })
+      .expect(200);
+    await db.execute("UPDATE orders SET dispute_status = 'OPEN' WHERE id = ?", [
+      m1VoidedDispute.orderId,
+    ]);
+    await payoutsService.holdForDispute(m1VoidedDispute.orderId);
+    await payoutsService.releaseAfterDispute(m1VoidedDispute.orderId, 'RESOLVED_CUSTOMER');
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${m1VoidedDispute.orderId}/refund`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ kind: 'FOOD_ONLY', reason: 'Dispute resolved in customer favour' })
+      .expect(201);
+    await jobsWorker.runOnce();
+
+    const [voidPayable] = await db.query<any[]>(
+      'SELECT status FROM merchant_payables WHERE order_id = ?',
+      [m1VoidedDispute.orderId],
+    );
+    expect(voidPayable.status).toBe('VOID');
+    const financeAfterVoid = await request(app.getHttpServer())
+      .get(`${prefix}/admin/finance/summary`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(financeAfterVoid.body.checkPaise).toBe(0);
+    expect(financeAfterVoid.body.merchantPayableByStatus.VOID).toBe(15000);
   });
 });

@@ -1,6 +1,4 @@
 import {
-  HttpException,
-  HttpStatus,
   Inject,
   Injectable,
 } from '@nestjs/common';
@@ -710,19 +708,5 @@ export class AdminService {
       requestId: r.request_id,
       createdAt: r.created_at,
     }));
-  }
-
-  /**
-   * Retired: food-order merchant payouts are disabled under the reservation-fee business model.
-   */
-  generateSettlementsDeprecated(): never {
-    throw new HttpException(
-      {
-        code: 'SETTLEMENTS_DEPRECATED',
-        message:
-          'Merchant food-order payout generation is permanently disabled. Customers pay food prices directly to merchants at pickup; Dezzlr collects only its reservation fee.',
-      },
-      HttpStatus.GONE,
-    );
   }
 }

@@ -13,6 +13,8 @@ import { AuthUser } from '../auth/auth.types';
 import { MerchantsService } from '../merchants/merchants.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ObservabilityService } from '../observability/observability.service';
+import { PayoutsService } from '../payouts/payouts.service';
+import { PlatformSettingsService } from '../platform/platform-settings.service';
 import { hashQrToken, verifyAndDecodeQrToken } from './qr-token.util';
 
 @Injectable()
@@ -22,6 +24,8 @@ export class QrCollectionService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(MerchantsService) private readonly merchants: MerchantsService,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
+    @Inject(PayoutsService) private readonly payouts: PayoutsService,
+    @Inject(PlatformSettingsService) private readonly platformSettings: PlatformSettingsService,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(ObservabilityService) private readonly obs: ObservabilityService,
   ) {}
@@ -79,6 +83,7 @@ export class QrCollectionService {
   async inspectQr(user: AuthUser, input: InspectQrInput) {
     const actorMerchantId = await this.merchants.resolveMerchantIdForUser(user);
     const decoded = this.decodeAndCheckMerchant(actorMerchantId, input.qrToken);
+    const currentSettings = await this.platformSettings.getSettings();
 
     const lookupSql = decoded
       ? `SELECT o.*, u.full_name AS customer_name, u.phone AS customer_phone, ml.name AS location_name
@@ -200,6 +205,7 @@ export class QrCollectionService {
   ) {
     const actorMerchantId = await this.merchants.resolveMerchantIdForUser(user);
     const decoded = this.decodeAndCheckMerchant(actorMerchantId, input.qrToken);
+    const currentSettings = await this.platformSettings.getSettings();
 
     return this.db.withTransaction(async (conn) => {
       const lookupSql = decoded
@@ -319,6 +325,16 @@ export class QrCollectionService {
          WHERE id = ? AND status = 'CONFIRMED'`,
         [now, now, user.id, order.id],
       );
+
+      await this.payouts.createPayableInTx(conn, {
+        orderId: String(order.id),
+        merchantId: String(order.merchant_id),
+        amountPaise: Number(order.food_subtotal_paise || order.subtotal_paise),
+        refundedPaise: Number(order.refunded_paise ?? 0),
+        disputeStatus: order.dispute_status ? String(order.dispute_status) : 'NONE',
+        payoutHoldHours: currentSettings.payoutHoldHours,
+        now,
+      });
 
       await conn.execute(
         `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason, metadata_json)

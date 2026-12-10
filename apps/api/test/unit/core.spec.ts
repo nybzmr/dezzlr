@@ -2,6 +2,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  decryptField,
+  encryptField,
   generatePickupCode,
   hashPassword,
   hmacSha256Hex,
@@ -119,9 +121,54 @@ describe('Core Cryptography, Config Hardening, Storage, QR & Cache Unit Tests', 
       JWT_REFRESH_SECRET: '1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c',
       QR_SIGNING_SECRET: '4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d',
       DOCUMENT_SIGNING_SECRET: '7c6b5a49382716f5e4d3c2b1a0f9e8d7c6b5a4f3e2',
+      PAYOUT_DATA_KEY: Buffer.alloc(32, 7).toString('base64'),
     });
     expect(validProd.NODE_ENV).toBe('production');
     expect(validProd.PAYMENT_PROVIDER).toBe('razorpay');
+
+    expect(() =>
+      validateEnvObject({
+        NODE_ENV: 'production',
+        DB_PASSWORD: 'prod_strong_mysql_password_9876',
+        CORS_ORIGINS: 'https://dezzlr.in',
+        PAYMENT_PROVIDER: 'razorpay',
+        RAZORPAY_KEY_ID: 'rzp_live_actualkey123456',
+        RAZORPAY_KEY_SECRET: 'actual_razorpay_live_secret_9876543210',
+        RAZORPAY_WEBHOOK_SECRET: 'actual_razorpay_webhook_secret_9876543210',
+        JWT_ACCESS_SECRET: '9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c',
+        JWT_REFRESH_SECRET: '1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c',
+        QR_SIGNING_SECRET: '4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d',
+        DOCUMENT_SIGNING_SECRET: '7c6b5a49382716f5e4d3c2b1a0f9e8d7c6b5a4f3e2',
+      }),
+    ).toThrow(/PAYOUT_DATA_KEY/);
+  });
+
+  test('encryptField and decryptField provide AES-256-GCM round-trip and tamper detection', () => {
+    const keyB64 = Buffer.from('0123456789abcdef0123456789abcdef', 'utf8').toString('base64');
+    const wrongKeyB64 = Buffer.from('fedcba9876543210fedcba9876543210', 'utf8').toString('base64');
+
+    const c1 = encryptField('91827364550123', keyB64);
+    const c2 = encryptField('91827364550123', keyB64);
+    // Random IV ensures distinct ciphertexts for identical plaintext
+    expect(c1.equals(c2)).toBe(false);
+    expect(decryptField(c1, keyB64)).toBe('91827364550123');
+    expect(decryptField(c2, keyB64)).toBe('91827364550123');
+
+    // Wrong key fails authentication
+    expect(() => decryptField(c1, wrongKeyB64)).toThrow();
+
+    // Tampered ciphertext / tag / IV fails authentication
+    const tamperedCiphertext = Buffer.from(c1);
+    tamperedCiphertext[tamperedCiphertext.length - 1]! ^= 0xff;
+    expect(() => decryptField(tamperedCiphertext, keyB64)).toThrow();
+
+    const tamperedTag = Buffer.from(c1);
+    tamperedTag[15]! ^= 0x01;
+    expect(() => decryptField(tamperedTag, keyB64)).toThrow();
+
+    const tamperedIv = Buffer.from(c1);
+    tamperedIv[0]! ^= 0x01;
+    expect(() => decryptField(tamperedIv, keyB64)).toThrow();
   });
 
   test('PrivateStorageService validates magic bytes, enforces private storage, and signs access queries', async () => {
