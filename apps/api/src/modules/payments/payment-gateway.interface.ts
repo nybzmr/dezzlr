@@ -19,6 +19,14 @@ export interface GatewayPaymentDetails {
   captured: boolean;
 }
 
+export interface GatewayRefundDetails {
+  id: string;
+  paymentId: string;
+  amountPaise: number;
+  status: string;
+  notes: Record<string, string>;
+}
+
 export interface RefundResult {
   gatewayRefundId: string;
   status: 'PROCESSED' | 'PENDING';
@@ -39,7 +47,9 @@ export interface PaymentGateway {
     gatewayPaymentId: string;
     amountPaise: number;
     reason: string;
+    ref?: string;
   }): Promise<RefundResult>;
+  fetchRefunds(paymentId: string): Promise<GatewayRefundDetails[]>;
 }
 
 export const PAYMENT_GATEWAY = Symbol('PAYMENT_GATEWAY');

@@ -1,12 +1,13 @@
-import { Module } from '@nestjs/common';
+import { forwardRef, Module } from '@nestjs/common';
 import { ReservationsModule } from '../reservations/reservations.module';
 import { PAYMENT_GATEWAY } from './payment-gateway.interface';
 import { PaymentsController } from './payments.controller';
 import { PaymentsService } from './payments.service';
 import { RazorpayGateway } from './razorpay.gateway';
+import { RefundsService } from './refunds.service';
 
 @Module({
-  imports: [ReservationsModule],
+  imports: [forwardRef(() => ReservationsModule)],
   controllers: [PaymentsController],
   providers: [
     RazorpayGateway,
@@ -14,8 +15,9 @@ import { RazorpayGateway } from './razorpay.gateway';
       provide: PAYMENT_GATEWAY,
       useExisting: RazorpayGateway,
     },
+    RefundsService,
     PaymentsService,
   ],
-  exports: [PaymentsService, PAYMENT_GATEWAY],
+  exports: [PaymentsService, RefundsService, PAYMENT_GATEWAY],
 })
 export class PaymentsModule {}

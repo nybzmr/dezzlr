@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { forwardRef, Inject, Injectable } from '@nestjs/common';
 import { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import {
   calculateOrderTotals,
@@ -15,6 +15,7 @@ import { AuthUser } from '../auth/auth.types';
 import { MerchantsService } from '../merchants/merchants.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ObservabilityService } from '../observability/observability.service';
+import { RefundsService } from '../payments/refunds.service';
 import { PlatformSettingsService } from '../platform/platform-settings.service';
 import { signQrToken } from '../qr-collection/qr-token.util';
 
@@ -34,6 +35,8 @@ export class ReservationsService {
     @Inject(PlatformSettingsService) private readonly settings: PlatformSettingsService,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(ObservabilityService) private readonly obs: ObservabilityService,
+    @Inject(forwardRef(() => RefundsService))
+    private readonly refunds: RefundsService,
   ) {}
 
   async createReservation(customerId: string, input: CreateReservationInput) {
@@ -576,11 +579,12 @@ export class ReservationsService {
       );
 
       if (refundEligible) {
-        await this.queueFeeRefundInTx(
-          conn,
-          order,
-          'Customer cancelled before refund cutoff',
-        );
+        await this.refunds.requestRefundInTx(conn, {
+          orderId,
+          kind: currentSettings.refundFeeOnEarlyCancel ? 'FULL' : 'FOOD_ONLY',
+          reason: 'Customer cancelled before refund cutoff',
+          actor: { id: customerId, role: 'CUSTOMER' },
+        });
       }
 
       await this.notifications.enqueueNotifyUserJob(
@@ -666,11 +670,12 @@ export class ReservationsService {
       }
 
       if (wasPaid) {
-        await this.queueFeeRefundInTx(
-          conn,
-          order,
-          `Merchant cancelled (${input.reason})`,
-        );
+        await this.refunds.requestRefundInTx(conn, {
+          orderId,
+          kind: 'FULL',
+          reason: `Merchant cancelled (${input.reason})`,
+          actor: { id: user.id, role: user.role },
+        });
       }
 
       await this.notifications.create(
@@ -722,44 +727,6 @@ export class ReservationsService {
         refundQueued: wasPaid,
       };
     });
-  }
-
-  private async queueFeeRefundInTx(
-    conn: PoolConnection,
-    order: RowDataPacket,
-    reason: string,
-  ): Promise<void> {
-    const [attemptRows] = await conn.query<RowDataPacket[]>(
-      `SELECT id, amount_paise FROM payment_attempts
-       WHERE order_id = ? AND status = 'CAPTURED'
-       ORDER BY created_at DESC LIMIT 1`,
-      [order.id],
-    );
-    const attempt = attemptRows[0];
-    if (!attempt) return;
-
-    const refundId = crypto.randomUUID();
-    await conn.execute(
-      `INSERT INTO refunds (id, order_id, payment_attempt_id, amount_paise, reason, status)
-       VALUES (?, ?, ?, ?, ?, 'PENDING')`,
-      [refundId, order.id, attempt.id, Number(attempt.amount_paise), reason],
-    );
-    await conn.execute(
-      `UPDATE orders
-       SET status = 'REFUND_REQUIRED',
-           reservation_fee_payment_status = 'REFUND_PENDING'
-       WHERE id = ?`,
-      [order.id],
-    );
-    await conn.execute(
-      `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
-       VALUES (?, 'AUTO_REFUND', ?, ?, 'PENDING', NOW(3))`,
-      [
-        crypto.randomUUID(),
-        `autorefund:${refundId}`,
-        JSON.stringify({ refundId, orderId: order.id, reason }),
-      ],
-    );
   }
 
   async listCustomerOrders(customerId: string) {

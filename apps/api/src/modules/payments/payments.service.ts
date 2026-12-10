@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { HttpException, Inject, Injectable } from '@nestjs/common';
+import { forwardRef, HttpException, Inject, Injectable } from '@nestjs/common';
 import { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { OrderStatus } from '@dezzlr/shared';
 import {
@@ -10,12 +10,12 @@ import { Errors } from '../../common/errors';
 import { AppConfig } from '../../config/env';
 import { APP_CONFIG, DatabaseService } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
-import { AuthUser } from '../auth/auth.types';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ObservabilityService } from '../observability/observability.service';
 import { hashQrToken, signQrToken } from '../qr-collection/qr-token.util';
 import { ReservationsService } from '../reservations/reservations.service';
 import { PAYMENT_GATEWAY, PaymentGateway } from './payment-gateway.interface';
+import { RefundsService } from './refunds.service';
 
 function formatReceiptNumber(): string {
   const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -29,7 +29,9 @@ export class PaymentsService {
     @Inject(DatabaseService) private readonly db: DatabaseService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGateway,
-    @Inject(ReservationsService) private readonly reservations: ReservationsService,
+    @Inject(forwardRef(() => ReservationsService))
+    private readonly reservations: ReservationsService,
+    @Inject(RefundsService) private readonly refunds: RefundsService,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(ObservabilityService) private readonly obs: ObservabilityService,
@@ -557,6 +559,90 @@ export class PaymentsService {
         };
       }
 
+      if (
+        (eventType === 'refund.processed' || eventType === 'refund.failed') &&
+        refundEntity
+      ) {
+        const refIdFromNotes =
+          typeof refundEntity?.notes?.ref === 'string' && refundEntity.notes.ref
+            ? refundEntity.notes.ref
+            : null;
+        const gwRefundId = refundEntity?.id ? String(refundEntity.id) : null;
+        const gwPayId = refundEntity?.payment_id
+          ? String(refundEntity.payment_id)
+          : null;
+
+        let targetRefundId: string | null = refIdFromNotes;
+        if (!targetRefundId && gwRefundId) {
+          const [byGw] = await conn.query<RowDataPacket[]>(
+            'SELECT id FROM refunds WHERE gateway_refund_id = ? LIMIT 1',
+            [gwRefundId],
+          );
+          if (byGw[0]?.id) targetRefundId = String(byGw[0].id);
+        }
+        if (!targetRefundId && gwPayId) {
+          const [byPay] = await conn.query<RowDataPacket[]>(
+            `SELECT r.id
+             FROM refunds r
+             JOIN payment_attempts pa ON pa.id = r.payment_attempt_id
+             WHERE pa.gateway_payment_id = ? AND r.status IN ('PENDING', 'FAILED')
+             ORDER BY r.created_at DESC
+             LIMIT 1`,
+            [gwPayId],
+          );
+          if (byPay[0]?.id) targetRefundId = String(byPay[0].id);
+        }
+
+        if (!targetRefundId) {
+          return {
+            received: true,
+            deduplicated: false,
+            ignoredEvent: eventType,
+            reason: 'REFUND_NOT_FOUND',
+          };
+        }
+
+        if (eventType === 'refund.processed') {
+          const [curRows] = await conn.query<RowDataPacket[]>(
+            'SELECT status FROM refunds WHERE id = ? LIMIT 1',
+            [targetRefundId],
+          );
+          if (curRows[0] && String(curRows[0].status) === 'PENDING') {
+            const processed = await this.refunds.markRefundProcessedInTx(
+              conn,
+              targetRefundId,
+              gwRefundId ?? `rfnd_wh_${crypto.randomBytes(6).toString('hex')}`,
+              { id: null, role: 'WEBHOOK' },
+            );
+            return { received: true, deduplicated: false, ...processed };
+          }
+          return {
+            received: true,
+            deduplicated: false,
+            refundId: targetRefundId,
+            status: curRows[0] ? String(curRows[0].status) : 'UNKNOWN',
+          };
+        }
+
+        const errorDesc =
+          refundEntity?.error_description ||
+          refundEntity?.failure_reason ||
+          payload?.error?.description ||
+          'Refund failed at gateway';
+        await this.refunds.markRefundFailedInTx(
+          conn,
+          targetRefundId,
+          gwRefundId,
+          String(errorDesc),
+        );
+        return {
+          received: true,
+          deduplicated: false,
+          refundId: targetRefundId,
+          status: 'FAILED',
+        };
+      }
+
       return { received: true, deduplicated: false, ignoredEvent: eventType };
     });
   }
@@ -831,19 +917,6 @@ export class PaymentsService {
         [input.gatewayPaymentId, JSON.stringify(input.rawPayload), attempt.id],
       );
 
-      const refundId = crypto.randomUUID();
-      await conn.execute(
-        `INSERT INTO refunds (id, order_id, payment_attempt_id, amount_paise, kind, reason, idempotency_key, status)
-         VALUES (?, ?, ?, ?, 'FULL', 'Delayed capture after expiry or terminal state', ?, 'PENDING')`,
-        [
-          refundId,
-          orderId,
-          attempt.id,
-          Number(attempt.amount_paise),
-          `delayed_capture:${attempt.id}`,
-        ],
-      );
-
       const shouldMoveToRefundRequired =
         currentStatus === 'EXPIRED' ||
         currentStatus === 'CANCELLED' ||
@@ -852,15 +925,14 @@ export class PaymentsService {
         ? 'REFUND_REQUIRED'
         : currentStatus;
 
-      if (shouldMoveToRefundRequired) {
-        await conn.execute(
-          `UPDATE orders
-           SET status = 'REFUND_REQUIRED',
-               reservation_fee_payment_status = 'REFUND_PENDING'
-           WHERE id = ?`,
-          [orderId],
-        );
-      }
+      const requestedRefund = await this.refunds.requestRefundInTx(conn, {
+        orderId,
+        kind: 'FULL',
+        reason: 'Delayed capture after expiry or terminal state',
+        actor: { id: input.actorId, role: input.actorType },
+        keepOrderStatus: !shouldMoveToRefundRequired,
+      });
+      const refundId = requestedRefund.refundId;
 
       await conn.execute(
         `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason)
@@ -872,16 +944,6 @@ export class PaymentsService {
           nextStatus,
           input.actorType,
           input.actorId,
-        ],
-      );
-
-      await conn.execute(
-        `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
-         VALUES (?, 'AUTO_REFUND', ?, ?, 'PENDING', NOW(3))`,
-        [
-          crypto.randomUUID(),
-          `autorefund:${refundId}`,
-          JSON.stringify({ refundId, orderId, reason: 'Delayed payment capture on closed order' }),
         ],
       );
 
@@ -1180,176 +1242,5 @@ export class PaymentsService {
     }
 
     return { checked: rows.length, reconciled };
-  }
-
-  async issueRefund(
-    actor: AuthUser | null,
-    orderId: string,
-    reason: string,
-    existingRefundId?: string,
-  ) {
-    const prep = await this.db.withTransaction(async (conn) => {
-      const [orderRows] = await conn.query<RowDataPacket[]>(
-        'SELECT * FROM orders WHERE id = ? FOR UPDATE',
-        [orderId],
-      );
-      const order = orderRows[0];
-      if (!order) throw Errors.notFound('ORDER_NOT_FOUND', 'Order not found');
-
-      if (actor && actor.role !== 'ADMIN') {
-        if (actor.merchantId !== String(order.merchant_id)) {
-          throw Errors.forbidden('MERCHANT_ACCESS_DENIED', 'Cannot refund another merchant’s reservation');
-        }
-      }
-
-      if (order.status === 'REFUNDED') {
-        return { alreadyRefunded: true as const };
-      }
-      if (
-        order.status !== 'CONFIRMED' &&
-        order.status !== 'REFUND_REQUIRED' &&
-        order.status !== 'MERCHANT_CANCELLED' &&
-        order.status !== 'FOOD_SAFETY_BLOCKED'
-      ) {
-        throw Errors.conflict(
-          'ORDER_NOT_REFUNDABLE',
-          `Cannot refund reservation fee in status ${order.status}`,
-        );
-      }
-
-      const [attemptRows] = await conn.query<RowDataPacket[]>(
-        `SELECT * FROM payment_attempts WHERE order_id = ? AND status = 'CAPTURED' LIMIT 1`,
-        [orderId],
-      );
-      const attempt = attemptRows[0];
-      if (!attempt || !attempt.gateway_payment_id) {
-        throw Errors.conflict('NO_CAPTURED_PAYMENT', 'No captured reservation fee found for refund');
-      }
-
-      const refundId = existingRefundId ?? crypto.randomUUID();
-      if (!existingRefundId) {
-        await conn.execute(
-          `INSERT INTO refunds (id, order_id, payment_attempt_id, amount_paise, reason, initiated_by_user_id, status)
-           VALUES (?, ?, ?, ?, ?, ?, 'PENDING')`,
-          [
-            refundId,
-            orderId,
-            attempt.id,
-            Number(attempt.amount_paise),
-            reason,
-            actor?.id ?? null,
-          ],
-        );
-      }
-
-      return {
-        alreadyRefunded: false as const,
-        refundId,
-        attemptId: String(attempt.id),
-        gatewayPaymentId: String(attempt.gateway_payment_id),
-        amountPaise: Number(attempt.amount_paise),
-        previousStatus: String(order.status),
-        customerId: String(order.customer_id),
-        orderNumber: String(order.order_number),
-      };
-    });
-
-    if (prep.alreadyRefunded) {
-      return { orderId, status: 'REFUNDED', alreadyRefunded: true };
-    }
-
-    const gwRefund = await this.gateway.refundPayment({
-      gatewayPaymentId: prep.gatewayPaymentId,
-      amountPaise: prep.amountPaise,
-      reason,
-    });
-
-    return this.db.withTransaction(async (conn) => {
-      await conn.execute('SELECT id FROM orders WHERE id = ? FOR UPDATE', [orderId]);
-
-      await conn.execute(
-        `UPDATE refunds SET gateway_refund_id = ?, status = 'PROCESSED' WHERE id = ?`,
-        [gwRefund.gatewayRefundId, prep.refundId],
-      );
-      await conn.execute(
-        `UPDATE payment_attempts SET status = 'REFUNDED' WHERE id = ?`,
-        [prep.attemptId],
-      );
-      await conn.execute(
-        `UPDATE orders
-         SET status = 'REFUNDED',
-             reservation_fee_payment_status = 'REFUNDED',
-             cancellation_reason = COALESCE(cancellation_reason, ?)
-         WHERE id = ?`,
-        [reason, orderId],
-      );
-
-      if (prep.previousStatus === 'CONFIRMED') {
-        await this.reservations.restoreListingInventoryInTx(conn, orderId, false);
-      }
-
-      await conn.execute(
-        `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason)
-         VALUES (?, ?, ?, 'REFUNDED', ?, ?, ?)`,
-        [
-          crypto.randomUUID(),
-          orderId,
-          prep.previousStatus,
-          actor?.role === 'ADMIN' ? 'ADMIN' : actor ? 'MERCHANT' : 'SYSTEM',
-          actor?.id ?? null,
-          reason,
-        ],
-      );
-
-      await this.notifications.create(
-        {
-          userId: prep.customerId,
-          type: 'RESERVATION_FEE_REFUNDED',
-          title: `Reservation fee refunded (${prep.orderNumber})`,
-          body: `Dezzlr reservation fee refund of ₹${(prep.amountPaise / 100).toFixed(0)} processed (${reason}).`,
-          metadata: { orderId, refundId: prep.refundId },
-        },
-        conn,
-      );
-
-      await this.notifications.enqueueNotifyUserJob(
-        {
-          userId: prep.customerId,
-          type: 'RESERVATION_FEE_REFUNDED',
-          title: `Fee refunded (${prep.orderNumber})`,
-          body: `Your ₹${(prep.amountPaise / 100).toFixed(0)} reservation fee refund has been processed.`,
-          metadata: { orderId, refundId: prep.refundId },
-          dedupeKey: `notify:refunded:${prep.refundId}`,
-        },
-        conn,
-      );
-
-      await this.audit.record(
-        {
-          actorUserId: actor?.id ?? null,
-          actorRole: actor?.role ?? 'SYSTEM',
-          action: 'RESERVATION_FEE_REFUNDED',
-          entityType: 'order',
-          entityId: orderId,
-          before: { status: prep.previousStatus },
-          after: {
-            status: 'REFUNDED',
-            refundedFeePaise: prep.amountPaise,
-            refundId: prep.refundId,
-            gatewayRefundId: gwRefund.gatewayRefundId,
-          },
-        },
-        conn,
-      );
-
-      return {
-        orderId,
-        status: 'REFUNDED',
-        reservationFeePaymentStatus: 'REFUNDED',
-        refundId: prep.refundId,
-        refundedFeePaise: prep.amountPaise,
-        gatewayRefundId: gwRefund.gatewayRefundId,
-      };
-    });
   }
 }

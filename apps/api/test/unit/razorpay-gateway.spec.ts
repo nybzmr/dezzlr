@@ -106,4 +106,82 @@ describe('RazorpayGateway HTTP & simulated lookups', () => {
       'https://api.razorpay.com/v1/orders/order_rzp_1/payments',
     );
   });
+
+  test('refundPayment sends notes.ref and fetchRefunds parses Razorpay refunds in razorpay mode; simulated mode remembers refunds by ref', async () => {
+    const prodCfg = {
+      ...getAppConfig(true),
+      PAYMENT_PROVIDER: 'razorpay' as const,
+      RAZORPAY_KEY_ID: 'rzp_test_123',
+      RAZORPAY_KEY_SECRET: 'rzp_secret_123456',
+    };
+    const prodGw = new RazorpayGateway(prodCfg);
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ id: 'rfnd_rzp_1', status: 'processed' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          entity: 'collection',
+          count: 1,
+          items: [
+            {
+              id: 'rfnd_rzp_1',
+              payment_id: 'pay_rzp_1',
+              amount: 5000,
+              status: 'processed',
+              notes: { reason: 'Goodwill', ref: 'ref-uuid-1' },
+            },
+          ],
+        }),
+      });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const rRes = await prodGw.refundPayment({
+      gatewayPaymentId: 'pay_rzp_1',
+      amountPaise: 5000,
+      reason: 'Goodwill',
+      ref: 'ref-uuid-1',
+    });
+    expect(rRes).toEqual({ gatewayRefundId: 'rfnd_rzp_1', status: 'PROCESSED' });
+    const [, postInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(postInit.body))).toEqual({
+      amount: 5000,
+      notes: { reason: 'Goodwill', ref: 'ref-uuid-1' },
+    });
+
+    const list = await prodGw.fetchRefunds('pay_rzp_1');
+    expect(list).toEqual([
+      {
+        id: 'rfnd_rzp_1',
+        paymentId: 'pay_rzp_1',
+        amountPaise: 5000,
+        status: 'processed',
+        notes: { reason: 'Goodwill', ref: 'ref-uuid-1' },
+      },
+    ]);
+
+    // Simulated mode remembers refunds by ref for crash-recovery idempotency
+    const simGw = new RazorpayGateway(getAppConfig(true));
+    const sim1 = await simGw.refundPayment({
+      gatewayPaymentId: 'pay_sim_1',
+      amountPaise: 15000,
+      reason: 'Cancel',
+      ref: 'ref-sim-1',
+    });
+    const sim2 = await simGw.refundPayment({
+      gatewayPaymentId: 'pay_sim_1',
+      amountPaise: 15000,
+      reason: 'Cancel',
+      ref: 'ref-sim-1',
+    });
+    expect(sim2.gatewayRefundId).toBe(sim1.gatewayRefundId);
+    const simList = await simGw.fetchRefunds('pay_sim_1');
+    expect(simList).toHaveLength(1);
+    expect(simList[0]?.notes.ref).toBe('ref-sim-1');
+  });
 });

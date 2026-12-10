@@ -13,11 +13,18 @@ import { getAppConfig } from '../../src/config/env';
 import { DatabaseService } from '../../src/database/database.service';
 import { runMigrations } from '../../src/database/migrator';
 import { JobsWorkerService } from '../../src/modules/jobs/jobs-worker.service';
+import {
+  PAYMENT_GATEWAY,
+  PaymentGateway,
+} from '../../src/modules/payments/payment-gateway.interface';
+import { RefundsService } from '../../src/modules/payments/refunds.service';
 
 describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', () => {
   let app: INestApplication;
   let db: DatabaseService;
   let jobsWorker: JobsWorkerService;
+  let refundsService: RefundsService;
+  let paymentGateway: PaymentGateway;
   let adminToken: string;
   let config: ReturnType<typeof getAppConfig>;
   let uploadTmpDir: string;
@@ -106,6 +113,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
 
     db = app.get(DatabaseService);
     jobsWorker = app.get(JobsWorkerService);
+    refundsService = app.get(RefundsService);
+    paymentGateway = app.get<PaymentGateway>(PAYMENT_GATEWAY);
 
     const adminLogin = await request(app.getHttpServer())
       .post(`${prefix}/auth/login`)
@@ -1525,5 +1534,411 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     );
     expect(Number(termRefundRow.amount_paise)).toBe(15800);
     expect(termRefundRow.status).toBe('PENDING');
+  });
+
+  test('10. Refund engine: FOOD_ONLY fee retention, idempotency, crash recovery, partial/bounds validation, merchant 403 & webhooks', async () => {
+    const merchant = await registerVerifiedMerchant('p4-ref');
+    const listing = await publishListing(merchant.token, merchant.locationId, {
+      title: 'Refund Engine Pastry Box',
+      originalPricePaise: 30000,
+      discountedPricePaise: 15000, // ₹150 food + ₹8 fee = ₹158 (15800 paise)
+      totalQty: 10,
+      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
+      pickupEnd: new Date(Date.now() + 5 * 3600_000).toISOString(),
+      bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
+    });
+    const cust = await registerCustomer('p4-cust');
+
+    // (a) FOOD_ONLY early cancel refund when refundFeeOnEarlyCancel = false
+    await request(app.getHttpServer())
+      .patch(`${prefix}/admin/settings`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ refundFeeOnEarlyCancel: false })
+      .expect(200);
+
+    const resFoodOnly = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        locationId: merchant.locationId,
+        items: [{ listingId: listing.id, quantity: 1 }],
+      })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${resFoodOnly.body.id}/payment/simulate`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ outcome: 'success' })
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${resFoodOnly.body.id}/cancel`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .expect(201);
+
+    await jobsWorker.runOnce();
+
+    const [foodOnlyOrder] = await db.query<any[]>(
+      'SELECT status, amount_charged_paise, refunded_paise, merchant_payout_paise, settlement_outcome, reservation_fee_payment_status FROM orders WHERE id = ?',
+      [resFoodOnly.body.id],
+    );
+    expect(foodOnlyOrder.status).toBe('REFUNDED');
+    expect(Number(foodOnlyOrder.amount_charged_paise)).toBe(15800);
+    expect(Number(foodOnlyOrder.refunded_paise)).toBe(15000);
+    expect(Number(foodOnlyOrder.merchant_payout_paise)).toBe(0);
+    expect(foodOnlyOrder.settlement_outcome).toBe('REFUNDED_FOOD');
+    expect(foodOnlyOrder.reservation_fee_payment_status).toBe('PAID');
+    // Conservation: amount_charged = refunded + merchant_share + platform_retained (15800 = 15000 + 0 + 800)
+    const retainedFoodOnly =
+      Number(foodOnlyOrder.amount_charged_paise) -
+      Number(foodOnlyOrder.refunded_paise) -
+      Number(foodOnlyOrder.merchant_payout_paise);
+    expect(retainedFoodOnly).toBe(800);
+
+    const [foodOnlyAttempt] = await db.query<any[]>(
+      'SELECT id, gateway_payment_id, refunded_paise, status FROM payment_attempts WHERE order_id = ?',
+      [resFoodOnly.body.id],
+    );
+    expect(Number(foodOnlyAttempt.refunded_paise)).toBe(15000);
+    expect(foodOnlyAttempt.status).toBe('PARTIALLY_REFUNDED');
+
+    const [foodOnlyRefund] = await db.query<any[]>(
+      'SELECT id, kind, amount_paise, status FROM refunds WHERE order_id = ?',
+      [resFoodOnly.body.id],
+    );
+    expect(foodOnlyRefund.kind).toBe('FOOD_ONLY');
+    expect(Number(foodOnlyRefund.amount_paise)).toBe(15000);
+    expect(foodOnlyRefund.status).toBe('PROCESSED');
+
+    // (b) Running processRefund twice produces exactly one gateway refund
+    const secondRun = await refundsService.processRefund(String(foodOnlyRefund.id));
+    expect((secondRun as any).skipped).toBe(true);
+    const gwRefundsFoodOnly = await paymentGateway.fetchRefunds(
+      String(foodOnlyAttempt.gateway_payment_id),
+    );
+    expect(gwRefundsFoodOnly).toHaveLength(1);
+    const [orderAfterDouble] = await db.query<any[]>(
+      'SELECT refunded_paise FROM orders WHERE id = ?',
+      [resFoodOnly.body.id],
+    );
+    expect(Number(orderAfterDouble.refunded_paise)).toBe(15000);
+
+    // Restore refundFeeOnEarlyCancel = true
+    await request(app.getHttpServer())
+      .patch(`${prefix}/admin/settings`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ refundFeeOnEarlyCancel: true })
+      .expect(200);
+
+    // (c) Simulated crash after gateway call before DB commit -> retry converges with 1 gateway refund
+    const resCrash = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        locationId: merchant.locationId,
+        items: [{ listingId: listing.id, quantity: 1 }],
+      })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${resCrash.body.id}/payment/simulate`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ outcome: 'success' })
+      .expect(200);
+
+    const crashReq = await db.withTransaction((conn) =>
+      refundsService.requestRefundInTx(conn, {
+        orderId: resCrash.body.id,
+        kind: 'FULL',
+        reason: 'Crash recovery verification',
+        actor: { id: null, role: 'SYSTEM' },
+      }),
+    );
+    // Repeated requestRefundInTx with same orderId & kind returns existing row idempotently
+    const crashReqReplay = await db.withTransaction((conn) =>
+      refundsService.requestRefundInTx(conn, {
+        orderId: resCrash.body.id,
+        kind: 'FULL',
+        reason: 'Crash recovery verification',
+        actor: { id: null, role: 'SYSTEM' },
+      }),
+    );
+    expect(crashReqReplay.refundId).toBe(crashReq.refundId);
+    expect(crashReqReplay.deduplicated).toBe(true);
+
+    const [crashAttempt] = await db.query<any[]>(
+      'SELECT gateway_payment_id FROM payment_attempts WHERE order_id = ?',
+      [resCrash.body.id],
+    );
+    const crashSpy = jest
+      .spyOn(db, 'withTransaction')
+      .mockRejectedValueOnce(new Error('Simulated crash before DB commit'));
+    await expect(refundsService.processRefund(crashReq.refundId)).rejects.toThrow(
+      'Simulated crash before DB commit',
+    );
+    crashSpy.mockRestore();
+
+    // Gateway has 1 refund created with notes.ref === crashReq.refundId, while DB is still PENDING
+    const gwCrashPreRetry = await paymentGateway.fetchRefunds(
+      String(crashAttempt.gateway_payment_id),
+    );
+    expect(gwCrashPreRetry).toHaveLength(1);
+    expect(gwCrashPreRetry[0]?.notes.ref).toBe(crashReq.refundId);
+    const [pendingCrashRefund] = await db.query<any[]>(
+      'SELECT status, gateway_refund_id FROM refunds WHERE id = ?',
+      [crashReq.refundId],
+    );
+    expect(pendingCrashRefund.status).toBe('PENDING');
+    expect(pendingCrashRefund.gateway_refund_id).toBeNull();
+
+    // Retry converges to PROCESSED reusing the same single gateway refund
+    await refundsService.processRefund(crashReq.refundId);
+    const gwCrashPostRetry = await paymentGateway.fetchRefunds(
+      String(crashAttempt.gateway_payment_id),
+    );
+    expect(gwCrashPostRetry).toHaveLength(1);
+    const [crashOrderFinal] = await db.query<any[]>(
+      'SELECT status, amount_charged_paise, refunded_paise, merchant_payout_paise, settlement_outcome FROM orders WHERE id = ?',
+      [resCrash.body.id],
+    );
+    expect(crashOrderFinal.status).toBe('REFUNDED');
+    expect(Number(crashOrderFinal.refunded_paise)).toBe(15800);
+    expect(crashOrderFinal.settlement_outcome).toBe('REFUNDED_FULL');
+    expect(
+      Number(crashOrderFinal.refunded_paise) +
+        Number(crashOrderFinal.merchant_payout_paise),
+    ).toBe(Number(crashOrderFinal.amount_charged_paise));
+
+    // (d) Bounds check + Admin PARTIAL refund + (e) Merchant gets 403 on POST /orders/:id/refund
+    const resAdmin = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        locationId: merchant.locationId,
+        items: [{ listingId: listing.id, quantity: 1 }],
+      })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${resAdmin.body.id}/payment/simulate`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ outcome: 'success' })
+      .expect(200);
+
+    // Merchant is forbidden from calling /refund directly (403)
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${resAdmin.body.id}/refund`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .send({ reason: 'Merchant should not refund directly', kind: 'FULL' })
+      .expect(403);
+
+    // Refund larger than remaining refundable amount is rejected
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${resAdmin.body.id}/refund`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        reason: 'Exceeds total charged',
+        kind: 'PARTIAL',
+        amountPaise: 15801,
+      })
+      .expect(409);
+
+    // Admin issues partial refund of ₹50 (5000 paise)
+    const partialRes = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${resAdmin.body.id}/refund`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        reason: 'Partial goodwill refund',
+        kind: 'PARTIAL',
+        amountPaise: 5000,
+      })
+      .expect(201);
+    expect(partialRes.body.refundedPaise).toBe(5000);
+    expect(partialRes.body.totalRefundedPaise).toBe(5000);
+
+    // Requesting FOOD_ONLY (15000) > remaining refundable (10800) is rejected
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${resAdmin.body.id}/refund`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        reason: 'Exceeds remaining after partial',
+        kind: 'FOOD_ONLY',
+      })
+      .expect(409);
+
+    // Admin finishes refund with FULL (remaining 10800) -> 15800 total refunded
+    const finishRes = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${resAdmin.body.id}/refund`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        reason: 'Complete remaining refund',
+        kind: 'FULL',
+      })
+      .expect(201);
+    expect(finishRes.body.refundedPaise).toBe(10800);
+    expect(finishRes.body.totalRefundedPaise).toBe(15800);
+    expect(finishRes.body.settlementOutcome).toBe('REFUNDED_FULL');
+
+    const [adminOrderRow] = await db.query<any[]>(
+      'SELECT amount_charged_paise, refunded_paise, merchant_payout_paise FROM orders WHERE id = ?',
+      [resAdmin.body.id],
+    );
+    expect(Number(adminOrderRow.refunded_paise)).toBe(15800);
+    expect(Number(adminOrderRow.merchant_payout_paise)).toBe(0);
+    expect(Number(adminOrderRow.amount_charged_paise)).toBe(15800);
+
+    // Gateway failure increments refunds.attempts + stores last_error, then refund.failed/refund.processed webhooks work
+    const resWhRefund = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        locationId: merchant.locationId,
+        items: [{ listingId: listing.id, quantity: 1 }],
+      })
+      .expect(201);
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${resWhRefund.body.id}/payment/simulate`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ outcome: 'success' })
+      .expect(200);
+
+    const whReq = await db.withTransaction((conn) =>
+      refundsService.requestRefundInTx(conn, {
+        orderId: resWhRefund.body.id,
+        kind: 'FULL',
+        reason: 'Webhook refund lifecycle test',
+        actor: { id: null, role: 'SYSTEM' },
+      }),
+    );
+
+    const errSpy = jest
+      .spyOn(paymentGateway, 'refundPayment')
+      .mockRejectedValueOnce(new Error('Gateway 502 temporary outage'));
+    await expect(refundsService.processRefund(whReq.refundId)).rejects.toThrow(
+      'Gateway 502 temporary outage',
+    );
+    errSpy.mockRestore();
+
+    const [afterErrRefund] = await db.query<any[]>(
+      'SELECT attempts, last_error FROM refunds WHERE id = ?',
+      [whReq.refundId],
+    );
+    expect(Number(afterErrRefund.attempts)).toBe(1);
+    expect(afterErrRefund.last_error).toContain('Gateway 502 temporary outage');
+
+    const [whAttempt] = await db.query<any[]>(
+      'SELECT gateway_payment_id FROM payment_attempts WHERE order_id = ?',
+      [resWhRefund.body.id],
+    );
+
+    // refund.failed webhook marks FAILED, audits REFUND_FAILED, and keeps AUTO_REFUND retrying
+    const failWh = {
+      id: `evt_rfnd_fail_${crypto.randomBytes(4).toString('hex')}`,
+      event: 'refund.failed',
+      payload: {
+        refund: {
+          entity: {
+            id: `rfnd_fail_${crypto.randomBytes(4).toString('hex')}`,
+            payment_id: whAttempt.gateway_payment_id,
+            notes: { ref: whReq.refundId },
+            error_description: 'Bank rejected refund temporarily',
+          },
+        },
+      },
+    };
+    const failWhRaw = JSON.stringify(failWh);
+    await request(app.getHttpServer())
+      .post(`${prefix}/payments/webhooks/razorpay`)
+      .set('Content-Type', 'application/json')
+      .set(
+        'X-Razorpay-Signature',
+        hmacSha256Hex(config.RAZORPAY_WEBHOOK_SECRET, failWhRaw),
+      )
+      .set('X-Razorpay-Event-Id', failWh.id)
+      .send(failWhRaw)
+      .expect(200);
+
+    const [failedRfndRow] = await db.query<any[]>(
+      'SELECT status, last_error FROM refunds WHERE id = ?',
+      [whReq.refundId],
+    );
+    expect(failedRfndRow.status).toBe('FAILED');
+    expect(failedRfndRow.last_error).toContain('Bank rejected refund');
+
+    const [refundFailAudit] = await db.query<any[]>(
+      "SELECT action FROM audit_logs WHERE entity_id = ? AND action = 'REFUND_FAILED' LIMIT 1",
+      [resWhRefund.body.id],
+    );
+    expect(refundFailAudit?.action).toBe('REFUND_FAILED');
+
+    // Now run AUTO_REFUND via worker -> retries FAILED refund and converges to REFUNDED
+    await jobsWorker.runOnce();
+    const [finalWhOrder] = await db.query<any[]>(
+      'SELECT status, refunded_paise, amount_charged_paise FROM orders WHERE id = ?',
+      [resWhRefund.body.id],
+    );
+    expect(finalWhOrder.status).toBe('REFUNDED');
+    expect(Number(finalWhOrder.refunded_paise)).toBe(15800);
+    expect(Number(finalWhOrder.amount_charged_paise)).toBe(15800);
+
+    // Also verify refund.processed webhook marks PENDING refund as PROCESSED
+    const resWhProc = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        locationId: merchant.locationId,
+        items: [{ listingId: listing.id, quantity: 1 }],
+      })
+      .expect(201);
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${resWhProc.body.id}/payment/simulate`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ outcome: 'success' })
+      .expect(200);
+
+    const procReq = await db.withTransaction((conn) =>
+      refundsService.requestRefundInTx(conn, {
+        orderId: resWhProc.body.id,
+        kind: 'FULL',
+        reason: 'Webhook processed test',
+        actor: { id: null, role: 'SYSTEM' },
+      }),
+    );
+    const [procAttempt] = await db.query<any[]>(
+      'SELECT gateway_payment_id FROM payment_attempts WHERE order_id = ?',
+      [resWhProc.body.id],
+    );
+
+    const procWh = {
+      id: `evt_rfnd_proc_${crypto.randomBytes(4).toString('hex')}`,
+      event: 'refund.processed',
+      payload: {
+        refund: {
+          entity: {
+            id: `rfnd_proc_${crypto.randomBytes(4).toString('hex')}`,
+            payment_id: procAttempt.gateway_payment_id,
+            notes: { ref: procReq.refundId },
+          },
+        },
+      },
+    };
+    const procWhRaw = JSON.stringify(procWh);
+    await request(app.getHttpServer())
+      .post(`${prefix}/payments/webhooks/razorpay`)
+      .set('Content-Type', 'application/json')
+      .set(
+        'X-Razorpay-Signature',
+        hmacSha256Hex(config.RAZORPAY_WEBHOOK_SECRET, procWhRaw),
+      )
+      .set('X-Razorpay-Event-Id', procWh.id)
+      .send(procWhRaw)
+      .expect(200);
+
+    const [procOrderRow] = await db.query<any[]>(
+      'SELECT status, refunded_paise FROM orders WHERE id = ?',
+      [resWhProc.body.id],
+    );
+    expect(procOrderRow.status).toBe('REFUNDED');
+    expect(Number(procOrderRow.refunded_paise)).toBe(15800);
   });
 });

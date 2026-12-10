@@ -12,6 +12,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import {
   initiatePaymentSchema,
+  REFUND_KINDS,
   verifyCheckoutPaymentSchema,
 } from '@dezzlr/shared';
 import { ZodValidationPipe } from '../../common/zod-pipe';
@@ -19,6 +20,7 @@ import { CurrentUser, Public, Roles } from '../auth/auth.decorators';
 import { AuthUser } from '../auth/auth.types';
 import { RequestWithContext } from '../observability/request-context.middleware';
 import { PaymentsService } from './payments.service';
+import { RefundsService } from './refunds.service';
 
 const simOutcomeSchema = z.object({
   outcome: z
@@ -26,15 +28,28 @@ const simOutcomeSchema = z.object({
     .default('success'),
 });
 
-const refundSchema = z.object({
-  reason: z.string().trim().min(4).max(300),
-});
+const refundSchema = z
+  .object({
+    reason: z.string().trim().min(4).max(300),
+    kind: z.enum(REFUND_KINDS).default('FULL'),
+    amountPaise: z.number().int().positive().optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.kind === 'PARTIAL' && val.amountPaise === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['amountPaise'],
+        message: 'amountPaise is required when kind is PARTIAL',
+      });
+    }
+  });
 
 @ApiTags('payments')
 @Controller()
 export class PaymentsController {
   constructor(
     @Inject(PaymentsService) private readonly payments: PaymentsService,
+    @Inject(RefundsService) private readonly refunds: RefundsService,
   ) {}
 
   @ApiBearerAuth()
@@ -95,13 +110,13 @@ export class PaymentsController {
   }
 
   @ApiBearerAuth()
-  @Roles('ADMIN', 'MERCHANT_OWNER')
+  @Roles('ADMIN')
   @Post('orders/:orderId/refund')
   refundOrder(
     @CurrentUser() user: AuthUser,
     @Param('orderId') orderId: string,
     @Body(new ZodValidationPipe(refundSchema)) body: z.infer<typeof refundSchema>,
   ) {
-    return this.payments.issueRefund(user, orderId, body.reason);
+    return this.refunds.adminIssueRefund(user, orderId, body);
   }
 }

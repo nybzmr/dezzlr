@@ -11,6 +11,7 @@ import {
   CreateGatewayOrderInput,
   GatewayOrderResult,
   GatewayPaymentDetails,
+  GatewayRefundDetails,
   PaymentGateway,
   RefundResult,
 } from './payment-gateway.interface';
@@ -25,6 +26,7 @@ import {
 @Injectable()
 export class RazorpayGateway implements PaymentGateway {
   readonly providerName: 'RAZORPAY' | 'SIMULATED_RAZORPAY';
+  private readonly simulatedRefunds = new Map<string, GatewayRefundDetails[]>();
 
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -348,12 +350,46 @@ export class RazorpayGateway implements PaymentGateway {
     gatewayPaymentId: string;
     amountPaise: number;
     reason: string;
+    ref?: string;
   }): Promise<RefundResult> {
     if (this.providerName === 'SIMULATED_RAZORPAY') {
+      const notes: Record<string, string> = { reason: input.reason };
+      if (input.ref) {
+        notes.ref = input.ref;
+      }
+
+      const existing = this.simulatedRefunds.get(input.gatewayPaymentId) ?? [];
+      if (input.ref) {
+        const match = existing.find(
+          (r) => r.notes.ref === input.ref && r.status !== 'failed',
+        );
+        if (match) {
+          return {
+            gatewayRefundId: match.id,
+            status: match.status === 'processed' ? 'PROCESSED' : 'PENDING',
+          };
+        }
+      }
+
+      const gatewayRefundId = `rfnd_sim_${crypto.randomBytes(8).toString('hex')}`;
+      existing.push({
+        id: gatewayRefundId,
+        paymentId: input.gatewayPaymentId,
+        amountPaise: input.amountPaise,
+        status: 'processed',
+        notes,
+      });
+      this.simulatedRefunds.set(input.gatewayPaymentId, existing);
+
       return {
-        gatewayRefundId: `rfnd_sim_${crypto.randomBytes(8).toString('hex')}`,
+        gatewayRefundId,
         status: 'PROCESSED',
       };
+    }
+
+    const notes: Record<string, string> = { reason: input.reason };
+    if (input.ref) {
+      notes.ref = input.ref;
     }
 
     const res = await fetch(
@@ -366,7 +402,7 @@ export class RazorpayGateway implements PaymentGateway {
         },
         body: JSON.stringify({
           amount: input.amountPaise,
-          notes: { reason: input.reason },
+          notes,
         }),
       },
     );
@@ -375,10 +411,89 @@ export class RazorpayGateway implements PaymentGateway {
       const body = await res.text();
       throw new Error(`Razorpay refund failed (${res.status}): ${body}`);
     }
-    const data = (await res.json()) as { id: string };
+    const data = (await res.json()) as { id: string; status?: string };
     return {
       gatewayRefundId: data.id,
-      status: 'PROCESSED',
+      status: data.status === 'pending' ? 'PENDING' : 'PROCESSED',
     };
+  }
+
+  async fetchRefunds(paymentId: string): Promise<GatewayRefundDetails[]> {
+    if (this.providerName === 'SIMULATED_RAZORPAY') {
+      const byId = new Map<string, GatewayRefundDetails>();
+      for (const r of this.simulatedRefunds.get(paymentId) ?? []) {
+        byId.set(r.id, r);
+      }
+      if (this.db) {
+        const rows = await this.db.query<RowDataPacket[]>(
+          `SELECT r.id AS refund_id, r.gateway_refund_id, r.amount_paise, r.status, r.reason
+           FROM refunds r
+           JOIN payment_attempts pa ON pa.id = r.payment_attempt_id
+           WHERE pa.gateway_payment_id = ? AND r.gateway_refund_id IS NOT NULL
+           ORDER BY r.created_at ASC`,
+          [paymentId],
+        );
+        for (const row of rows) {
+          const gwId = String(row.gateway_refund_id);
+          if (!byId.has(gwId)) {
+            byId.set(gwId, {
+              id: gwId,
+              paymentId,
+              amountPaise: Number(row.amount_paise),
+              status: String(row.status).toLowerCase(),
+              notes: {
+                reason: String(row.reason ?? ''),
+                ref: String(row.refund_id),
+              },
+            });
+          }
+        }
+      }
+      return [...byId.values()];
+    }
+
+    const res = await fetch(
+      `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}/refunds`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: this.getBasicAuthHeader(),
+        },
+      },
+    );
+
+    if (res.status === 404) {
+      return [];
+    }
+    if (!res.ok) {
+      const body = await res.text();
+      throw new Error(`Razorpay fetchRefunds failed (${res.status}): ${body}`);
+    }
+
+    const data = (await res.json()) as {
+      items?: Array<{
+        id: string;
+        payment_id?: string | null;
+        amount: number;
+        status: string;
+        notes?: Record<string, unknown> | null;
+      }>;
+    };
+
+    return (data.items ?? []).map((item) => {
+      const notes: Record<string, string> = {};
+      if (item.notes && typeof item.notes === 'object' && !Array.isArray(item.notes)) {
+        for (const [k, v] of Object.entries(item.notes)) {
+          if (v !== undefined && v !== null) notes[k] = String(v);
+        }
+      }
+      return {
+        id: String(item.id),
+        paymentId: String(item.payment_id ?? paymentId),
+        amountPaise: Number(item.amount),
+        status: String(item.status),
+        notes,
+      };
+    });
   }
 }

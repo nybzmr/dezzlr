@@ -11,6 +11,7 @@ import { APP_CONFIG, DatabaseService } from '../../database/database.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ObservabilityService } from '../observability/observability.service';
 import { PaymentsService } from '../payments/payments.service';
+import { RefundsService } from '../payments/refunds.service';
 import { ReservationsService } from '../reservations/reservations.service';
 
 @Injectable()
@@ -24,6 +25,7 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(ReservationsService) private readonly reservations: ReservationsService,
     @Inject(PaymentsService) private readonly payments: PaymentsService,
+    @Inject(RefundsService) private readonly refunds: RefundsService,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(ObservabilityService) private readonly obs: ObservabilityService,
   ) {}
@@ -192,16 +194,8 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     if (jobType === 'AUTO_REFUND') {
-      if (!payload.orderId) throw new Error('AUTO_REFUND missing orderId');
-      await this.payments.issueRefund(
-        null,
-        String(payload.orderId),
-        String(
-          payload.reason ??
-            'Automatic reservation-fee refund',
-        ),
-        payload.refundId ? String(payload.refundId) : undefined,
-      );
+      if (!payload.refundId) throw new Error('AUTO_REFUND missing refundId');
+      await this.refunds.processRefund(String(payload.refundId));
       return;
     }
     if (jobType === 'NOTIFY_USER') {
