@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  BackHandler,
   Linking,
   Platform,
   Pressable,
@@ -11,67 +12,125 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import * as WebBrowser from 'expo-web-browser';
 import { useLocalSearchParams } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import QRCode from 'react-native-qrcode-svg';
-import { formatInr } from '@dezzlr/shared';
+import { DisputeKind, formatInr } from '@dezzlr/shared';
+import { DisputeModal } from '../../src/components/DisputeModal';
+import { OrderStatusBadge } from '../../src/components/OrderStatusBadge';
+import { PolicyNotice } from '../../src/components/PolicyNotice';
+import { PricingBreakdownCard } from '../../src/components/PricingBreakdownCard';
 import { useMobile } from '../../src/context/MobileContext';
-import { t } from '../../src/i18n/translations';
-import { mobileFetch, MobileApiError } from '../../src/lib/api';
+import { t, translateDisputeKind } from '../../src/i18n/translations';
+import {
+  ASSET_BASE_URL,
+  InitiatePaymentResponse,
+  mobileFetch,
+  MobileApiError,
+  MobileOrderDetail,
+} from '../../src/lib/api';
 
-interface OrderDetail {
-  id: string;
-  orderNumber: string;
-  merchantId: string;
-  businessName: string;
-  fssaiLicenseNo: string | null;
-  merchantContactPhone: string | null;
-  locationName: string;
-  addressLine1: string;
-  neighborhood: string;
-  city: string;
-  locationLat: number;
-  locationLng: number;
-  pickupInstructions: string;
-  status: string;
-  reservationFeePaymentStatus: string;
-  merchantPaymentStatus: string;
-  merchantConfirmedAmountPaise: number | null;
-  merchantConfirmedPaymentMethod: string | null;
-  foodSubtotalPaise: number;
-  payAtPickupPaise: number;
-  reservationFeePaise: number;
-  reservationFeeTaxPaise: number;
-  amountCollectedByDezzlrPaise: number;
-  dezzlrReceiptNumber: string | null;
-  cancellationPolicySnapshot: string | null;
-  reservationExpiresAt: string;
-  pickupSlotStart: string | null;
-  pickupSlotEnd: string | null;
-  pickupCode: string | null;
-  qrToken: string | null;
-  hasReview: boolean;
-  items: Array<{
-    id: string;
-    listingId: string;
-    title: string;
-    quantity: number;
-    lineTotalPaise: number;
-  }>;
+function formatCountdown(remainingSec: number): string {
+  const hours = Math.floor(remainingSec / 3600);
+  const mins = Math.floor((remainingSec % 3600) / 60);
+  const secs = remainingSec % 60;
+  if (hours > 0) {
+    return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatTimeOnly(iso: string): string {
+  return new Date(iso).toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function formatDateTime(iso: string): string {
+  return new Date(iso).toLocaleString([], {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  });
+}
+
+function getOrderMoney(order: MobileOrderDetail) {
+  const foodSubtotalPaise = order.foodSubtotalPaise ?? 0;
+  const platformFeePaise =
+    order.platformFeePaise ?? order.reservationFeePaise ?? 0;
+  const platformFeeTaxPaise =
+    order.platformFeeTaxPaise ?? order.reservationFeeTaxPaise ?? 0;
+  const totalPayablePaise =
+    order.totalPayablePaise ??
+    order.amountCollectedByDezzlrPaise ??
+    foodSubtotalPaise + platformFeePaise + platformFeeTaxPaise;
+  const amountChargedPaise = order.amountChargedPaise ?? totalPayablePaise;
+  const refundedPaise = order.refundedPaise ?? order.noShow?.refundedPaise ?? 0;
+  const retainedFeePaise =
+    order.noShow?.platformFeeRetainedPaise ??
+    (refundedPaise > 0 && refundedPaise < amountChargedPaise
+      ? amountChargedPaise - refundedPaise
+      : 0);
+
+  return {
+    foodSubtotalPaise,
+    platformFeePaise,
+    platformFeeTaxPaise,
+    totalPayablePaise,
+    amountChargedPaise,
+    refundedPaise,
+    retainedFeePaise,
+  };
 }
 
 export default function OrderDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
+  const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
-  const { locale } = useMobile();
+  const { locale, publicConfig, isSimulatedCheckoutAllowed } = useMobile();
+
   const [secondsLeft, setSecondsLeft] = useState(0);
+  const [windowSecondsLeft, setWindowSecondsLeft] = useState<number | null>(null);
+  const [pollingPayment, setPollingPayment] = useState(false);
+  const [paymentNotice, setPaymentNotice] = useState<string | null>(null);
+  const [disputeOpen, setDisputeOpen] = useState(false);
+
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState('');
   const [incidentSummary, setIncidentSummary] = useState('');
 
+  const mountedRef = useRef(true);
+  const cancelPollRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelPollRef.current = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (disputeOpen) {
+        setDisputeOpen(false);
+        return true;
+      }
+      if (pollingPayment) {
+        cancelPollRef.current = true;
+        setPollingPayment(false);
+        void queryClient.invalidateQueries({ queryKey: ['my-orders'] });
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [disputeOpen, pollingPayment, queryClient]);
+
   const { data: order, isLoading, refetch } = useQuery({
     queryKey: ['order-detail', id],
-    queryFn: () => mobileFetch<OrderDetail>(`/orders/${id}`),
+    queryFn: () => mobileFetch<MobileOrderDetail>(`/orders/${id}`),
     enabled: Boolean(id),
     refetchInterval: (q) =>
       q.state.data &&
@@ -99,19 +158,116 @@ export default function OrderDetailScreen() {
     return () => clearInterval(iv);
   }, [order?.reservationExpiresAt]);
 
+  const windowEndIso = order?.pickupSlotEnd ?? order?.items[0]?.pickupEnd ?? null;
+  useEffect(() => {
+    if (!windowEndIso || order?.status !== 'CONFIRMED') {
+      setWindowSecondsLeft(null);
+      return;
+    }
+    const tick = () => {
+      setWindowSecondsLeft(
+        Math.max(
+          0,
+          Math.floor((new Date(windowEndIso).getTime() - Date.now()) / 1000),
+        ),
+      );
+    };
+    tick();
+    const iv = setInterval(tick, 1000);
+    return () => clearInterval(iv);
+  }, [windowEndIso, order?.status]);
+
+  const pollOrderAfterCheckout = async (expiresAtIso: string) => {
+    if (!id) return;
+    cancelPollRef.current = false;
+    setPollingPayment(true);
+    const deadlineMs = Date.now() + 90_000;
+
+    try {
+      while (
+        mountedRef.current &&
+        !cancelPollRef.current &&
+        Date.now() <= deadlineMs
+      ) {
+        try {
+          const latest = await mobileFetch<MobileOrderDetail>(`/orders/${id}`);
+          if (!mountedRef.current || cancelPollRef.current) return;
+
+          queryClient.setQueryData(['order-detail', id], latest);
+          void queryClient.invalidateQueries({ queryKey: ['my-orders'] });
+
+          if (latest.status === 'CONFIRMED') {
+            setPaymentNotice(null);
+            return;
+          }
+          if (
+            latest.status === 'EXPIRED' ||
+            !['FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING'].includes(
+              latest.status,
+            )
+          ) {
+            if (latest.status === 'EXPIRED') {
+              setPaymentNotice(t(locale, 'holdExpiredMessage'));
+            }
+            return;
+          }
+        } catch {
+          // Keep polling until 90s timeout
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+      }
+
+      if (mountedRef.current && !cancelPollRef.current) {
+        setPaymentNotice(
+          `${t(locale, 'paymentNotCompletedUntil')} ${formatTimeOnly(expiresAtIso)}`,
+        );
+      }
+    } finally {
+      if (mountedRef.current) {
+        setPollingPayment(false);
+      }
+    }
+  };
+
   const payMutation = useMutation({
     mutationFn: async () => {
-      if (__DEV__) {
+      setPaymentNotice(null);
+      if (isSimulatedCheckoutAllowed) {
         return mobileFetch(`/orders/${id}/payment/simulate`, {
           method: 'POST',
           body: JSON.stringify({ outcome: 'success' }),
         });
       }
-      // Production: initiate gateway order for Razorpay native/checkout flow
-      return mobileFetch(`/orders/${id}/payment/initiate`, {
-        method: 'POST',
-        body: JSON.stringify({}),
-      });
+
+      const init = await mobileFetch<InitiatePaymentResponse>(
+        `/orders/${id}/payment/initiate`,
+        {
+          method: 'POST',
+          body: JSON.stringify({}),
+        },
+      );
+      const checkoutUrl = init.checkoutUrl.startsWith('http')
+        ? init.checkoutUrl
+        : `${ASSET_BASE_URL}${init.checkoutUrl}`;
+
+      const result = await WebBrowser.openAuthSessionAsync(
+        checkoutUrl,
+        'dezzlr://payment-result',
+      );
+      const expiresAtIso =
+        init.reservationExpiresAt || order?.reservationExpiresAt || '';
+
+      if (result.type === 'cancel' || result.type === 'dismiss') {
+        if (expiresAtIso) {
+          setPaymentNotice(
+            `${t(locale, 'paymentNotCompletedUntil')} ${formatTimeOnly(expiresAtIso)}`,
+          );
+        }
+      }
+
+      await pollOrderAfterCheckout(expiresAtIso);
+      return result;
     },
     onSuccess: () => {
       void refetch();
@@ -120,8 +276,9 @@ export default function OrderDetailScreen() {
     onError: (err) => {
       Alert.alert(
         'Payment error',
-        err instanceof MobileApiError ? err.message : 'Unable to process reservation fee',
+        err instanceof MobileApiError ? err.message : 'Unable to initiate checkout',
       );
+      void refetch();
     },
   });
 
@@ -131,6 +288,9 @@ export default function OrderDetailScreen() {
         method: 'POST',
       }),
     onSuccess: () => {
+      cancelPollRef.current = true;
+      setPollingPayment(false);
+      setPaymentNotice(null);
       void refetch();
       void queryClient.invalidateQueries({ queryKey: ['my-orders'] });
     },
@@ -187,11 +347,18 @@ export default function OrderDetailScreen() {
     );
   }
 
+  const money = getOrderMoney(order);
   const isUnpaidHold = ['FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING'].includes(
     order.status,
   );
-  const mins = Math.floor(secondsLeft / 60);
-  const secs = secondsLeft % 60;
+  const isLateCancelPending =
+    order.status === 'CANCELLED' && order.noShow?.decision === 'PENDING';
+  const showRefundBox =
+    order.status === 'REFUNDED' ||
+    (money.refundedPaise > 0 &&
+      ['CANCELLED', 'MERCHANT_CANCELLED', 'FOOD_SAFETY_BLOCKED'].includes(
+        order.status,
+      ));
 
   const openMaps = () => {
     const label = encodeURIComponent(`${order.businessName} ${order.locationName}`);
@@ -203,11 +370,20 @@ export default function OrderDetailScreen() {
   };
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={[
+        styles.content,
+        { paddingBottom: Math.max(40, insets.bottom + 24) },
+      ]}
+    >
       <View style={styles.headerCard}>
         <View style={styles.rowBetween}>
-          <Text style={styles.orderNum}>{order.orderNumber}</Text>
-          <Text style={styles.statusBadge}>{order.status}</Text>
+          <Text style={styles.orderNum}>
+            {order.orderNumber}
+            {order.dezzlrReceiptNumber ? ` · ${order.dezzlrReceiptNumber}` : ''}
+          </Text>
+          <OrderStatusBadge status={order.status} locale={locale} />
         </View>
         <Text style={styles.storeTitle}>{order.businessName}</Text>
         <Text style={styles.subText}>
@@ -233,34 +409,19 @@ export default function OrderDetailScreen() {
         </View>
       </View>
 
-      {/* Financial Split Card */}
-      <View style={styles.splitCard}>
-        <View style={styles.rowBetween}>
-          <Text style={styles.splitLabel}>{t(locale, 'dezzlrReservationFee')}</Text>
-          <Text style={styles.splitVal}>
-            {formatInr(order.amountCollectedByDezzlrPaise)} (
-            {order.reservationFeePaymentStatus})
-          </Text>
-        </View>
-        {order.dezzlrReceiptNumber ? (
-          <Text style={styles.receiptText}>
-            Dezzlr Receipt: {order.dezzlrReceiptNumber}
-          </Text>
-        ) : null}
-        <View style={styles.divider} />
-        <View style={styles.rowBetween}>
-          <Text style={styles.pickupPayLabel}>{t(locale, 'payAtPickup')}</Text>
-          <Text style={styles.pickupPayVal}>
-            {formatInr(order.payAtPickupPaise)}
-          </Text>
-        </View>
-        <Text style={styles.merchantPayStatus}>
-          Merchant direct payment status: {order.merchantPaymentStatus}
-          {order.merchantConfirmedPaymentMethod
-            ? ` (${order.merchantConfirmedPaymentMethod})`
-            : ''}
-        </Text>
-      </View>
+      <PricingBreakdownCard
+        foodSubtotalPaise={money.foodSubtotalPaise}
+        platformFeePaise={money.platformFeePaise}
+        platformFeeTaxPaise={money.platformFeeTaxPaise}
+        totalPayablePaise={money.totalPayablePaise}
+        locale={locale}
+        title={t(locale, 'paymentBreakdown')}
+        footerNote={
+          order.status === 'CONFIRMED' || order.status === 'COLLECTED'
+            ? t(locale, 'prepaidOnlineSummary')
+            : undefined
+        }
+      />
 
       {/* Items */}
       <View style={styles.card}>
@@ -278,22 +439,52 @@ export default function OrderDetailScreen() {
         </Text>
       </View>
 
-      {/* Unpaid Hold -> Pay Reservation Fee */}
+      {/* Unpaid Hold -> Hosted Checkout */}
       {isUnpaidHold ? (
         <View style={styles.holdBox}>
           <Text style={styles.holdTimer}>
-            Hold expires in {String(mins).padStart(2, '0')}:
-            {String(secs).padStart(2, '0')}
+            Hold: {formatCountdown(secondsLeft)}
           </Text>
+
+          <View style={{ width: '100%' }}>
+            <PolicyNotice
+              locale={locale}
+              publicConfig={publicConfig}
+              fallbackPolicyText={order.cancellationPolicySnapshot}
+            />
+          </View>
+
+          {paymentNotice ? (
+            <View style={styles.noticeBox}>
+              <Text style={styles.noticeText}>{paymentNotice}</Text>
+            </View>
+          ) : null}
+
+          {pollingPayment ? (
+            <View style={styles.pollingRow}>
+              <ActivityIndicator size="small" color="#064e3b" />
+              <Text style={styles.pollingText}>
+                {t(locale, 'checkingPaymentStatus')}
+              </Text>
+            </View>
+          ) : null}
+
           <Pressable
-            disabled={payMutation.isPending}
+            disabled={payMutation.isPending || pollingPayment}
             onPress={() => payMutation.mutate()}
-            style={styles.payBtn}
+            style={[
+              styles.payBtn,
+              (payMutation.isPending || pollingPayment) && { opacity: 0.6 },
+            ]}
           >
             <Text style={styles.payBtnText}>
-              {payMutation.isPending
-                ? 'Processing...'
-                : `${t(locale, 'payReservationFee')} · ${formatInr(order.amountCollectedByDezzlrPaise)}`}
+              {payMutation.isPending || pollingPayment
+                ? t(locale, 'processingPayment')
+                : `${
+                    paymentNotice
+                      ? t(locale, 'retryPaymentButton')
+                      : t(locale, 'payNowButton')
+                  } · ${formatInr(money.totalPayablePaise)}`}
             </Text>
           </Pressable>
           <Pressable
@@ -306,23 +497,32 @@ export default function OrderDetailScreen() {
         </View>
       ) : null}
 
-      {/* Confirmed -> Native SVG QR Ticket */}
+      {/* Confirmed -> Sunlight-Readable High-Contrast QR Ticket */}
       {order.status === 'CONFIRMED' && order.qrToken ? (
         <View style={styles.qrCard}>
           <Text style={styles.qrTitle}>{t(locale, 'pickupTicket')}</Text>
+          {windowSecondsLeft !== null && windowEndIso ? (
+            <View style={styles.windowBadge}>
+              <Text style={styles.windowBadgeText}>
+                {windowSecondsLeft > 0
+                  ? `${t(locale, 'pickupWindowEndsIn')} ${formatCountdown(windowSecondsLeft)} (${formatTimeOnly(windowEndIso)})`
+                  : t(locale, 'pickupWindowEnded')}
+              </Text>
+            </View>
+          ) : null}
           <View style={styles.qrWrap}>
             <QRCode
               value={order.qrToken}
-              size={200}
-              color="#064e3b"
+              size={240}
+              color="#000000"
               backgroundColor="#ffffff"
+              ecl="M"
             />
           </View>
           <Text style={styles.backupLabel}>{t(locale, 'backupCode')}</Text>
           <Text style={styles.backupCode}>{order.pickupCode}</Text>
-          <Text style={styles.payReminder}>
-            Pay {formatInr(order.payAtPickupPaise)} directly to merchant (UPI / Cash)
-            upon scanning.
+          <Text style={styles.prepaidBanner}>
+            {t(locale, 'prepaidOnlineSummary')}
           </Text>
           <Pressable
             onPress={() => cancelMutation.mutate()}
@@ -333,11 +533,104 @@ export default function OrderDetailScreen() {
         </View>
       ) : null}
 
-      {order.cancellationPolicySnapshot ? (
-        <View style={styles.policyBox}>
-          <Text style={styles.policyTitle}>Cancellation Policy</Text>
-          <Text style={styles.policyText}>{order.cancellationPolicySnapshot}</Text>
+      {/* NO_SHOW / Late Cancel Pending */}
+      {order.status === 'NO_SHOW' || isLateCancelPending ? (
+        <View style={styles.noShowPendingCard}>
+          <Text style={styles.noShowPendingTitle}>
+            {order.status === 'NO_SHOW'
+              ? t(locale, 'noShowPendingTitle')
+              : t(locale, 'lateCancelPendingTitle')}
+          </Text>
+          {order.noShow?.deadlineAt ? (
+            <Text style={styles.noShowDeadline}>
+              {t(locale, 'noShowDeadlineLabel')}:{' '}
+              {formatDateTime(order.noShow.deadlineAt)}
+            </Text>
+          ) : null}
+          <Text style={styles.noShowNote}>{t(locale, 'noShowPendingNote')}</Text>
         </View>
+      ) : null}
+
+      {/* NO_SHOW_FORFEITED */}
+      {order.status === 'NO_SHOW_FORFEITED' ? (
+        <View style={styles.forfeitedCard}>
+          <Text style={styles.forfeitedTitle}>
+            {t(locale, 'noShowForfeitedTitle')}
+          </Text>
+          <Text style={styles.forfeitedNote}>
+            {t(locale, 'noShowForfeitedDetail')}
+          </Text>
+          {money.retainedFeePaise > 0 ? (
+            <Text style={styles.forfeitedFee}>
+              {t(locale, 'platformFeeRetained')} (
+              {formatInr(money.retainedFeePaise)})
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* REFUND_REQUIRED / REFUNDED */}
+      {order.status === 'REFUND_REQUIRED' ? (
+        <View style={styles.refundCard}>
+          <Text style={styles.refundTitle}>
+            {t(locale, 'refundProcessingMessage')}
+          </Text>
+          {money.retainedFeePaise > 0 ? (
+            <Text style={styles.refundSub}>
+              {t(locale, 'platformFeeRetained')} (
+              {formatInr(money.retainedFeePaise)})
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+
+      {showRefundBox ? (
+        <View style={styles.refundCard}>
+          <Text style={styles.refundTitle}>
+            {t(locale, 'refundedLabel')}: {formatInr(money.refundedPaise)} (
+            {t(locale, 'ofPaidLabel')} {formatInr(money.amountChargedPaise)})
+          </Text>
+          {money.retainedFeePaise > 0 ? (
+            <Text style={styles.refundSub}>
+              {t(locale, 'platformFeeRetained')} (
+              {formatInr(money.retainedFeePaise)})
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* Existing Dispute */}
+      {order.dispute ? (
+        <View style={styles.card}>
+          <View style={styles.rowBetween}>
+            <Text style={styles.sectionTitle}>
+              {t(locale, 'disputeExistingTitle')}
+            </Text>
+            <Text style={styles.disputeStatusPill}>
+              {t(locale, `disputeStatus_${order.dispute.status}`)}
+            </Text>
+          </View>
+          <Text style={styles.disputeKind}>
+            {translateDisputeKind(locale, order.dispute.kind as DisputeKind)}
+          </Text>
+          <Text style={styles.subText}>{order.dispute.description}</Text>
+          {order.dispute.resolution ? (
+            <Text style={styles.disputeRes}>
+              {t(locale, 'disputeResolutionLabel')}: {order.dispute.resolution}
+              {order.dispute.adminNote ? ` · ${order.dispute.adminNote}` : ''}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* Report a problem button (ONLY when canDispute is true) */}
+      {order.canDispute ? (
+        <Pressable
+          onPress={() => setDisputeOpen(true)}
+          style={styles.disputeBtn}
+        >
+          <Text style={styles.disputeBtnText}>{t(locale, 'reportProblem')}</Text>
+        </Pressable>
       ) : null}
 
       {/* Post-Collection Review */}
@@ -383,7 +676,9 @@ export default function OrderDetailScreen() {
             multiline
           />
           <Pressable
-            disabled={incidentSummary.trim().length < 10 || incidentMutation.isPending}
+            disabled={
+              incidentSummary.trim().length < 10 || incidentMutation.isPending
+            }
             onPress={() => incidentMutation.mutate()}
             style={styles.incidentBtn}
           >
@@ -391,6 +686,19 @@ export default function OrderDetailScreen() {
           </Pressable>
         </View>
       ) : null}
+
+      <DisputeModal
+        visible={disputeOpen}
+        order={order}
+        locale={locale}
+        onClose={() => setDisputeOpen(false)}
+        onSubmitted={async () => {
+          setDisputeOpen(false);
+          Alert.alert(t(locale, 'disputeExistingTitle'), t(locale, 'disputeSubmitted'));
+          await refetch();
+          void queryClient.invalidateQueries({ queryKey: ['my-orders'] });
+        }}
+      />
     </ScrollView>
   );
 }
@@ -407,17 +715,12 @@ const styles = StyleSheet.create({
     borderColor: '#e7e5e4',
     gap: 6,
   },
-  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  orderNum: { fontSize: 12, fontWeight: '700', color: '#78716c' },
-  statusBadge: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: '#064e3b',
-    backgroundColor: '#ecfdf5',
-    paddingHorizontal: 10,
-    paddingVertical: 3,
-    borderRadius: 999,
+  rowBetween: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
   },
+  orderNum: { fontSize: 12, fontWeight: '700', color: '#78716c', flex: 1 },
   storeTitle: { fontSize: 18, fontWeight: '800', color: '#1c1917' },
   subText: { fontSize: 13, color: '#57534e' },
   actionLinks: { flexDirection: 'row', gap: 10, marginTop: 6 },
@@ -428,21 +731,6 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   linkBtnText: { color: '#064e3b', fontSize: 12, fontWeight: '700' },
-  splitCard: {
-    backgroundColor: '#ecfdf5',
-    borderRadius: 16,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: '#a7f3d0',
-    gap: 4,
-  },
-  splitLabel: { fontSize: 13, color: '#064e3b', fontWeight: '700' },
-  splitVal: { fontSize: 13, color: '#064e3b', fontWeight: '800' },
-  receiptText: { fontSize: 11, color: '#047857', fontWeight: '600' },
-  divider: { height: 1, backgroundColor: '#a7f3d0', marginVertical: 4 },
-  pickupPayLabel: { fontSize: 14, fontWeight: '800', color: '#92400e' },
-  pickupPayVal: { fontSize: 15, fontWeight: '900', color: '#92400e' },
-  merchantPayStatus: { fontSize: 11, color: '#44403c', marginTop: 2 },
   card: {
     backgroundColor: '#ffffff',
     borderRadius: 16,
@@ -464,6 +752,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   holdTimer: { fontSize: 15, fontWeight: '800', color: '#92400e' },
+  noticeBox: {
+    width: '100%',
+    backgroundColor: '#fef2f2',
+    borderWidth: 1,
+    borderColor: '#fecaca',
+    borderRadius: 10,
+    padding: 10,
+  },
+  noticeText: { color: '#991b1b', fontSize: 12, fontWeight: '700' },
+  pollingRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  pollingText: { fontSize: 12, fontWeight: '700', color: '#064e3b' },
   payBtn: {
     width: '100%',
     backgroundColor: '#064e3b',
@@ -476,29 +775,108 @@ const styles = StyleSheet.create({
   cancelLinkText: { color: '#dc2626', fontSize: 12, fontWeight: '700' },
   qrCard: {
     backgroundColor: '#ffffff',
-    borderRadius: 18,
-    padding: 18,
-    borderWidth: 2,
-    borderColor: '#064e3b',
+    borderRadius: 20,
+    padding: 20,
+    borderWidth: 3,
+    borderColor: '#000000',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
   },
-  qrTitle: { fontSize: 14, fontWeight: '800', color: '#064e3b' },
-  qrWrap: { padding: 10, backgroundColor: '#ffffff', borderRadius: 12 },
-  backupLabel: { fontSize: 11, color: '#78716c', fontWeight: '700' },
-  backupCode: { fontSize: 22, fontWeight: '900', letterSpacing: 4, color: '#064e3b' },
-  payReminder: { fontSize: 12, color: '#92400e', textAlign: 'center', fontWeight: '700' },
-  policyBox: {
-    backgroundColor: '#f5f5f4',
-    borderRadius: 12,
-    padding: 12,
+  qrTitle: {
+    fontSize: 15,
+    fontWeight: '900',
+    color: '#000000',
+    textTransform: 'uppercase',
+    letterSpacing: 0.8,
+  },
+  windowBadge: {
+    backgroundColor: '#ecfdf5',
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderWidth: 1,
+    borderColor: '#064e3b',
+  },
+  windowBadgeText: { fontSize: 12, fontWeight: '800', color: '#064e3b' },
+  qrWrap: {
+    padding: 16,
+    backgroundColor: '#ffffff',
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: '#e7e5e4',
   },
-  policyTitle: { fontSize: 11, fontWeight: '800', color: '#44403c' },
-  policyText: { fontSize: 11, color: '#57534e', marginTop: 2, lineHeight: 16 },
+  backupLabel: { fontSize: 12, color: '#44403c', fontWeight: '700' },
+  backupCode: {
+    fontSize: 28,
+    fontWeight: '900',
+    letterSpacing: 5,
+    color: '#000000',
+  },
+  prepaidBanner: {
+    fontSize: 13,
+    color: '#064e3b',
+    textAlign: 'center',
+    fontWeight: '800',
+  },
+  noShowPendingCard: {
+    backgroundColor: '#fff7ed',
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#fed7aa',
+    gap: 4,
+  },
+  noShowPendingTitle: { fontSize: 14, fontWeight: '800', color: '#9a3412' },
+  noShowDeadline: { fontSize: 12, fontWeight: '700', color: '#7c2d12' },
+  noShowNote: { fontSize: 12, color: '#9a3412', lineHeight: 17 },
+  forfeitedCard: {
+    backgroundColor: '#fff1f2',
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#fecdd3',
+    gap: 4,
+  },
+  forfeitedTitle: { fontSize: 14, fontWeight: '800', color: '#9f1239' },
+  forfeitedNote: { fontSize: 12, color: '#881337', lineHeight: 17 },
+  forfeitedFee: { fontSize: 12, fontWeight: '700', color: '#9f1239', marginTop: 2 },
+  refundCard: {
+    backgroundColor: '#f0f9ff',
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#bae6fd',
+    gap: 4,
+  },
+  refundTitle: { fontSize: 14, fontWeight: '800', color: '#075985' },
+  refundSub: { fontSize: 12, fontWeight: '700', color: '#0369a1' },
+  disputeStatusPill: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#064e3b',
+    backgroundColor: '#ecfdf5',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  disputeKind: { fontSize: 12, fontWeight: '700', color: '#44403c' },
+  disputeRes: { fontSize: 12, fontWeight: '700', color: '#064e3b' },
+  disputeBtn: {
+    backgroundColor: '#fffbeb',
+    borderWidth: 1,
+    borderColor: '#f59e0b',
+    borderRadius: 12,
+    paddingVertical: 13,
+    alignItems: 'center',
+  },
+  disputeBtnText: { fontSize: 14, fontWeight: '800', color: '#78350f' },
   starsRow: { flexDirection: 'row', gap: 8 },
-  starBtn: { backgroundColor: '#e7e5e4', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
+  starBtn: {
+    backgroundColor: '#e7e5e4',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
   starBtnActive: { backgroundColor: '#fbbf24' },
   starText: { fontWeight: '800', color: '#1c1917' },
   input: {

@@ -10,11 +10,16 @@
     "splash": {
       "backgroundColor": "#064e3b"
     },
+    "notification": {
+      "icon": "./assets/android-icon-monochrome.png",
+      "color": "#064e3b"
+    },
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.dezzlr.customer",
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "Dezzlr uses your approximate location optionally to find surplus food offers within walking or short driving distance."
+        "NSLocationWhenInUseUsageDescription": "Dezzlr uses your approximate location optionally to find surplus food offers within walking or short driving distance. You can also choose a Lakhimpur locality manually without granting location access.",
+        "ITSAppUsesNonExemptEncryption": false
       }
     },
     "android": {
@@ -35,6 +40,7 @@
     "plugins": [
       "expo-router",
       "expo-secure-store",
+      "expo-web-browser",
       [
         "expo-location",
         {
@@ -44,6 +50,7 @@
       [
         "expo-notifications",
         {
+          "icon": "./assets/android-icon-monochrome.png",
           "color": "#064e3b"
         }
       ]

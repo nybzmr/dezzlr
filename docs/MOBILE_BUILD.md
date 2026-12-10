@@ -3,70 +3,114 @@
 ## 1. Stack & Architecture
 
 - **Framework**: React Native `0.88.1` + **Expo SDK 58** (`expo@~58.1.1`) + **Expo Router** (`~58.0.34`)
-- **State, Forms & Security**:
-  - `@tanstack/react-query` for cached API queries and mutations
-  - `react-hook-form` + `zod` (`@hookform/resolvers`) for typed auth, OTP, and support forms
+- **Platform Identifiers & Deep Linking** (`apps/customer-mobile/app.json`):
+  - **iOS Bundle Identifier**: `com.dezzlr.customer`
+  - **Android Package**: `com.dezzlr.customer`
+  - **Custom URL Scheme**: `dezzlr://` (used by `expo-web-browser` `openAuthSessionAsync` for hosted Razorpay checkout redirect `dezzlr://payment-result?orderId=...&status=success|failed`)
+- **Key Modules**:
+  - `@tanstack/react-query` for cached queries/mutations and checkout polling
+  - `expo-web-browser` (`openAuthSessionAsync`) for Chrome Custom Tabs (Android) and `ASWebAuthenticationSession` (iOS)
   - `expo-secure-store` for hardware-backed access & refresh token storage
-  - `expo-location` for GPS radius search (with fallback to Lakhimpur localities)
-  - `expo-notifications` for Expo Push Token registration (`POST /notifications/push-tokens`)
-  - `react-native-qrcode-svg` for offline-friendly pickup QR rendering
-  - `src/i18n/translations.ts` for English (`en`) / Hindi (`hi`) UI switching
+  - `expo-location` for GPS search with automatic fallback to Lakhimpur preset localities when permission is denied
+  - `expo-notifications` for Expo Push Token registration (`POST /api/v1/notifications/push-tokens`)
+  - `react-native-qrcode-svg` for high-contrast, sunlight-readable pickup QR rendering
+  - `react-native-safe-area-context` for notched iOS and edge-to-edge Android safe areas
 
-## 2. Environment Configuration
+## 2. Environment Configuration (`EXPO_PUBLIC_API_URL`)
 
-Create `apps/customer-mobile/.env` or configure EAS build environment variables:
+Build-profile API URLs are declared in `apps/customer-mobile/eas.json`:
+
+| Profile | Distribution | Android Artifact | iOS Artifact | `EXPO_PUBLIC_API_URL` |
+|---|---|---|---|---|
+| `development` | `internal` (`developmentClient: true`) | Dev client `.apk` | Ad-hoc dev `.ipa` | `http://127.0.0.1:3001/api/v1` (override with Mac LAN IP for physical devices, e.g. `http://192.168.1.x:3001/api/v1`) |
+| `preview` | `internal` | Internal `.apk` | Ad-hoc `.ipa` | `https://staging-api.dezzlr.in/api/v1` |
+| `production` | `store` (`autoIncrement: true`) | Signed `.aab` | App Store `.ipa` | `https://api.dezzlr.in/api/v1` |
+
+For local Metro runs without EAS, create `apps/customer-mobile/.env`:
 
 ```bash
-# For Android Emulator talking to host API: http://10.0.2.2:3001/api/v1
-# For iOS Simulator on same Mac:       http://127.0.0.1:3001/api/v1
-# For physical phone on same LAN:       http://<your-mac-lan-ip>:3001/api/v1
-# For staging / production:             https://api.dezzlr.in/api/v1
-EXPO_PUBLIC_API_URL=https://api.dezzlr.in/api/v1
+# Android Emulator -> host API: http://10.0.2.2:3001/api/v1
+# iOS Simulator    -> host API: http://127.0.0.1:3001/api/v1
+# Physical device  -> host API: http://<your-mac-lan-ip>:3001/api/v1
+EXPO_PUBLIC_API_URL=http://127.0.0.1:3001/api/v1
 ```
 
-Notice `apps/customer-mobile/metro.config.js` is configured for this npm workspaces monorepo (`watchFolders` pointing to workspace root so `@dezzlr/shared` resolves cleanly).
-
-## 3. Local Development & Verification
+## 3. Local Verification
 
 ```bash
 # TypeScript strict verification
 npm run typecheck --workspace=@dezzlr/customer-mobile
 
-# Export production Android & iOS Hermes JS bundles locally (no cloud needed)
+# Export Android & iOS Hermes JS bundles locally
 EXPO_OFFLINE=1 npm run export:android --workspace=@dezzlr/customer-mobile
 EXPO_OFFLINE=1 npm run export:ios --workspace=@dezzlr/customer-mobile
 
-# Generate native android/ios Xcode & Gradle projects via Expo prebuild
+# Generate native android/ios projects via Expo prebuild
 EXPO_OFFLINE=1 npm run prebuild --workspace=@dezzlr/customer-mobile -- --platform android
-```
+EXPO_OFFLINE=1 npm run prebuild --workspace=@dezzlr/customer-mobile -- --platform ios
 
-Start development bundler:
-
-```bash
+# Start Metro bundler
 npm run dev:customer-mobile
 ```
 
-## 4. Building Signed `.apk`, `.aab`, and `.ipa` via EAS Build
+## 4. Push Credentials Setup (Android FCM v1 & iOS APNs)
 
-Build profiles are defined in `apps/customer-mobile/eas.json`:
-- `development`: Development client build for physical-device testing (`distribution: internal`)
-- `preview`: Installable Android `.apk` for QA testing (`buildType: apk`)
-- `production`: Signed Google Play `.aab` (`buildType: app-bundle`) and App Store `.ipa` (`autoIncrement: true`)
+Expo Push Delivery requires platform push credentials configured in EAS before building `preview` or `production` binaries:
 
-Steps on a build workstation or CI runner with Expo/EAS credentials:
+### Android — Firebase Cloud Messaging (FCM v1 Service Account)
+
+1. In Firebase Console, create/open the project for `com.dezzlr.customer` and download a **Service Account JSON** (`Project Settings -> Service Accounts -> Generate new private key`).
+2. Upload the FCM v1 service account key to EAS:
+
+```bash
+cd apps/customer-mobile
+eas credentials --platform android
+# Select profile (preview / production) -> Push Notifications (FCM V1) -> Upload Service Account Key JSON
+```
+
+### iOS — Apple Push Notification Service (APNs Key)
+
+1. Ensure `com.dezzlr.customer` has the **Push Notifications** capability enabled in Apple Developer Portal.
+2. Let EAS create or upload your **APNs `.p8` key** (Team ID + Key ID):
+
+```bash
+cd apps/customer-mobile
+eas credentials --platform ios
+# Select profile (preview / production) -> Push Notifications -> Manage your Apple Push Notifications Key
+```
+
+3. For internal iOS `preview` builds (ad-hoc distribution), register your test iPhone UDIDs first:
+
+```bash
+eas device:create
+```
+
+## 5. EAS Build & Store Submit Commands (Android & iOS)
+
+Install and authenticate EAS CLI once:
 
 ```bash
 npm install -g eas-cli
 eas login
 cd apps/customer-mobile
-
-# Android internal QA APK
-eas build --platform android --profile preview
-
-# Android Play Store AAB & iOS App Store IPA
-eas build --platform android --profile production
-eas build --platform ios --profile production
 ```
 
-> [!NOTE]
-> **Verified Local Workstation Limitation**: On the current macOS build host, neither full **Xcode** + CocoaPods (`xcodebuild` reported Command Line Tools only) nor **Android SDK / Gradle / `adb`** is installed, and `eas` CLI is not authenticated. Consequently, TypeScript checks, offline Metro Hermes exports for both Android and iOS (`4.4 MB` `.hbc` bundles), and Android `expo prebuild --no-install` succeeded locally, while final `.apk`/`.aab`/`.ipa` native binary compilation must run either on a machine with Android Studio / Xcode installed or via `eas build` in Expo Application Services.
+Run builds per platform and profile:
+
+```bash
+# Development client (Android APK + iOS internal ad-hoc)
+eas build --platform android --profile development
+eas build --platform ios --profile development
+
+# Preview internal testing (Android APK + iOS internal/ad-hoc IPA)
+eas build --platform android --profile preview
+eas build --platform ios --profile preview
+
+# Production store binaries (Android Play Store AAB + iOS App Store IPA)
+eas build --platform android --profile production
+eas build --platform ios --profile production
+
+# Store submission (after production builds complete)
+eas submit --platform android --profile production
+eas submit --platform ios --profile production
+```

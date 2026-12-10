@@ -1,8 +1,10 @@
 import { useEffect } from 'react';
+import * as Linking from 'expo-linking';
 import { Stack, useRouter } from 'expo-router';
 import * as Notifications from 'expo-notifications';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StatusBar } from 'expo-status-bar';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { MobileProvider } from '../src/context/MobileContext';
 
 const queryClient = new QueryClient({
@@ -27,6 +29,22 @@ function RootNavigator() {
     return () => sub.remove();
   }, [router]);
 
+  useEffect(() => {
+    const handleUrl = (url: string | null) => {
+      if (!url || !url.startsWith('dezzlr://payment-result')) return;
+      const parsed = Linking.parse(url);
+      const orderId = parsed.queryParams?.orderId;
+      if (typeof orderId === 'string' && orderId.length > 0) {
+        void queryClient.invalidateQueries({ queryKey: ['order-detail', orderId] });
+        void queryClient.invalidateQueries({ queryKey: ['my-orders'] });
+      }
+    };
+
+    void Linking.getInitialURL().then(handleUrl);
+    const sub = Linking.addEventListener('url', (event) => handleUrl(event.url));
+    return () => sub.remove();
+  }, []);
+
   return (
     <Stack
       screenOptions={{
@@ -50,11 +68,13 @@ function RootNavigator() {
 
 export default function RootLayout() {
   return (
-    <QueryClientProvider client={queryClient}>
-      <MobileProvider>
-        <StatusBar style="light" />
-        <RootNavigator />
-      </MobileProvider>
-    </QueryClientProvider>
+    <SafeAreaProvider>
+      <QueryClientProvider client={queryClient}>
+        <MobileProvider>
+          <StatusBar style="light" />
+          <RootNavigator />
+        </MobileProvider>
+      </QueryClientProvider>
+    </SafeAreaProvider>
   );
 }

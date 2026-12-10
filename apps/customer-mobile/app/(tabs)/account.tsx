@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 import { Controller, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useQuery } from '@tanstack/react-query';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { z } from 'zod';
 import { loginSchema, registerCustomerSchema } from '@dezzlr/shared';
 import { useMobile } from '../../src/context/MobileContext';
@@ -26,19 +26,21 @@ const authFormSchema = z.object({
 });
 
 export default function AccountScreen() {
-  const { session, setSession, logout, locale, setLocale } = useMobile();
+  const insets = useSafeAreaInsets();
+  const {
+    session,
+    setSession,
+    logout,
+    deleteAccount,
+    locale,
+    setLocale,
+    publicConfig,
+  } = useMobile();
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [phoneInput, setPhoneInput] = useState(session?.user.phone ?? '');
   const [otpInput, setOtpInput] = useState('');
   const [otpRequested, setOtpRequested] = useState(false);
-
-  const { data: publicConfig } = useQuery({
-    queryKey: ['public-config'],
-    queryFn: () =>
-      mobileFetch<{
-        grievanceOfficer: { name: string; email: string; phone: string };
-      }>('/config/public', { auth: false }),
-  });
+  const [deleting, setDeleting] = useState(false);
 
   const {
     control,
@@ -125,8 +127,56 @@ export default function AccountScreen() {
     }
   };
 
+  const handleDeleteAccount = () => {
+    Alert.alert(
+      t(locale, 'deleteAccountConfirmTitle'),
+      t(locale, 'deleteAccountConfirmBody'),
+      [
+        { text: t(locale, 'cancel'), style: 'cancel' },
+        {
+          text: t(locale, 'deleteAccountConfirmAction'),
+          style: 'destructive',
+          onPress: () => {
+            void (async () => {
+              setDeleting(true);
+              try {
+                await deleteAccount();
+                Alert.alert(
+                  t(locale, 'deleteAccountSuccessTitle'),
+                  t(locale, 'deleteAccountSuccessBody'),
+                );
+              } catch (err) {
+                if (err instanceof MobileApiError && err.status === 409) {
+                  Alert.alert(
+                    t(locale, 'deleteAccountBlockedTitle'),
+                    t(locale, 'deleteAccountBlocked409'),
+                  );
+                } else {
+                  Alert.alert(
+                    t(locale, 'deleteAccountBlockedTitle'),
+                    err instanceof MobileApiError
+                      ? err.message
+                      : 'Unable to delete account right now',
+                  );
+                }
+              } finally {
+                setDeleting(false);
+              }
+            })();
+          },
+        },
+      ],
+    );
+  };
+
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={[
+        styles.content,
+        { paddingBottom: Math.max(36, insets.bottom + 20) },
+      ]}
+    >
       {/* Language Switcher */}
       <View style={styles.card}>
         <Text style={styles.title}>{t(locale, 'language')}</Text>
@@ -189,6 +239,16 @@ export default function AccountScreen() {
 
           <Pressable onPress={() => void logout()} style={styles.logoutBtn}>
             <Text style={styles.logoutText}>{t(locale, 'signOut')}</Text>
+          </Pressable>
+
+          <Pressable
+            disabled={deleting}
+            onPress={handleDeleteAccount}
+            style={[styles.deleteBtn, deleting && { opacity: 0.5 }]}
+          >
+            <Text style={styles.deleteText}>
+              {deleting ? t(locale, 'deletingAccount') : t(locale, 'deleteMyAccount')}
+            </Text>
           </Pressable>
         </>
       ) : (
@@ -339,5 +399,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   logoutText: { color: '#b91c1c', fontWeight: '800', fontSize: 14 },
+  deleteBtn: {
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#fca5a5',
+    borderRadius: 12,
+    paddingVertical: 13,
+    alignItems: 'center',
+  },
+  deleteText: { color: '#991b1b', fontWeight: '800', fontSize: 14 },
   grievanceTitle: { fontSize: 13, fontWeight: '800', color: '#1c1917' },
 });

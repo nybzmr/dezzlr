@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { DisputeKind, ReservationFeeConfig } from '@dezzlr/shared';
 import {
   loadSecureSession,
   MobileAuthSession,
@@ -14,6 +15,123 @@ export const API_BASE_URL =
   process.env.EXPO_PUBLIC_API_URL?.replace(/\/$/, '') || DEFAULT_DEV_API;
 
 export const ASSET_BASE_URL = API_BASE_URL.replace(/\/api\/v1$/, '');
+
+export interface PublicPolicies {
+  cancellationRefundCutoffMinutes: number;
+  refundFeeOnEarlyCancel: boolean;
+  sellerDecisionHours: number;
+  noShowDefaultOutcome: string;
+  payoutHoldHours: number;
+  maxOpenHoldsPerUser: number;
+  cancellationPolicyText: string;
+  noShowPolicyText: string;
+}
+
+export interface PublicConfigResponse {
+  businessModel: string;
+  feeRule: ReservationFeeConfig;
+  policies?: PublicPolicies;
+  grievanceOfficer?: {
+    name: string;
+    email: string;
+    phone: string;
+  };
+  paymentProvider?: 'simulated_razorpay' | 'razorpay';
+  providerMode?: 'simulated' | 'razorpay';
+}
+
+export interface InitiatePaymentResponse {
+  attemptId: string;
+  orderId: string;
+  provider: string;
+  keyId: string;
+  gatewayOrderId: string;
+  amountPaise: number;
+  payNowPaise: number;
+  payAtPickupPaise: number;
+  currency: string;
+  status: string;
+  reservationExpiresAt: string;
+  checkoutUrl: string;
+}
+
+export interface CustomerOrderNoShow {
+  state: string;
+  deadlineAt: string | null;
+  decision: string | null;
+  refundedPaise: number;
+  settlementOutcome: string | null;
+  platformFeeRetainedPaise: number;
+}
+
+export interface CustomerOrderDispute {
+  id: string;
+  status: string;
+  kind: string;
+  resolution: string | null;
+  description: string;
+  adminNote: string | null;
+  createdAt: string | null;
+  resolvedAt: string | null;
+}
+
+export interface MobileOrderDetail {
+  id: string;
+  orderNumber: string;
+  merchantId: string;
+  businessName: string;
+  fssaiLicenseNo: string | null;
+  merchantContactPhone: string | null;
+  locationName: string;
+  addressLine1: string;
+  neighborhood: string;
+  city: string;
+  locationLat: number;
+  locationLng: number;
+  pickupInstructions: string;
+  status: string;
+  reservationFeePaymentStatus: string;
+  merchantPaymentStatus: string;
+  merchantConfirmedAmountPaise: number | null;
+  merchantConfirmedPaymentMethod: string | null;
+  foodSubtotalPaise: number;
+  platformFeePaise: number;
+  platformFeeTaxPaise: number;
+  totalPayablePaise: number;
+  amountChargedPaise: number;
+  refundedPaise: number;
+  payAtPickupPaise: number;
+  reservationFeePaise: number;
+  reservationFeeTaxPaise: number;
+  amountCollectedByDezzlrPaise: number;
+  dezzlrReceiptNumber: string | null;
+  cancellationPolicySnapshot: string | null;
+  reservationExpiresAt: string;
+  pickupSlotStart: string | null;
+  pickupSlotEnd: string | null;
+  confirmedAt: string | null;
+  collectedAt: string | null;
+  cancelledAt: string | null;
+  cancellationReason: string | null;
+  noShow: CustomerOrderNoShow | null;
+  dispute: CustomerOrderDispute | null;
+  canDispute: boolean;
+  disputeDeadlineAt: string | null;
+  disputeAllowedKinds: DisputeKind[];
+  pickupCode: string | null;
+  qrToken: string | null;
+  hasReview: boolean;
+  createdAt: string;
+  items: Array<{
+    id: string;
+    listingId: string;
+    title: string;
+    quantity: number;
+    lineTotalPaise: number;
+    pickupStart: string;
+    pickupEnd: string;
+  }>;
+}
 
 export class MobileApiError extends Error {
   constructor(
@@ -95,12 +213,22 @@ export async function mobileFetch<T>(
   }
 
   const text = await res.text();
-  const body = text ? JSON.parse(text) : {};
+  let body: Record<string, unknown> = {};
+  if (text) {
+    try {
+      body = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      body = { message: text };
+    }
+  }
+
   if (!res.ok) {
     throw new MobileApiError(
       res.status,
-      body.code ?? 'HTTP_ERROR',
-      body.message ?? `Request failed (${res.status})`,
+      typeof body.code === 'string' ? body.code : 'HTTP_ERROR',
+      typeof body.message === 'string'
+        ? body.message
+        : `Request failed (${res.status})`,
       body.details,
     );
   }

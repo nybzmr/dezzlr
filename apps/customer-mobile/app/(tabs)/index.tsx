@@ -17,11 +17,14 @@ import { useQuery } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import {
   ALLERGENS,
+  calculateOrderTotals,
+  DEFAULT_RESERVATION_FEE_CONFIG,
   DIETARY_TAGS,
   formatInr,
   LAKHIMPUR_LOCALITIES,
   LISTING_CATEGORIES,
 } from '@dezzlr/shared';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useMobile } from '../../src/context/MobileContext';
 import { t } from '../../src/i18n/translations';
 import { ASSET_BASE_URL, mobileFetch } from '../../src/lib/api';
@@ -61,8 +64,17 @@ function resolveImg(url: string): string {
 
 export default function DiscoverScreen() {
   const router = useRouter();
-  const { locale, setLocale, locality, setLocality, radiusKm, setRadiusKm } =
-    useMobile();
+  const insets = useSafeAreaInsets();
+  const {
+    locale,
+    setLocale,
+    locality,
+    setLocality,
+    radiusKm,
+    setRadiusKm,
+    publicConfig,
+  } = useMobile();
+  const feeRule = publicConfig?.feeRule ?? DEFAULT_RESERVATION_FEE_CONFIG;
 
   const [searchText, setSearchText] = useState('');
   const [submittedSearch, setSubmittedSearch] = useState('');
@@ -109,7 +121,7 @@ export default function DiscoverScreen() {
     try {
       const perm = await Location.requestForegroundPermissionsAsync();
       if (perm.status !== 'granted') {
-        setGpsStatus('Location permission denied — choose a Lakhimpur locality.');
+        setGpsStatus(t(locale, 'locationDeniedFallback'));
         return;
       }
       const pos = await Location.getCurrentPositionAsync({
@@ -124,7 +136,7 @@ export default function DiscoverScreen() {
         isGps: true,
       });
     } catch {
-      setGpsStatus('Unable to read GPS; using manual locality.');
+      setGpsStatus(t(locale, 'locationReadFallback'));
     }
   };
 
@@ -139,7 +151,10 @@ export default function DiscoverScreen() {
       <FlatList
         data={data?.items ?? []}
         keyExtractor={(item) => item.id}
-        contentContainerStyle={styles.listContent}
+        contentContainerStyle={[
+          styles.listContent,
+          { paddingBottom: Math.max(32, insets.bottom + 16) },
+        ]}
         refreshControl={
           <RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} />
         }
@@ -364,21 +379,30 @@ export default function DiscoverScreen() {
               <Text style={styles.cardTitle}>{item.title}</Text>
 
               <View style={styles.priceSplitRow}>
-                <View>
-                  <Text style={styles.payPickup}>
-                    {t(locale, 'payAtPickup')}:{' '}
-                    <Text style={styles.payPickupBold}>
-                      {formatInr(item.discountedPricePaise)}
-                    </Text>{' '}
-                    <Text style={styles.origStrike}>
-                      {formatInr(item.originalPricePaise)}
-                    </Text>
-                  </Text>
-                  <Text style={styles.payNowFee}>
-                    {t(locale, 'dezzlrReservationFee')}:{' '}
-                    {formatInr(item.estimatedReservationFeePaise)}
-                  </Text>
-                </View>
+                {(() => {
+                  const totals = calculateOrderTotals(item.discountedPricePaise, feeRule);
+                  const feeAndTax =
+                    totals.platformFeePaise + totals.platformFeeTaxPaise;
+                  return (
+                    <View>
+                      <Text style={styles.payPickup}>
+                        <Text style={styles.payPickupBold}>
+                          {formatInr(totals.totalPayablePaise)}
+                        </Text>{' '}
+                        <Text style={styles.payNowFee}>
+                          {t(locale, 'prepaidFeedTag')}
+                        </Text>{' '}
+                        <Text style={styles.origStrike}>
+                          {formatInr(item.originalPricePaise)}
+                        </Text>
+                      </Text>
+                      <Text style={styles.payNowFee}>
+                        {t(locale, 'foodShort')} {formatInr(totals.foodSubtotalPaise)} +{' '}
+                        {t(locale, 'feeShort')} {formatInr(feeAndTax)}
+                      </Text>
+                    </View>
+                  );
+                })()}
 
                 {item.location.reviewCount > 0 ? (
                   <View style={styles.ratingBadge}>

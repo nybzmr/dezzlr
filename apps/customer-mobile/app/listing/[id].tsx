@@ -12,12 +12,16 @@ import {
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-  calculateReservationFee,
+  calculateOrderTotals,
   DEFAULT_RESERVATION_FEE_CONFIG,
   formatInr,
   ReservationFeeConfig,
 } from '@dezzlr/shared';
+import { PhoneVerificationGate } from '../../src/components/PhoneVerificationGate';
+import { PolicyNotice } from '../../src/components/PolicyNotice';
+import { PricingBreakdownCard } from '../../src/components/PricingBreakdownCard';
 import { useMobile } from '../../src/context/MobileContext';
 import { t } from '../../src/i18n/translations';
 import { ASSET_BASE_URL, mobileFetch, MobileApiError } from '../../src/lib/api';
@@ -66,8 +70,10 @@ interface ListingDetail {
 export default function ListingDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const { session, locale, locality } = useMobile();
+  const insets = useSafeAreaInsets();
+  const { session, setSession, locale, locality, publicConfig } = useMobile();
   const [qty, setQty] = useState(1);
+  const [phoneGateOpen, setPhoneGateOpen] = useState(false);
 
   const { data: item, isLoading } = useQuery({
     queryKey: ['listing-detail', id],
@@ -89,9 +95,14 @@ export default function ListingDetailScreen() {
         }),
       }),
     onSuccess: (order) => {
+      setPhoneGateOpen(false);
       router.replace(`/orders/${order.id}`);
     },
     onError: (err) => {
+      if (err instanceof MobileApiError && err.code === 'PHONE_NOT_VERIFIED') {
+        setPhoneGateOpen(true);
+        return;
+      }
       Alert.alert(
         'Reservation failed',
         err instanceof MobileApiError ? err.message : 'Unable to lock stock',
@@ -108,9 +119,9 @@ export default function ListingDetailScreen() {
   }
 
   const foodSubtotalPaise = item.discountedPricePaise * qty;
-  const breakdown = calculateReservationFee(
+  const totals = calculateOrderTotals(
     foodSubtotalPaise,
-    item.feeRule ?? DEFAULT_RESERVATION_FEE_CONFIG,
+    item.feeRule ?? publicConfig?.feeRule ?? DEFAULT_RESERVATION_FEE_CONFIG,
   );
   const imgUri = item.imageUrl.startsWith('/assets/')
     ? `${ASSET_BASE_URL}${item.imageUrl}`
@@ -125,7 +136,13 @@ export default function ListingDetailScreen() {
   };
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={[
+        styles.content,
+        { paddingBottom: Math.max(36, insets.bottom + 20) },
+      ]}
+    >
       <Image source={{ uri: imgUri }} style={styles.heroImg} resizeMode="cover" />
 
       <Text style={styles.storeLabel}>
@@ -158,38 +175,18 @@ export default function ListingDetailScreen() {
         </View>
       </View>
 
-      {/* Transparent Reservation-Fee Split Card */}
-      <View style={styles.feeCard}>
-        <Text style={styles.feeHeading}>Payment Breakdown</Text>
-        <View style={styles.feeRow}>
-          <Text style={styles.feeLabel}>{t(locale, 'foodPayableAtMerchant')}</Text>
-          <Text style={styles.feeVal}>{formatInr(breakdown.foodSubtotalPaise)}</Text>
-        </View>
-        <View style={styles.feeRow}>
-          <Text style={styles.feeLabel}>{t(locale, 'dezzlrReservationFee')}</Text>
-          <Text style={styles.feeVal}>{formatInr(breakdown.reservationFeePaise)}</Text>
-        </View>
-        {breakdown.reservationFeeTaxPaise > 0 ? (
-          <View style={styles.feeRow}>
-            <Text style={styles.feeLabel}>Applicable Tax on Fee</Text>
-            <Text style={styles.feeVal}>
-              {formatInr(breakdown.reservationFeeTaxPaise)}
-            </Text>
-          </View>
-        ) : null}
-        <View style={styles.divider} />
-        <View style={styles.feeRow}>
-          <Text style={styles.payNowLabel}>{t(locale, 'payNow')}</Text>
-          <Text style={styles.payNowVal}>{formatInr(breakdown.payNowPaise)}</Text>
-        </View>
-        <View style={styles.feeRow}>
-          <Text style={styles.payPickupLabel}>{t(locale, 'payAtPickup')}</Text>
-          <Text style={styles.payPickupVal}>
-            {formatInr(breakdown.payAtPickupPaise)}
-          </Text>
-        </View>
-        <Text style={styles.disclaimer}>{t(locale, 'feeDisclaimer')}</Text>
-      </View>
+      {/* Prepay Breakdown & Policy */}
+      <PricingBreakdownCard
+        foodSubtotalPaise={totals.foodSubtotalPaise}
+        platformFeePaise={totals.platformFeePaise}
+        platformFeeTaxPaise={totals.platformFeeTaxPaise}
+        totalPayablePaise={totals.totalPayablePaise}
+        locale={locale}
+        title={t(locale, 'paymentBreakdown')}
+        footerNote={t(locale, 'prepaidOnlineSummary')}
+      />
+
+      <PolicyNotice locale={locale} publicConfig={publicConfig} />
 
       {/* Food Safety & Traceability */}
       <View style={styles.safetyCard}>
@@ -259,19 +256,39 @@ export default function ListingDetailScreen() {
         </View>
       ) : null}
 
-      <Pressable
-        disabled={reserveMutation.isPending}
-        onPress={handleReserve}
-        style={styles.reserveBtn}
-      >
-        <Text style={styles.reserveBtnText}>
-          {reserveMutation.isPending
-            ? 'Locking Inventory...'
-            : session
-              ? `${t(locale, 'reserveNow')} · ${t(locale, 'payNow')}: ${formatInr(breakdown.payNowPaise)}`
-              : `${t(locale, 'signIn')} to Reserve`}
-        </Text>
-      </Pressable>
+      {phoneGateOpen && session ? (
+        <PhoneVerificationGate
+          initialPhone={session.user.phone}
+          locale={locale}
+          onCancel={() => setPhoneGateOpen(false)}
+          onVerified={async (verifiedPhone) => {
+            await setSession({
+              ...session,
+              user: {
+                ...session.user,
+                phone: verifiedPhone,
+                phoneVerified: true,
+              },
+            });
+            setPhoneGateOpen(false);
+            reserveMutation.mutate();
+          }}
+        />
+      ) : (
+        <Pressable
+          disabled={reserveMutation.isPending}
+          onPress={handleReserve}
+          style={styles.reserveBtn}
+        >
+          <Text style={styles.reserveBtnText}>
+            {reserveMutation.isPending
+              ? t(locale, 'lockingInventory')
+              : session
+                ? `${t(locale, 'reserveNow')} (${formatInr(totals.totalPayablePaise)})`
+                : `${t(locale, 'signIn')}`}
+          </Text>
+        </Pressable>
+      )}
     </ScrollView>
   );
 }
@@ -280,7 +297,12 @@ const styles = StyleSheet.create({
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   container: { flex: 1, backgroundColor: '#fafaf9' },
   content: { padding: 16, gap: 12, paddingBottom: 36 },
-  heroImg: { width: '100%', height: 190, borderRadius: 16, backgroundColor: '#e7e5e4' },
+  heroImg: {
+    width: '100%',
+    height: 190,
+    borderRadius: 16,
+    backgroundColor: '#e7e5e4',
+  },
   storeLabel: { fontSize: 12, fontWeight: '800', color: '#047857' },
   title: { fontSize: 20, fontWeight: '800', color: '#1c1917' },
   desc: { fontSize: 14, color: '#57534e', lineHeight: 20 },
@@ -306,24 +328,6 @@ const styles = StyleSheet.create({
   },
   stepText: { fontSize: 18, fontWeight: '800', color: '#1c1917' },
   qtyNum: { fontSize: 16, fontWeight: '800', color: '#1c1917' },
-  feeCard: {
-    backgroundColor: '#ecfdf5',
-    borderRadius: 16,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: '#a7f3d0',
-    gap: 6,
-  },
-  feeHeading: { fontSize: 14, fontWeight: '800', color: '#064e3b', marginBottom: 4 },
-  feeRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  feeLabel: { fontSize: 13, color: '#292524' },
-  feeVal: { fontSize: 13, fontWeight: '700', color: '#1c1917' },
-  divider: { height: 1, backgroundColor: '#a7f3d0', marginVertical: 4 },
-  payNowLabel: { fontSize: 15, fontWeight: '800', color: '#064e3b' },
-  payNowVal: { fontSize: 16, fontWeight: '900', color: '#064e3b' },
-  payPickupLabel: { fontSize: 14, fontWeight: '700', color: '#92400e' },
-  payPickupVal: { fontSize: 15, fontWeight: '800', color: '#92400e' },
-  disclaimer: { fontSize: 11, color: '#065f46', marginTop: 6, lineHeight: 16 },
   safetyCard: {
     backgroundColor: '#fffbeb',
     borderRadius: 14,
@@ -332,9 +336,19 @@ const styles = StyleSheet.create({
     borderColor: '#fde68a',
     gap: 4,
   },
-  safetyTitle: { fontSize: 13, fontWeight: '800', color: '#1c1917', marginBottom: 2 },
+  safetyTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#1c1917',
+    marginBottom: 2,
+  },
   safetyText: { fontSize: 12, color: '#44403c', lineHeight: 18 },
-  fssaiText: { fontSize: 12, fontWeight: '700', color: '#065f46', marginTop: 4 },
+  fssaiText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#065f46',
+    marginTop: 4,
+  },
   storeCard: {
     backgroundColor: '#ffffff',
     borderRadius: 14,
@@ -343,7 +357,12 @@ const styles = StyleSheet.create({
     borderColor: '#e7e5e4',
     gap: 4,
   },
-  phoneLink: { fontSize: 13, fontWeight: '700', color: '#047857', marginTop: 4 },
+  phoneLink: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#047857',
+    marginTop: 4,
+  },
   reviewsBox: {
     backgroundColor: '#ffffff',
     borderRadius: 14,
@@ -352,7 +371,11 @@ const styles = StyleSheet.create({
     borderColor: '#e7e5e4',
     gap: 8,
   },
-  reviewItem: { borderTopWidth: 1, borderTopColor: '#f5f5f4', paddingTop: 6 },
+  reviewItem: {
+    borderTopWidth: 1,
+    borderTopColor: '#f5f5f4',
+    paddingTop: 6,
+  },
   reviewAuthor: { fontSize: 12, fontWeight: '700', color: '#1c1917' },
   reserveBtn: {
     backgroundColor: '#064e3b',

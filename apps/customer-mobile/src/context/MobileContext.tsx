@@ -4,10 +4,15 @@ import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
 import {
   DEFAULT_LAUNCH_CITY,
+  DEFAULT_RESERVATION_FEE_CONFIG,
   LAKHIMPUR_LOCALITIES,
   SupportedLocale,
 } from '@dezzlr/shared';
-import { bindSessionChangeListener, mobileFetch } from '../lib/api';
+import {
+  bindSessionChangeListener,
+  mobileFetch,
+  PublicConfigResponse,
+} from '../lib/api';
 import {
   loadSecureSession,
   loadStoredPushToken,
@@ -40,12 +45,15 @@ interface MobileContextValue {
   session: MobileAuthSession | null;
   setSession: (s: MobileAuthSession | null) => Promise<void>;
   logout: () => Promise<void>;
+  deleteAccount: () => Promise<void>;
   locale: SupportedLocale;
   setLocale: (loc: SupportedLocale) => Promise<void>;
   locality: ActiveLocation;
   setLocality: (loc: ActiveLocation) => void;
   radiusKm: number;
   setRadiusKm: (r: number) => void;
+  publicConfig: PublicConfigResponse | null;
+  isSimulatedCheckoutAllowed: boolean;
 }
 
 const MobileContext = createContext<MobileContextValue | null>(null);
@@ -99,6 +107,9 @@ export function MobileProvider({ children }: { children: React.ReactNode }) {
     },
   );
   const [radiusKm, setRadiusKm] = useState<number>(DEFAULT_LAUNCH_CITY.radiusKm);
+  const [publicConfig, setPublicConfig] = useState<PublicConfigResponse | null>(
+    null,
+  );
 
   useEffect(() => {
     bindSessionChangeListener(setSessionState);
@@ -110,6 +121,19 @@ export function MobileProvider({ children }: { children: React.ReactNode }) {
         }
       })
       .finally(() => setReady(true));
+
+    mobileFetch<PublicConfigResponse>('/config/public', { auth: false })
+      .then((cfg) => {
+        if (cfg && cfg.feeRule) {
+          setPublicConfig(cfg);
+        }
+      })
+      .catch(() => {
+        setPublicConfig({
+          businessModel: 'RESERVATION_FEE_MARKETPLACE',
+          feeRule: DEFAULT_RESERVATION_FEE_CONFIG,
+        });
+      });
   }, []);
 
   useEffect(() => {
@@ -117,6 +141,14 @@ export function MobileProvider({ children }: { children: React.ReactNode }) {
       void registerDevicePushTokenIfPossible();
     }
   }, [session?.user.id]);
+
+  const isSimulatedCheckoutAllowed = Boolean(
+    __DEV__ &&
+      publicConfig &&
+      (publicConfig.providerMode === 'simulated' ||
+        (!publicConfig.providerMode &&
+          publicConfig.paymentProvider === 'simulated_razorpay')),
+  );
 
   const setSession = async (next: MobileAuthSession | null) => {
     await saveSecureSession(next);
@@ -167,6 +199,14 @@ export function MobileProvider({ children }: { children: React.ReactNode }) {
     await setSession(null);
   };
 
+  const deleteAccount = async () => {
+    await mobileFetch<{ deleted: true; userId: string }>('/auth/me', {
+      method: 'DELETE',
+    });
+    await saveStoredPushToken(null);
+    await setSession(null);
+  };
+
   return (
     <MobileContext.Provider
       value={{
@@ -174,12 +214,15 @@ export function MobileProvider({ children }: { children: React.ReactNode }) {
         session,
         setSession,
         logout,
+        deleteAccount,
         locale,
         setLocale,
         locality,
         setLocality,
         radiusKm,
         setRadiusKm,
+        publicConfig,
+        isSimulatedCheckoutAllowed,
       }}
     >
       {children}
