@@ -25,7 +25,7 @@ export function AuthMerchantPage({
   const [lng, setLng] = useState(80.7787);
   const [fssaiValidUntil, setFssaiValidUntil] = useState('2028-12-31');
   const [pickupInstructions, setPickupInstructions] = useState(
-    'Show QR at main counter and pay food balance via UPI or cash',
+    'Show QR or 6-digit pickup code at main counter (already prepaid online)',
   );
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -104,7 +104,7 @@ export function AuthMerchantPage({
               Dezzlr Merchant Portal
             </h1>
             <p className="text-xs text-stone-500">
-              Manage surplus inventory, verify pickup QRs & collect direct food payments
+              Manage surplus inventory, verify prepaid pickup QRs & track payouts
             </p>
           </div>
         </div>

@@ -10,8 +10,9 @@ import {
   Upload,
   XCircle,
 } from 'lucide-react';
-import { formatInr, OFFLINE_PAYMENT_METHODS, OfflinePaymentMethod } from '@dezzlr/shared';
+import { formatInr } from '@dezzlr/shared';
 import { ApiError, apiFetch } from '../lib/api';
+import { useMerchantI18n } from '../lib/i18n';
 
 interface MerchantOrder {
   id: string;
@@ -21,10 +22,11 @@ interface MerchantOrder {
   locationName: string;
   status: string;
   foodSubtotalPaise: number;
+  platformFeePaise?: number;
+  platformFeeTaxPaise?: number;
+  totalPayablePaise?: number;
+  reservationFeePaise?: number;
   amountCollectedByDezzlrPaise: number;
-  merchantPaymentStatus: string;
-  merchantConfirmedPaymentMethod: string | null;
-  merchantConfirmedAmountPaise: number | null;
   dezzlrReceiptNumber: string | null;
   confirmedAt: string | null;
   collectedAt: string | null;
@@ -39,10 +41,16 @@ interface QrInspectResult {
   locationName: string;
   customerName: string;
   customerPhone: string | null;
-  foodPayableAtMerchantPaise: number;
+  prepaid?: boolean;
+  paymentStatusLabel?: string;
+  foodSubtotalPaise: number;
+  platformFeePaise?: number;
+  amountChargedPaise?: number;
   reservationFeePaidPaise: number;
   dezzlrReceiptNumber: string | null;
   pickupCode: string;
+  pickupSlotStart?: string | null;
+  pickupSlotEnd?: string | null;
   items: Array<{
     listingId: string;
     title: string;
@@ -56,17 +64,24 @@ interface CollectResult {
   orderId: string;
   orderNumber: string;
   status: string;
-  merchantPaymentStatus: string;
-  offlinePaymentMethod: string;
-  merchantConfirmedAmountPaise: number;
-  paymentVerificationNote: string;
+  settlementOutcome?: string;
+  prepaid?: boolean;
+  paymentStatusLabel?: string;
   collectedAt: string;
   customerName: string;
-  foodPayableAtMerchantPaise: number;
+  foodSubtotalPaise: number;
+  platformFeePaise?: number;
+  amountChargedPaise?: number;
   items: Array<{ listingId: string; title: string; quantity: number }>;
 }
 
+function firstNameOnly(fullName: string): string {
+  const part = fullName.trim().split(/\s+/)[0];
+  return part || fullName;
+}
+
 export function ScannerOrdersPage() {
+  const { t } = useMerchantI18n();
   const [orders, setOrders] = useState<MerchantOrder[]>([]);
   const [statusFilter, setStatusFilter] = useState('');
   const [tokenOrCode, setTokenOrCode] = useState('');
@@ -76,13 +91,7 @@ export function ScannerOrdersPage() {
     pickupCode?: string;
   } | null>(null);
 
-  const [paymentMethod, setPaymentMethod] = useState<OfflinePaymentMethod>('UPI');
-  const [confirmedRupees, setConfirmedRupees] = useState('');
-  const [paymentRef, setPaymentRef] = useState('');
-  const [paymentReceivedConfirmed, setPaymentReceivedConfirmed] = useState(false);
-  const [foodHandedOverConfirmed, setFoodHandedOverConfirmed] = useState(false);
   const [collecting, setCollecting] = useState(false);
-
   const [collectResult, setCollectResult] = useState<CollectResult | null>(null);
   const [scanError, setScanError] = useState('');
   const [orderActionMsg, setOrderActionMsg] = useState('');
@@ -117,11 +126,6 @@ export function ScannerOrdersPage() {
       });
       setInspected(res);
       setActiveLookupPayload(body);
-      setConfirmedRupees(String(Math.round(res.foodPayableAtMerchantPaise / 100)));
-      setPaymentMethod('UPI');
-      setPaymentRef('');
-      setPaymentReceivedConfirmed(false);
-      setFoodHandedOverConfirmed(false);
       setCameraOn(false);
     } catch (err) {
       setScanError(
@@ -130,22 +134,16 @@ export function ScannerOrdersPage() {
     }
   };
 
-  const confirmDirectPaymentAndCollect = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const confirmHandover = async () => {
     if (!inspected || !activeLookupPayload) return;
     setScanError('');
     setCollecting(true);
     try {
-      const confirmedAmountPaise = Math.round(Number(confirmedRupees) * 100);
       const res = await apiFetch<CollectResult>('/merchant/qr/collect', {
         method: 'POST',
         body: JSON.stringify({
           ...activeLookupPayload,
-          offlinePaymentMethod: paymentMethod,
-          confirmedAmountPaise,
-          paymentReceivedConfirmed,
-          foodHandedOverConfirmed,
-          paymentReference: paymentRef.trim() || undefined,
+          foodHandedOverConfirmed: true,
         }),
       });
       setCollectResult(res);
@@ -157,7 +155,7 @@ export function ScannerOrdersPage() {
       setScanError(
         err instanceof ApiError
           ? `${err.code}: ${err.message}`
-          : 'Failed to record direct payment & collection',
+          : 'Failed to confirm handover',
       );
     } finally {
       setCollecting(false);
@@ -170,8 +168,8 @@ export function ScannerOrdersPage() {
       : 'Store unable to fulfill surplus reservation';
     const reason = window.prompt(
       unsafeFood
-        ? 'Stop collection for UNSAFE FOOD (pauses listing + refunds Dezzlr reservation fee). Reason:'
-        : 'Cancel reservation & refund customer reservation fee. Reason:',
+        ? 'Stop collection for UNSAFE FOOD (blocks listing + full refund to customer). Reason:'
+        : 'Cancel reservation & issue full refund to customer. Reason:',
       defaultReason,
     );
     if (!reason || reason.trim().length < 5) return;
@@ -188,7 +186,7 @@ export function ScannerOrdersPage() {
       );
       setOrderActionMsg(
         `Order ${order.orderNumber} -> ${res.status} (${
-          res.refundQueued ? 'reservation fee refund queued' : 'no fee charged'
+          res.refundQueued ? 'full refund queued' : 'no charge'
         })`,
       );
       await loadOrders();
@@ -207,7 +205,7 @@ export function ScannerOrdersPage() {
       .getUserMedia({ video: { facingMode: 'environment' } })
       .then((s) => {
         if (stopped) {
-          s.getTracks().forEach((t) => t.stop());
+          s.getTracks().forEach((tr) => tr.stop());
           return;
         }
         stream = s;
@@ -245,7 +243,7 @@ export function ScannerOrdersPage() {
     return () => {
       stopped = true;
       cancelAnimationFrame(rafId);
-      stream?.getTracks().forEach((t) => t.stop());
+      stream?.getTracks().forEach((tr) => tr.stop());
     };
   }, [cameraOn]);
 
@@ -279,12 +277,9 @@ export function ScannerOrdersPage() {
             <QrCode className="h-5 w-5 text-emerald-800" />
             <div>
               <h2 className="text-base font-extrabold text-stone-900">
-                2-Step Counter Verification & Direct Payment Collector
+                {t('scannerTitle')}
               </h2>
-              <p className="text-xs text-stone-500">
-                Step 1: Inspect customer QR to view food amount due. Step 2: Collect food
-                payment directly (UPI / cash) & confirm handover.
-              </p>
+              <p className="text-xs text-stone-500">{t('scannerSubtitle')}</p>
             </div>
           </div>
 
@@ -295,10 +290,10 @@ export function ScannerOrdersPage() {
               className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-800 px-3 py-2 text-xs font-bold text-white"
             >
               <Camera className="h-4 w-4" />
-              {cameraOn ? 'Stop Camera' : 'Start Webcam Scan'}
+              {cameraOn ? t('stopCamera') : t('startWebcam')}
             </button>
             <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-stone-300 bg-stone-50 px-3 py-2 text-xs font-semibold text-stone-700">
-              <Upload className="h-4 w-4" /> Upload QR Image
+              <Upload className="h-4 w-4" /> {t('uploadQrImage')}
               <input
                 type="file"
                 accept="image/*"
@@ -331,122 +326,85 @@ export function ScannerOrdersPage() {
           <input
             value={tokenOrCode}
             onChange={(e) => setTokenOrCode(e.target.value)}
-            placeholder="Paste signed QR token (DZ1....) or 6-character pickup code (e.g. A7K9M2)"
+            placeholder={t('qrPlaceholder')}
             className="flex-1 rounded-xl border border-stone-300 px-3 py-2.5 font-mono text-xs"
           />
           <button
             type="submit"
             className="rounded-xl bg-emerald-900 px-5 py-2.5 text-xs font-bold text-white hover:bg-emerald-800"
           >
-            Inspect QR
+            {t('inspectQr')}
           </button>
         </form>
 
-        {/* Step 2 confirmation form */}
+        {/* Simplified Prepaid Handover Confirmation */}
         {inspected && (
-          <form
-            onSubmit={confirmDirectPaymentAndCollect}
-            className="mt-4 space-y-4 rounded-2xl border-2 border-amber-400 bg-amber-50/70 p-4 text-xs"
-          >
-            <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="mt-4 space-y-4 rounded-2xl border-2 border-emerald-500 bg-emerald-50/70 p-5 text-xs">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <div className="text-sm font-extrabold text-stone-900">
-                  Reservation Verified for {inspected.customerName} ({inspected.orderNumber})
+                <div className="text-xs font-bold uppercase tracking-wide text-emerald-800">
+                  {inspected.orderNumber}
+                  {inspected.dezzlrReceiptNumber
+                    ? ` · ${inspected.dezzlrReceiptNumber}`
+                    : ''}
                 </div>
-                <div className="text-stone-600">
-                  Dezzlr Reservation Fee Paid:{' '}
-                  <strong>{formatInr(inspected.reservationFeePaidPaise)}</strong>{' '}
-                  {inspected.dezzlrReceiptNumber ? `(${inspected.dezzlrReceiptNumber})` : ''}
+                <div className="mt-0.5 text-lg font-extrabold text-stone-900">
+                  {t('customerFirstNameLabel')}: {firstNameOnly(inspected.customerName)}
+                </div>
+                <div className="text-xs font-semibold text-stone-600">
+                  {inspected.locationName} · {t('colFoodPrice')}:{' '}
+                  <strong>{formatInr(inspected.foodSubtotalPaise)}</strong>
                 </div>
               </div>
-              <div className="rounded-xl bg-amber-900 px-3 py-2 text-right text-white">
-                <div className="text-[10px] uppercase text-amber-200">Collect at Counter</div>
-                <div className="text-base font-extrabold">
-                  {formatInr(inspected.foodPayableAtMerchantPaise)}
-                </div>
+              <div className="rounded-xl bg-emerald-800 px-3.5 py-2 text-xs font-extrabold text-white">
+                {t('prepaidHandoverBadge')}
               </div>
             </div>
 
-            <div className="rounded-xl bg-white p-3">
-              <div className="font-bold text-stone-700">Reserved Items & Food Safety</div>
-              <ul className="mt-1 space-y-1">
-                {inspected.items.map((item) => (
-                  <li key={item.listingId} className="flex justify-between">
-                    <span>
-                      {item.quantity} × {item.title}
-                      {item.foodSafety?.allergens?.length
-                        ? ` [Allergens: ${item.foodSafety.allergens.join(', ')}]`
-                        : ''}
-                    </span>
-                    <span className="font-semibold">{formatInr(item.lineTotalPaise)}</span>
-                  </li>
-                ))}
+            <div className="rounded-xl border border-emerald-200 bg-white p-3.5">
+              <div className="font-extrabold text-stone-800">
+                {t('itemsAndAllergens')}
+              </div>
+              <ul className="mt-2 space-y-2">
+                {inspected.items.map((item) => {
+                  const allergens = item.foodSafety?.allergens ?? [];
+                  return (
+                    <li
+                      key={item.listingId}
+                      className="flex flex-wrap items-start justify-between gap-2 border-b border-stone-100 pb-2 last:border-b-0 last:pb-0"
+                    >
+                      <div>
+                        <div className="text-sm font-bold text-stone-900">
+                          {item.quantity} × {item.title}
+                        </div>
+                        {allergens.length > 0 && (
+                          <div className="mt-1 inline-block rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-950">
+                            {t('allergensPrefix')}: {allergens.join(', ')}
+                          </div>
+                        )}
+                        {item.foodSafety?.storageInstructions && (
+                          <div className="mt-0.5 text-[11px] text-stone-500">
+                            {t('storagePrefix')}: {item.foodSafety.storageInstructions}
+                          </div>
+                        )}
+                      </div>
+                      <span className="text-sm font-extrabold text-stone-800">
+                        {formatInr(item.lineTotalPaise)}
+                      </span>
+                    </li>
+                  );
+                })}
               </ul>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div>
-                <label className="font-bold text-stone-700">Direct Payment Method</label>
-                <select
-                  value={paymentMethod}
-                  onChange={(e) => setPaymentMethod(e.target.value as OfflinePaymentMethod)}
-                  className="mt-1 w-full rounded-xl border border-stone-300 bg-white p-2"
-                >
-                  {OFFLINE_PAYMENT_METHODS.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="font-bold text-stone-700">Confirmed Food Amount (₹)</label>
-                <input
-                  type="number"
-                  required
-                  min={1}
-                  value={confirmedRupees}
-                  onChange={(e) => setConfirmedRupees(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-stone-300 bg-white p-2"
-                />
-              </div>
-              <div>
-                <label className="font-bold text-stone-700">UPI / Receipt Note (Optional)</label>
-                <input
-                  value={paymentRef}
-                  onChange={(e) => setPaymentRef(e.target.value)}
-                  placeholder="UTR / cash note"
-                  className="mt-1 w-full rounded-xl border border-stone-300 bg-white p-2"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-2 rounded-xl bg-white p-3 font-semibold text-stone-800">
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={paymentReceivedConfirmed}
-                  onChange={(e) => setPaymentReceivedConfirmed(e.target.checked)}
-                />
-                I confirm ₹{confirmedRupees} direct food payment was received at the store.
-              </label>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={foodHandedOverConfirmed}
-                  onChange={(e) => setFoodHandedOverConfirmed(e.target.checked)}
-                />
-                I confirm the reserved food items were inspected and handed over to the customer.
-              </label>
-            </div>
-
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <button
-                type="submit"
-                disabled={collecting || !paymentReceivedConfirmed || !foodHandedOverConfirmed}
-                className="rounded-xl bg-emerald-800 px-5 py-2.5 font-bold text-white disabled:opacity-50"
+                type="button"
+                disabled={collecting}
+                onClick={() => void confirmHandover()}
+                className="flex-1 rounded-xl bg-emerald-800 px-6 py-3.5 text-base font-extrabold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
               >
-                {collecting ? 'Recording...' : 'Confirm Payment & Mark Collected'}
+                {collecting ? t('recordingHandover') : t('prepaidHandOverBtn')}
               </button>
               <button
                 type="button"
@@ -454,12 +412,12 @@ export function ScannerOrdersPage() {
                   setInspected(null);
                   setActiveLookupPayload(null);
                 }}
-                className="rounded-xl border border-stone-300 bg-white px-4 py-2.5 font-semibold text-stone-700"
+                className="rounded-xl border border-stone-300 bg-white px-4 py-3 text-xs font-semibold text-stone-700"
               >
-                Cancel
+                {t('cancel')}
               </button>
             </div>
-          </form>
+          </div>
         )}
 
         {collectResult && (
@@ -467,17 +425,16 @@ export function ScannerOrdersPage() {
             <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" />
             <div>
               <div className="text-sm font-extrabold">
-                Collected — {collectResult.orderNumber}
+                {t('collectedTitle')} — {collectResult.orderNumber}
               </div>
               <div className="mt-1">
-                Customer: <strong>{collectResult.customerName}</strong> · Direct Food Paid:{' '}
-                <strong>
-                  {formatInr(collectResult.merchantConfirmedAmountPaise)} (
-                  {collectResult.offlinePaymentMethod})
-                </strong>
+                {t('customerFirstNameLabel')}:{' '}
+                <strong>{firstNameOnly(collectResult.customerName)}</strong> ·{' '}
+                {t('colFoodPrice')}:{' '}
+                <strong>{formatInr(collectResult.foodSubtotalPaise)}</strong>
               </div>
               <p className="mt-1 text-[11px] text-emerald-800">
-                {collectResult.paymentVerificationNote}
+                {t('collectedPrepaidNote')}
               </p>
             </div>
           </div>
@@ -501,17 +458,22 @@ export function ScannerOrdersPage() {
       {/* Bookings Table */}
       <div className="rounded-2xl border border-stone-200 bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-base font-extrabold text-stone-900">Store Bookings</h3>
+          <h3 className="text-base font-extrabold text-stone-900">
+            {t('storeBookingsTitle')}
+          </h3>
           <div className="flex items-center gap-2">
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
               className="rounded-xl border border-stone-300 px-3 py-1.5 text-xs font-semibold"
             >
-              <option value="">All Statuses</option>
-              <option value="CONFIRMED">CONFIRMED (Ready for Pickup)</option>
+              <option value="">{t('allStatuses')}</option>
+              <option value="CONFIRMED">CONFIRMED</option>
               <option value="COLLECTED">COLLECTED</option>
+              <option value="NO_SHOW">NO_SHOW</option>
+              <option value="NO_SHOW_FORFEITED">NO_SHOW_FORFEITED</option>
               <option value="FEE_PENDING">FEE_PENDING</option>
+              <option value="PAYMENT_PENDING">PAYMENT_PENDING</option>
               <option value="EXPIRED">EXPIRED</option>
               <option value="MERCHANT_CANCELLED">MERCHANT_CANCELLED</option>
               <option value="FOOD_SAFETY_BLOCKED">FOOD_SAFETY_BLOCKED</option>
@@ -522,7 +484,7 @@ export function ScannerOrdersPage() {
               onClick={() => void loadOrders()}
               className="inline-flex items-center gap-1 rounded-xl border border-stone-300 px-3 py-1.5 text-xs font-semibold"
             >
-              <RefreshCw className="h-3.5 w-3.5" /> Refresh
+              <RefreshCw className="h-3.5 w-3.5" /> {t('refresh')}
             </button>
           </div>
         </div>
@@ -531,63 +493,72 @@ export function ScannerOrdersPage() {
           <table className="w-full text-left text-xs">
             <thead className="border-b border-stone-200 text-stone-500">
               <tr>
-                <th className="py-2 pr-3">Order</th>
-                <th className="py-2 pr-3">Customer</th>
-                <th className="py-2 pr-3">Items</th>
-                <th className="py-2 pr-3">Food Due (Store)</th>
-                <th className="py-2 pr-3">Fee (Dezzlr)</th>
-                <th className="py-2 pr-3">Status / Payment</th>
-                <th className="py-2">Actions</th>
+                <th className="py-2 pr-3">{t('colOrder')}</th>
+                <th className="py-2 pr-3">{t('colCustomer')}</th>
+                <th className="py-2 pr-3">{t('colItems')}</th>
+                <th className="py-2 pr-3">{t('colFoodPrice')}</th>
+                <th className="py-2 pr-3">{t('colPlatformFee')}</th>
+                <th className="py-2 pr-3">{t('colTotalPaid')}</th>
+                <th className="py-2 pr-3">{t('colStatus')}</th>
+                <th className="py-2">{t('colActions')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-stone-100">
-              {orders.map((o) => (
-                <tr key={o.id}>
-                  <td className="py-2.5 pr-3 font-mono font-semibold">
-                    {o.orderNumber}
-                  </td>
-                  <td className="py-2.5 pr-3">{o.customerName}</td>
-                  <td className="py-2.5 pr-3">
-                    {o.items.map((i) => `${i.quantity}× ${i.title}`).join(', ')}
-                  </td>
-                  <td className="py-2.5 pr-3 font-bold text-amber-900">
-                    {formatInr(o.foodSubtotalPaise)}
-                  </td>
-                  <td className="py-2.5 pr-3 text-stone-600">
-                    {formatInr(o.amountCollectedByDezzlrPaise)}
-                  </td>
-                  <td className="py-2.5 pr-3">
-                    <span className="rounded-full bg-stone-100 px-2 py-0.5 font-bold">
-                      {o.status}
-                    </span>
-                    {o.merchantConfirmedPaymentMethod && (
-                      <div className="mt-0.5 text-[10px] text-emerald-800">
-                        Paid {o.merchantConfirmedPaymentMethod}
-                      </div>
-                    )}
-                  </td>
-                  <td className="py-2.5">
-                    {o.status === 'CONFIRMED' && (
-                      <div className="flex gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => void handleMerchantCancel(o, false)}
-                          className="rounded-lg border border-stone-300 px-2 py-1 text-[11px] font-semibold text-stone-700"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleMerchantCancel(o, true)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700"
-                        >
-                          <ShieldAlert className="h-3 w-3" /> Unsafe Stop
-                        </button>
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              ))}
+              {orders.map((o) => {
+                const feePaise =
+                  (o.platformFeePaise ?? o.reservationFeePaise ?? 0) +
+                  (o.platformFeeTaxPaise ?? 0);
+                const totalPaise =
+                  o.totalPayablePaise ??
+                  o.amountCollectedByDezzlrPaise ??
+                  o.foodSubtotalPaise + feePaise;
+
+                return (
+                  <tr key={o.id}>
+                    <td className="py-2.5 pr-3 font-mono font-semibold">
+                      {o.orderNumber}
+                    </td>
+                    <td className="py-2.5 pr-3">{firstNameOnly(o.customerName)}</td>
+                    <td className="py-2.5 pr-3">
+                      {o.items.map((i) => `${i.quantity}× ${i.title}`).join(', ')}
+                    </td>
+                    <td className="py-2.5 pr-3 font-bold text-emerald-900">
+                      {formatInr(o.foodSubtotalPaise)}
+                    </td>
+                    <td className="py-2.5 pr-3 text-stone-600">
+                      {formatInr(feePaise)}
+                    </td>
+                    <td className="py-2.5 pr-3 font-semibold text-stone-900">
+                      {formatInr(totalPaise)}
+                    </td>
+                    <td className="py-2.5 pr-3">
+                      <span className="rounded-full bg-stone-100 px-2 py-0.5 font-bold">
+                        {o.status}
+                      </span>
+                    </td>
+                    <td className="py-2.5">
+                      {o.status === 'CONFIRMED' && (
+                        <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleMerchantCancel(o, false)}
+                            className="rounded-lg border border-stone-300 px-2 py-1 text-[11px] font-semibold text-stone-700"
+                          >
+                            {t('cancel')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleMerchantCancel(o, true)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700"
+                          >
+                            <ShieldAlert className="h-3 w-3" /> {t('unsafeStop')}
+                          </button>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

@@ -500,8 +500,8 @@ export function ListingsPage({
                 className="w-full rounded-xl border border-stone-300 p-2"
               />
               <div className="rounded-xl bg-emerald-50 p-2.5 text-[11px] text-emerald-950">
-                Customers pay a small Dezzlr reservation fee online and pay the{' '}
-                <strong>₹{discountedRupees} discounted food price directly to you</strong> at pickup.
+                Customers pay the{' '}
+                <strong>₹{discountedRupees} discounted food price + platform fee</strong> online when reserving.
               </div>
 
               <button

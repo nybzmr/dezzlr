@@ -1,6 +1,9 @@
 import { useState } from 'react';
+import { BellRing } from 'lucide-react';
 import { DOCUMENT_TYPES } from '@dezzlr/shared';
+import { triggerOrderAlert } from '../lib/alerts';
 import { ApiError, apiFetch, apiUploadFormData, fetchProtectedBlob } from '../lib/api';
+import { useMerchantI18n } from '../lib/i18n';
 
 interface MerchantProfilePayload {
   merchant: {
@@ -48,6 +51,7 @@ export function StoreSettingsPage({
   profile: MerchantProfilePayload;
   onReload: () => Promise<void>;
 }) {
+  const { t } = useMerchantI18n();
   const [docType, setDocType] = useState('FSSAI_LICENSE');
   const [docNum, setDocNum] = useState('');
   const [docFile, setDocFile] = useState<File | null>(null);
@@ -62,8 +66,12 @@ export function StoreSettingsPage({
   const [staffEmail, setStaffEmail] = useState('');
   const [staffPassword, setStaffPassword] = useState('');
   const [staffLocId, setStaffLocId] = useState('');
+  const [staffRole, setStaffRole] = useState<'COUNTER_STAFF' | 'MANAGER'>('COUNTER_STAFF');
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+  const [notifPerm, setNotifPerm] = useState<string>(() =>
+    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
+  );
 
   const updateFssaiContact = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -131,17 +139,31 @@ export function StoreSettingsPage({
           email: staffEmail,
           password: staffPassword,
           locationId: staffLocId || null,
-          staffRole: 'COUNTER_STAFF',
+          staffRole,
         }),
       });
       setStaffName('');
       setStaffEmail('');
       setStaffPassword('');
+      setStaffRole('COUNTER_STAFF');
       setMsg('Staff member added and scoped cleanly.');
       await onReload();
     } catch (e2) {
       setErr(e2 instanceof ApiError ? e2.message : 'Failed to add staff');
     }
+  };
+
+  const handleTestAlert = async () => {
+    setErr('');
+    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      const perm = await Notification.requestPermission().catch(() => 'denied');
+      setNotifPerm(perm);
+    }
+    await triggerOrderAlert({
+      title: 'Dezzlr Test Order Alert',
+      body: 'Live order audio chime & browser notification check passed.',
+    });
+    setMsg(t('testAlertFiredMsg'));
   };
 
   return (
@@ -156,9 +178,30 @@ export function StoreSettingsPage({
       )}
 
       <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-950">
-        <strong>Direct Pickup Settlement Notice:</strong> Food-order commission and
-        payout settlements are retired. Customers pay food prices directly to your counter
-        via UPI, cash, or card during pickup. Dezzlr collects only its reservation fee online.
+        {t('prepayPayoutNotice')}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white p-4">
+        <div className="flex items-start gap-2.5 text-xs">
+          <BellRing className="mt-0.5 h-4 w-4 shrink-0 text-emerald-800" />
+          <div>
+            <div className="text-sm font-extrabold text-stone-900">
+              {t('alertsSectionTitle')}
+            </div>
+            <p className="mt-0.5 text-stone-600">{t('alertsSectionBody')}</p>
+            <div className="mt-1 text-[11px] font-semibold text-stone-500">
+              Browser notification permission: <strong>{notifPerm}</strong>
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => void handleTestAlert()}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-800 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+        >
+          <BellRing className="h-3.5 w-3.5" />
+          {t('testAlertBtn')}
+        </button>
       </div>
 
       {/* KYC Documents & Staff */}
@@ -307,6 +350,14 @@ export function StoreSettingsPage({
               className="w-full rounded-xl border border-stone-300 p-2"
             />
             <select
+              value={staffRole}
+              onChange={(e) => setStaffRole(e.target.value as 'COUNTER_STAFF' | 'MANAGER')}
+              className="w-full rounded-xl border border-stone-300 p-2"
+            >
+              <option value="COUNTER_STAFF">Counter Staff (QR Scan & Listings only)</option>
+              <option value="MANAGER">Manager (includes No-Shows & Payout view)</option>
+            </select>
+            <select
               value={staffLocId}
               onChange={(e) => setStaffLocId(e.target.value)}
               className="w-full rounded-xl border border-stone-300 p-2"
@@ -330,7 +381,7 @@ export function StoreSettingsPage({
             {profile.staff.map((s) => (
               <div key={s.id} className="flex justify-between">
                 <span>
-                  {s.fullName} ({s.email})
+                  {s.fullName} ({s.email}) · <strong>{s.staffRole}</strong>
                 </span>
                 <span>{s.locationName ?? 'All locations'}</span>
               </div>
