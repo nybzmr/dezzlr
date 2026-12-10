@@ -72,6 +72,138 @@ export function calculateReservationFee(
   };
 }
 
+export interface OrderTotalsBreakdown {
+  foodSubtotalPaise: number;
+  platformFeePaise: number;
+  platformFeeTaxPaise: number;
+  totalPayablePaise: number;
+}
+
+/**
+ * Calculates full prepay order totals in integer paise by reusing calculateReservationFee.
+ * Customer pays foodSubtotalPaise + platformFeePaise + platformFeeTaxPaise online.
+ */
+export function calculateOrderTotals(
+  foodSubtotalPaise: number,
+  config: ReservationFeeConfig = DEFAULT_RESERVATION_FEE_CONFIG,
+): OrderTotalsBreakdown {
+  const fee = calculateReservationFee(foodSubtotalPaise, config);
+  const platformFeePaise = fee.reservationFeePaise;
+  const platformFeeTaxPaise = fee.reservationFeeTaxPaise;
+
+  return {
+    foodSubtotalPaise,
+    platformFeePaise,
+    platformFeeTaxPaise,
+    totalPayablePaise: foodSubtotalPaise + platformFeePaise + platformFeeTaxPaise,
+  };
+}
+
+export const SETTLEMENT_CALCULATION_OUTCOMES = [
+  'EARLY_CANCEL_FULL',
+  'EARLY_CANCEL_FOOD_ONLY',
+  'MERCHANT_CANCEL',
+  'NOSHOW_RESOLD',
+  'NOSHOW_UNSOLD',
+  'COLLECTED',
+] as const;
+export type SettlementCalculationOutcome =
+  (typeof SETTLEMENT_CALCULATION_OUTCOMES)[number];
+
+export interface SettlementOrderInput {
+  amountChargedPaise: number;
+  foodSubtotalPaise: number;
+  platformFeePaise?: number;
+  platformFeeTaxPaise?: number;
+}
+
+export interface SettlementBreakdown {
+  refundToCustomerPaise: number;
+  merchantShareLiabilityPaise: number;
+  platformRetainedPaise: number;
+}
+
+function assertNonNegativeInt(value: number, name: string): void {
+  if (!Number.isInteger(value) || value < 0) {
+    throw new Error(`${name} must be a non-negative integer`);
+  }
+}
+
+/**
+ * Computes exact integer paise split across refund, merchant share, and platform retained.
+ * Enforces conservation invariant: refundToCustomerPaise + merchantShareLiabilityPaise + platformRetainedPaise === amountChargedPaise.
+ */
+export function calculateSettlement(
+  order: SettlementOrderInput,
+  outcome: SettlementCalculationOutcome,
+): SettlementBreakdown {
+  assertNonNegativeInt(order.amountChargedPaise, 'amountChargedPaise');
+  assertNonNegativeInt(order.foodSubtotalPaise, 'foodSubtotalPaise');
+
+  if (order.platformFeePaise !== undefined) {
+    assertNonNegativeInt(order.platformFeePaise, 'platformFeePaise');
+  }
+  if (order.platformFeeTaxPaise !== undefined) {
+    assertNonNegativeInt(order.platformFeeTaxPaise, 'platformFeeTaxPaise');
+  }
+
+  if (order.foodSubtotalPaise > order.amountChargedPaise) {
+    throw new Error('foodSubtotalPaise cannot exceed amountChargedPaise');
+  }
+
+  if (order.platformFeePaise !== undefined || order.platformFeeTaxPaise !== undefined) {
+    const expectedTotal =
+      order.foodSubtotalPaise +
+      (order.platformFeePaise ?? 0) +
+      (order.platformFeeTaxPaise ?? 0);
+    if (expectedTotal !== order.amountChargedPaise) {
+      throw new Error(
+        'foodSubtotalPaise + platformFeePaise + platformFeeTaxPaise must equal amountChargedPaise',
+      );
+    }
+  }
+
+  const feeAndTaxPaise = order.amountChargedPaise - order.foodSubtotalPaise;
+
+  let result: SettlementBreakdown;
+  switch (outcome) {
+    case 'EARLY_CANCEL_FULL':
+    case 'MERCHANT_CANCEL':
+      result = {
+        refundToCustomerPaise: order.amountChargedPaise,
+        merchantShareLiabilityPaise: 0,
+        platformRetainedPaise: 0,
+      };
+      break;
+    case 'EARLY_CANCEL_FOOD_ONLY':
+    case 'NOSHOW_RESOLD':
+      result = {
+        refundToCustomerPaise: order.foodSubtotalPaise,
+        merchantShareLiabilityPaise: 0,
+        platformRetainedPaise: feeAndTaxPaise,
+      };
+      break;
+    case 'NOSHOW_UNSOLD':
+    case 'COLLECTED':
+      result = {
+        refundToCustomerPaise: 0,
+        merchantShareLiabilityPaise: order.foodSubtotalPaise,
+        platformRetainedPaise: feeAndTaxPaise,
+      };
+      break;
+  }
+
+  const conservedSum =
+    result.refundToCustomerPaise +
+    result.merchantShareLiabilityPaise +
+    result.platformRetainedPaise;
+  if (conservedSum !== order.amountChargedPaise) {
+    throw new Error('Settlement conservation invariant violated');
+  }
+
+  return result;
+}
+
 export function calculateDiscountPercent(
   originalPaise: number,
   discountedPaise: number,

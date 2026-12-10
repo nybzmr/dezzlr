@@ -91,10 +91,45 @@ export const ORDER_STATUSES = [
   'CANCELLED',
   'MERCHANT_CANCELLED',
   'FOOD_SAFETY_BLOCKED',
+  'NO_SHOW',
+  'NO_SHOW_FORFEITED',
   'REFUND_REQUIRED',
   'REFUNDED',
 ] as const;
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
+
+export const SELLER_DECISIONS = [
+  'PENDING',
+  'RESOLD',
+  'UNSOLD',
+  'DEFAULT_REFUND',
+] as const;
+export type SellerDecision = (typeof SELLER_DECISIONS)[number];
+
+export const SETTLEMENT_OUTCOMES = [
+  'COLLECTED',
+  'FORFEITED_TO_MERCHANT',
+  'REFUNDED_FOOD',
+  'REFUNDED_FULL',
+] as const;
+export type SettlementOutcome = (typeof SETTLEMENT_OUTCOMES)[number];
+
+export const NO_SHOW_DEFAULT_OUTCOMES = [
+  'REFUND_CUSTOMER',
+  'KEEP_FOR_MERCHANT',
+] as const;
+export type NoShowDefaultOutcome = (typeof NO_SHOW_DEFAULT_OUTCOMES)[number];
+
+export const DISPUTE_STATUSES = [
+  'NONE',
+  'OPEN',
+  'RESOLVED_CUSTOMER',
+  'RESOLVED_MERCHANT',
+] as const;
+export type DisputeStatus = (typeof DISPUTE_STATUSES)[number];
+
+export const REFUND_KINDS = ['FULL', 'FOOD_ONLY', 'FEE_ONLY', 'PARTIAL'] as const;
+export type RefundKind = (typeof REFUND_KINDS)[number];
 
 export const RESERVATION_FEE_PAYMENT_STATUSES = [
   'UNPAID',
@@ -130,6 +165,7 @@ export const PAYMENT_STATUSES = [
   'CAPTURED',
   'FAILED',
   'REFUND_PENDING',
+  'PARTIALLY_REFUNDED',
   'REFUNDED',
 ] as const;
 export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
@@ -175,6 +211,11 @@ export const JOB_TYPES = [
   'NOTIFY_USER',
   'RECONCILE_PAYMENT',
   'PICKUP_REMINDER',
+  'DETECT_NO_SHOWS',
+  'SELLER_DECISION_REMINDER',
+  'SELLER_DECISION_TIMEOUT',
+  'RECONCILE_GATEWAY',
+  'PAYOUT_ELIGIBILITY',
 ] as const;
 export type JobType = (typeof JOB_TYPES)[number];
 

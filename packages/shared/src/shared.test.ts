@@ -2,12 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   calculateDiscountPercent,
+  calculateOrderTotals,
   calculateReservationFee,
+  calculateSettlement,
   canOrderTransition,
   confirmQrCollectionSchema,
   createListingSchema,
   DEFAULT_RESERVATION_FEE_CONFIG,
   isTerminalOrderStatus,
+  sellerNoShowDecisionSchema,
+  SETTLEMENT_CALCULATION_OUTCOMES,
+  SettlementCalculationOutcome,
+  updatePlatformSettingsSchema,
 } from './index';
 
 test('calculateReservationFee enforces 5% rounded to nearest rupee clamped [₹5, ₹15]', () => {
@@ -88,4 +94,224 @@ test('confirmQrCollectionSchema requires direct payment & handover confirmations
     foodHandedOverConfirmed: true,
   });
   assert.equal(missingConfirm.success, false);
+});
+
+test('calculateOrderTotals computes prepay totals with rounding boundaries and min/max clamps', () => {
+  const cases: Array<{
+    foodSubtotalPaise: number;
+    expectedFeePaise: number;
+    label: string;
+  }> = [
+    { foodSubtotalPaise: 1, expectedFeePaise: 500, label: 'min clamp at 1 paisa' },
+    { foodSubtotalPaise: 50, expectedFeePaise: 500, label: 'min clamp at 50 paise' },
+    { foodSubtotalPaise: 100, expectedFeePaise: 500, label: 'min clamp at ₹1' },
+    { foodSubtotalPaise: 9999, expectedFeePaise: 500, label: 'min clamp below ₹100' },
+    { foodSubtotalPaise: 10000, expectedFeePaise: 500, label: 'exact ₹5 at ₹100' },
+    { foodSubtotalPaise: 10979, expectedFeePaise: 500, label: 'raw 549p rounds down to ₹5' },
+    { foodSubtotalPaise: 11000, expectedFeePaise: 600, label: 'raw 550p half-rupee rounds up to ₹6' },
+    { foodSubtotalPaise: 12979, expectedFeePaise: 600, label: 'raw 649p rounds down to ₹6' },
+    { foodSubtotalPaise: 13000, expectedFeePaise: 700, label: 'raw 650p half-rupee rounds up to ₹7' },
+    { foodSubtotalPaise: 14900, expectedFeePaise: 700, label: 'raw 745p rounds down to ₹7' },
+    { foodSubtotalPaise: 15000, expectedFeePaise: 800, label: 'raw 750p half-rupee rounds up to ₹8' },
+    { foodSubtotalPaise: 20000, expectedFeePaise: 1000, label: 'exact ₹10 at ₹200' },
+    { foodSubtotalPaise: 28979, expectedFeePaise: 1400, label: 'raw 1449p rounds down to ₹14' },
+    { foodSubtotalPaise: 29000, expectedFeePaise: 1500, label: 'raw 1450p rounds up to ₹15' },
+    { foodSubtotalPaise: 30000, expectedFeePaise: 1500, label: 'exact ₹15 at ₹300' },
+    { foodSubtotalPaise: 50000, expectedFeePaise: 1500, label: 'max clamp at ₹500' },
+    { foodSubtotalPaise: 100000, expectedFeePaise: 1500, label: 'max clamp at ₹1000' },
+  ];
+
+  for (const tc of cases) {
+    const totals = calculateOrderTotals(tc.foodSubtotalPaise, DEFAULT_RESERVATION_FEE_CONFIG);
+    assert.equal(totals.foodSubtotalPaise, tc.foodSubtotalPaise, tc.label);
+    assert.equal(totals.platformFeePaise, tc.expectedFeePaise, tc.label);
+    assert.equal(totals.platformFeeTaxPaise, 0, tc.label);
+    assert.equal(
+      totals.totalPayablePaise,
+      tc.foodSubtotalPaise + tc.expectedFeePaise,
+      tc.label,
+    );
+    assert.equal(Number.isInteger(totals.totalPayablePaise), true, tc.label);
+  }
+
+  const gstTotals = calculateOrderTotals(15000, {
+    ...DEFAULT_RESERVATION_FEE_CONFIG,
+    taxMode: 'GST_EXCLUSIVE',
+    taxRateBps: 1800,
+  });
+  assert.deepEqual(gstTotals, {
+    foodSubtotalPaise: 15000,
+    platformFeePaise: 800,
+    platformFeeTaxPaise: 144,
+    totalPayablePaise: 15944,
+  });
+});
+
+test('calculateSettlement preserves amount_charged = refunded + merchant_share + platform_retained across 1..100000 paise', () => {
+  const sampledSubtotals = [
+    1, 2, 49, 50, 99, 100, 999, 2500, 5000, 9999, 10000, 10979, 11000,
+    12979, 13000, 15000, 19999, 20000, 28979, 29000, 30000, 50000, 75000, 100000,
+  ];
+  for (let p = 1; p <= 100000; p += 1337) {
+    if (!sampledSubtotals.includes(p)) sampledSubtotals.push(p);
+  }
+
+  const configs = [
+    DEFAULT_RESERVATION_FEE_CONFIG,
+    {
+      ...DEFAULT_RESERVATION_FEE_CONFIG,
+      taxMode: 'GST_EXCLUSIVE' as const,
+      taxRateBps: 1800,
+    },
+  ];
+
+  for (const cfg of configs) {
+    for (const foodSubtotalPaise of sampledSubtotals) {
+      const totals = calculateOrderTotals(foodSubtotalPaise, cfg);
+      const feeAndTax = totals.platformFeePaise + totals.platformFeeTaxPaise;
+      const orderInput = {
+        amountChargedPaise: totals.totalPayablePaise,
+        foodSubtotalPaise: totals.foodSubtotalPaise,
+        platformFeePaise: totals.platformFeePaise,
+        platformFeeTaxPaise: totals.platformFeeTaxPaise,
+      };
+
+      const expectedByOutcome: Record<
+        SettlementCalculationOutcome,
+        { refund: number; merchant: number; platform: number }
+      > = {
+        EARLY_CANCEL_FULL: {
+          refund: totals.totalPayablePaise,
+          merchant: 0,
+          platform: 0,
+        },
+        MERCHANT_CANCEL: {
+          refund: totals.totalPayablePaise,
+          merchant: 0,
+          platform: 0,
+        },
+        EARLY_CANCEL_FOOD_ONLY: {
+          refund: foodSubtotalPaise,
+          merchant: 0,
+          platform: feeAndTax,
+        },
+        NOSHOW_RESOLD: {
+          refund: foodSubtotalPaise,
+          merchant: 0,
+          platform: feeAndTax,
+        },
+        NOSHOW_UNSOLD: {
+          refund: 0,
+          merchant: foodSubtotalPaise,
+          platform: feeAndTax,
+        },
+        COLLECTED: {
+          refund: 0,
+          merchant: foodSubtotalPaise,
+          platform: feeAndTax,
+        },
+      };
+
+      for (const outcome of SETTLEMENT_CALCULATION_OUTCOMES) {
+        const split = calculateSettlement(orderInput, outcome);
+        assert.equal(Number.isInteger(split.refundToCustomerPaise), true);
+        assert.equal(Number.isInteger(split.merchantShareLiabilityPaise), true);
+        assert.equal(Number.isInteger(split.platformRetainedPaise), true);
+        assert.equal(split.refundToCustomerPaise >= 0, true);
+        assert.equal(split.merchantShareLiabilityPaise >= 0, true);
+        assert.equal(split.platformRetainedPaise >= 0, true);
+
+        const expected = expectedByOutcome[outcome];
+        assert.equal(split.refundToCustomerPaise, expected.refund);
+        assert.equal(split.merchantShareLiabilityPaise, expected.merchant);
+        assert.equal(split.platformRetainedPaise, expected.platform);
+        assert.equal(
+          split.refundToCustomerPaise +
+            split.merchantShareLiabilityPaise +
+            split.platformRetainedPaise,
+          totals.totalPayablePaise,
+        );
+      }
+    }
+  }
+
+  // Also accepts minimal { amountChargedPaise, foodSubtotalPaise }
+  assert.deepEqual(
+    calculateSettlement(
+      { amountChargedPaise: 15800, foodSubtotalPaise: 15000 },
+      'NOSHOW_RESOLD',
+    ),
+    {
+      refundToCustomerPaise: 15000,
+      merchantShareLiabilityPaise: 0,
+      platformRetainedPaise: 800,
+    },
+  );
+
+  // Rejects mismatched or float values
+  assert.throws(() =>
+    calculateSettlement(
+      {
+        amountChargedPaise: 15800,
+        foodSubtotalPaise: 15000,
+        platformFeePaise: 500,
+      },
+      'COLLECTED',
+    ),
+  );
+  assert.throws(() =>
+    calculateSettlement(
+      { amountChargedPaise: 100.5, foodSubtotalPaise: 100 },
+      'COLLECTED',
+    ),
+  );
+});
+
+test('order state machine enforces NO_SHOW and NO_SHOW_FORFEITED transitions', () => {
+  assert.equal(canOrderTransition('CONFIRMED', 'NO_SHOW'), true);
+  assert.equal(canOrderTransition('NO_SHOW', 'REFUND_REQUIRED'), true);
+  assert.equal(canOrderTransition('NO_SHOW', 'NO_SHOW_FORFEITED'), true);
+  assert.equal(canOrderTransition('NO_SHOW', 'COLLECTED'), false);
+  assert.equal(canOrderTransition('CANCELLED', 'NO_SHOW'), false);
+  assert.equal(canOrderTransition('CANCELLED', 'NO_SHOW_FORFEITED'), false);
+  assert.equal(isTerminalOrderStatus('NO_SHOW'), false);
+  assert.equal(isTerminalOrderStatus('NO_SHOW_FORFEITED'), true);
+  assert.equal(canOrderTransition('NO_SHOW_FORFEITED', 'REFUNDED'), false);
+});
+
+test('sellerNoShowDecisionSchema and updatePlatformSettingsSchema validate prepay/no-show fields', () => {
+  assert.equal(
+    sellerNoShowDecisionSchema.safeParse({ outcome: 'RESOLD', note: 'Sold at counter' }).success,
+    true,
+  );
+  assert.equal(
+    sellerNoShowDecisionSchema.safeParse({ outcome: 'UNSOLD' }).success,
+    true,
+  );
+  assert.equal(
+    sellerNoShowDecisionSchema.safeParse({ outcome: 'PENDING' }).success,
+    false,
+  );
+  assert.equal(
+    sellerNoShowDecisionSchema.safeParse({ outcome: 'RESOLD', note: 'x'.repeat(301) }).success,
+    false,
+  );
+
+  const settingsOk = updatePlatformSettingsSchema.safeParse({
+    refundFeeOnEarlyCancel: false,
+    sellerDecisionHours: 12,
+    noShowDefaultOutcome: 'KEEP_FOR_MERCHANT',
+    payoutHoldHours: 24,
+    maxOpenHoldsPerUser: 2,
+  });
+  assert.equal(settingsOk.success, true);
+
+  assert.equal(
+    updatePlatformSettingsSchema.safeParse({ sellerDecisionHours: 0 }).success,
+    false,
+  );
+  assert.equal(
+    updatePlatformSettingsSchema.safeParse({ maxOpenHoldsPerUser: 0 }).success,
+    false,
+  );
 });

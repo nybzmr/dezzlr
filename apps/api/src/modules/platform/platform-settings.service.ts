@@ -3,6 +3,7 @@ import { RowDataPacket } from 'mysql2/promise';
 import {
   DEFAULT_RESERVATION_FEE_CONFIG,
   LAKHIMPUR_LOCALITIES,
+  NoShowDefaultOutcome,
   ReservationFeeConfig,
   TaxMode,
 } from '@dezzlr/shared';
@@ -15,6 +16,11 @@ import { AuthUser } from '../auth/auth.types';
 
 export interface PlatformSettingsView extends ReservationFeeConfig {
   cancellationRefundCutoffMinutes: number;
+  refundFeeOnEarlyCancel: boolean;
+  sellerDecisionHours: number;
+  noShowDefaultOutcome: NoShowDefaultOutcome;
+  payoutHoldHours: number;
+  maxOpenHoldsPerUser: number;
   cancellationPolicyText: string;
   noShowPolicyText: string;
   grievanceOfficerName: string;
@@ -45,10 +51,15 @@ export class PlatformSettingsService {
       return {
         ...DEFAULT_RESERVATION_FEE_CONFIG,
         cancellationRefundCutoffMinutes: 30,
+        refundFeeOnEarlyCancel: true,
+        sellerDecisionHours: 12,
+        noShowDefaultOutcome: 'REFUND_CUSTOMER',
+        payoutHoldHours: 24,
+        maxOpenHoldsPerUser: 1,
         cancellationPolicyText:
-          'Customer cancellations at least 30 minutes before pickup start are eligible for a full reservation-fee refund.',
+          'Cancel at least 30 minutes before pickup start for a full refund (food + platform fee). Later cancellations go to the seller-decision flow. Merchant cancellations or food-safety blocks always receive a full refund including the platform fee.',
         noShowPolicyText:
-          'Uncollected reservations expire when the pickup window closes; reservation fees are non-refundable for customer no-shows.',
+          'If you do not collect within the pickup window, the merchant has 12 hours to mark the order resold (food amount refunded; platform fee kept) or unsold (merchant keeps the food amount). If no decision is made in time, the food amount is refunded automatically. You can dispute within 24 hours.',
         grievanceOfficerName: 'Dezzlr Grievance Desk (Pending Legal Appointment)',
         grievanceOfficerEmail: 'grievance@dezzlr.local',
         grievanceOfficerPhone: '+91-0000000000',
@@ -69,6 +80,13 @@ export class PlatformSettingsService {
       taxMode: String(r.tax_mode) as TaxMode,
       taxRateBps: Number(r.tax_rate_bps),
       cancellationRefundCutoffMinutes: Number(r.cancellation_refund_cutoff_minutes),
+      refundFeeOnEarlyCancel: Number(r.refund_fee_on_early_cancel ?? 1) === 1,
+      sellerDecisionHours: Number(r.seller_decision_hours ?? 12),
+      noShowDefaultOutcome: String(
+        r.no_show_default_outcome || 'REFUND_CUSTOMER',
+      ) as NoShowDefaultOutcome,
+      payoutHoldHours: Number(r.payout_hold_hours ?? 24),
+      maxOpenHoldsPerUser: Number(r.max_open_holds_per_user ?? 1),
       cancellationPolicyText: String(r.cancellation_policy_text),
       noShowPolicyText: String(r.no_show_policy_text),
       grievanceOfficerName: String(r.grievance_officer_name),
@@ -105,6 +123,11 @@ export class PlatformSettingsService {
       },
       policies: {
         cancellationRefundCutoffMinutes: s.cancellationRefundCutoffMinutes,
+        refundFeeOnEarlyCancel: s.refundFeeOnEarlyCancel,
+        sellerDecisionHours: s.sellerDecisionHours,
+        noShowDefaultOutcome: s.noShowDefaultOutcome,
+        payoutHoldHours: s.payoutHoldHours,
+        maxOpenHoldsPerUser: s.maxOpenHoldsPerUser,
         cancellationPolicyText: s.cancellationPolicyText,
         noShowPolicyText: s.noShowPolicyText,
       },
@@ -133,6 +156,11 @@ export class PlatformSettingsService {
       ['taxMode', 'tax_mode'],
       ['taxRateBps', 'tax_rate_bps'],
       ['cancellationRefundCutoffMinutes', 'cancellation_refund_cutoff_minutes'],
+      ['refundFeeOnEarlyCancel', 'refund_fee_on_early_cancel'],
+      ['sellerDecisionHours', 'seller_decision_hours'],
+      ['noShowDefaultOutcome', 'no_show_default_outcome'],
+      ['payoutHoldHours', 'payout_hold_hours'],
+      ['maxOpenHoldsPerUser', 'max_open_holds_per_user'],
       ['cancellationPolicyText', 'cancellation_policy_text'],
       ['noShowPolicyText', 'no_show_policy_text'],
       ['grievanceOfficerName', 'grievance_officer_name'],
@@ -146,9 +174,10 @@ export class PlatformSettingsService {
     ];
 
     for (const [field, col] of colMap) {
-      if (input[field] !== undefined) {
+      const value = input[field];
+      if (value !== undefined) {
         sets.push(`${col} = ?`);
-        params.push(input[field]);
+        params.push(typeof value === 'boolean' ? (value ? 1 : 0) : value);
       }
     }
 

@@ -8,6 +8,7 @@ import {
   INCIDENT_STATUSES,
   LISTING_CATEGORIES,
   LISTING_TYPES,
+  NO_SHOW_DEFAULT_OUTCOMES,
   OFFLINE_PAYMENT_METHODS,
   SUPPORTED_LOCALES,
   TAX_MODES,
@@ -201,6 +202,11 @@ export const merchantCancelOrderSchema = z.object({
   unsafeFood: z.boolean().default(false),
 });
 
+export const sellerNoShowDecisionSchema = z.object({
+  outcome: z.enum(['RESOLD', 'UNSOLD']),
+  note: z.string().trim().max(300).optional(),
+});
+
 export const createReviewSchema = z.object({
   orderId: z.string().uuid(),
   rating: z.number().int().min(1).max(5),
@@ -222,6 +228,11 @@ export const updatePlatformSettingsSchema = z
     taxMode: z.enum(TAX_MODES).optional(),
     taxRateBps: z.number().int().min(0).max(2800).optional(),
     cancellationRefundCutoffMinutes: z.number().int().min(0).max(1440).optional(),
+    refundFeeOnEarlyCancel: z.boolean().optional(),
+    sellerDecisionHours: z.number().int().min(1).max(168).optional(),
+    noShowDefaultOutcome: z.enum(NO_SHOW_DEFAULT_OUTCOMES).optional(),
+    payoutHoldHours: z.number().int().min(0).max(720).optional(),
+    maxOpenHoldsPerUser: z.number().int().min(1).max(20).optional(),
     cancellationPolicyText: z.string().trim().min(10).max(600).optional(),
     noShowPolicyText: z.string().trim().min(10).max(600).optional(),
     grievanceOfficerName: z.string().trim().min(2).max(120).optional(),
@@ -268,3 +279,4 @@ export type CreateListingInput = z.infer<typeof createListingSchema>;
 export type CreateReservationInput = z.infer<typeof createReservationSchema>;
 export type InspectQrInput = z.infer<typeof inspectQrSchema>;
 export type ConfirmQrCollectionInput = z.infer<typeof confirmQrCollectionSchema>;
+export type SellerNoShowDecisionInput = z.infer<typeof sellerNoShowDecisionSchema>;
