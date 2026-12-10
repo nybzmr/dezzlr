@@ -20,3 +20,10 @@
 - Changed env default: `RESERVATION_TTL_SECONDS` default changed from `300` to `600` in `apps/api/src/config/env.ts` and `.env.example`.
 - Notifications: `confirmCapturedPaymentInTx` emits prepaid customer/merchant messages without pay-at-pickup copy.
 - Deviations: `confirmCapturedPaymentInTx` return payload also sets `payAtPickupPaise: 0` for consistency with `createReservation`, `serializeOrder`, and `initiatePayment`.
+
+## Phase 3: Payment hardening
+- New tables/columns: none (populates `payment_attempts.captured_at` and `refunds.kind`/`idempotency_key`).
+- Gateway (`payment-gateway.interface.ts`, `razorpay.gateway.ts`): added `fetchPayment(paymentId)` and `fetchOrderPayments(gatewayOrderId)` (Basic Auth in `razorpay` mode; `payment_attempts`-backed in `simulated_razorpay`); `createOrder` sends `payment_capture: 1`.
+- Payment verification & failure (`payments.service.ts`): `verifyCheckoutPayment` calls `fetchPayment`; `confirmCapturedPaymentInTx` locks `orders -> payment_attempts`, enforces exact amount/currency (`PAYMENT_AMOUNT_MISMATCH` audit + 409; webhooks log `FAILED` + return 200), and queues refunds on late captures for all non-confirmable statuses (preserving terminal statuses like `NO_SHOW_FORFEITED`/`FOOD_SAFETY_BLOCKED`). `payment.failed` keeps attempt `CREATED` + order `PAYMENT_PENDING` + retry notification.
+- Reconciliation & sweep (`payments.service.ts`, `jobs-worker.service.ts`): `initiatePayment` schedules `RECONCILE_PAYMENT` at `+2m` and `TTL+1m`; `reconcileOrderPayment` calls `fetchOrderPayments`; `RECONCILE_GATEWAY` sweep (`dedupe_key='reconcile-gateway'`, 5m cadence, max 50 `CREATED` attempts >3m and <24h) seeds on startup.
+- Deviations: `simulateCheckoutOutcome('success')` and `marketplace.spec.ts` Test 1 record simulated capture state on `payment_attempts` so `fetchPayment` answers strictly from `payment_attempts`.

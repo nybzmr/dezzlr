@@ -28,10 +28,16 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
     @Inject(ObservabilityService) private readonly obs: ObservabilityService,
   ) {}
 
-  onModuleInit(): void {
+  async onModuleInit(): Promise<void> {
     if (!this.config.JOB_WORKER_ENABLED || process.env.NODE_ENV === 'test') {
       return;
     }
+    await this.ensureReconcileGatewayJobScheduled().catch((err) => {
+      this.obs.log('error', 'reconcile_gateway_seed_error', {
+        workerId: this.workerId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
     this.timer = setInterval(() => {
       this.runOnce().catch((err) => {
         this.obs.log('error', 'job_worker_tick_error', {
@@ -41,6 +47,29 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
       });
     }, this.config.JOB_POLL_INTERVAL_MS);
     this.timer.unref();
+  }
+
+  async ensureReconcileGatewayJobScheduled(): Promise<void> {
+    const existing = await this.db.query<RowDataPacket[]>(
+      `SELECT id FROM background_jobs
+       WHERE job_type = 'RECONCILE_GATEWAY'
+         AND status IN ('PENDING', 'PROCESSING')
+       LIMIT 1`,
+    );
+    if (existing.length > 0) {
+      return;
+    }
+    await this.db.execute(
+      `UPDATE background_jobs
+       SET dedupe_key = NULL
+       WHERE dedupe_key = 'reconcile-gateway'
+         AND status NOT IN ('PENDING', 'PROCESSING')`,
+    );
+    await this.db.execute(
+      `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
+       VALUES (?, 'RECONCILE_GATEWAY', 'reconcile-gateway', '{}', 'PENDING', NOW(3))`,
+      [crypto.randomUUID()],
+    );
   }
 
   onModuleDestroy(): void {
@@ -194,6 +223,20 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
     if (jobType === 'RECONCILE_PAYMENT') {
       if (!payload.orderId) throw new Error('RECONCILE_PAYMENT missing orderId');
       await this.payments.reconcileOrderPayment(String(payload.orderId));
+      return;
+    }
+    if (jobType === 'RECONCILE_GATEWAY') {
+      await this.payments.reconcileStaleGatewayAttempts(50);
+      await this.db.execute(
+        `UPDATE background_jobs
+         SET dedupe_key = NULL
+         WHERE dedupe_key = 'reconcile-gateway'`,
+      );
+      await this.db.execute(
+        `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
+         VALUES (?, 'RECONCILE_GATEWAY', 'reconcile-gateway', '{}', 'PENDING', DATE_ADD(NOW(3), INTERVAL 5 MINUTE))`,
+        [crypto.randomUUID()],
+      );
       return;
     }
     if (jobType === 'PICKUP_REMINDER') {

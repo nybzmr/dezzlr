@@ -396,6 +396,27 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       `${initPay.body.gatewayOrderId}|${gwPaymentId}`,
     );
 
+    // Simulate gateway-side capture before client calls /payment/verify
+    await db.execute(
+      `UPDATE payment_attempts
+       SET gateway_payment_id = ?, raw_response_json = ?
+       WHERE id = ?`,
+      [
+        gwPaymentId,
+        JSON.stringify({
+          simulatedGateway: {
+            id: gwPaymentId,
+            orderId: initPay.body.gatewayOrderId,
+            status: 'captured',
+            amountPaise: initPay.body.amountPaise,
+            currency: 'INR',
+            captured: true,
+          },
+        }),
+        initPay.body.attemptId,
+      ],
+    );
+
     const verifyPay = await request(app.getHttpServer())
       .post(`${prefix}/orders/${orderId}/payment/verify`)
       .set('Authorization', `Bearer ${cust.token}`)
@@ -742,7 +763,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     });
     const cust = await registerCustomer('cancel-c');
 
-    // 5a: Payment failure releases inventory immediately
+    // 5a: Payment failure leaves stock held for retry until TTL expiry; subsequent capture confirms
     const failOrder = await request(app.getHttpServer())
       .post(`${prefix}/reservations`)
       .set('Authorization', `Bearer ${cust.token}`)
@@ -763,8 +784,36 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       'SELECT available_qty, reserved_qty FROM food_listings WHERE id = ?',
       [listing.id],
     );
-    expect(Number(afterFail.available_qty)).toBe(4);
-    expect(Number(afterFail.reserved_qty)).toBe(0);
+    expect(Number(afterFail.available_qty)).toBe(3);
+    expect(Number(afterFail.reserved_qty)).toBe(1);
+
+    const [failedOrderRow] = await db.query<any[]>(
+      'SELECT status FROM orders WHERE id = ?',
+      [failOrder.body.id],
+    );
+    expect(failedOrderRow.status).toBe('PAYMENT_PENDING');
+
+    const [failedAttemptRow] = await db.query<any[]>(
+      'SELECT status, failure_code, failure_reason FROM payment_attempts WHERE order_id = ?',
+      [failOrder.body.id],
+    );
+    expect(failedAttemptRow.status).toBe('CREATED');
+    expect(failedAttemptRow.failure_code).toBe('BAD_REQUEST_ERROR');
+    expect(failedAttemptRow.failure_reason).toContain('Simulated bank decline');
+
+    const failNotifs = await db.query<any[]>(
+      "SELECT body FROM notifications WHERE user_id = ? AND type = 'PAYMENT_FAILED' ORDER BY created_at DESC LIMIT 1",
+      [cust.userId],
+    );
+    expect(failNotifs[0]?.body).toContain('payment failed, you can retry before');
+
+    // Retrying capture on the same held order confirms it cleanly
+    const retryPass = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${failOrder.body.id}/payment/simulate`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ outcome: 'success' })
+      .expect(200);
+    expect(retryPass.body.status).toBe('CONFIRMED');
 
     // 5b: Expiry worker releases unpaid hold
     const expOrder = await request(app.getHttpServer())
@@ -1170,5 +1219,311 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     );
     const merchNotif = notifRows.find((n) => n.user_id !== cust.userId);
     expect(merchNotif?.body).toContain('New prepaid order. Hand over against code ');
+  });
+
+  test('9. Payment hardening: amount mismatch audit, lost-webhook reconciliation, sweep job & late capture on terminal orders', async () => {
+    const merchant = await registerVerifiedMerchant('p3-hard');
+    const listing = await publishListing(merchant.token, merchant.locationId, {
+      title: 'Hardening Croissant Pack',
+      discountedPricePaise: 15000, // ₹150 + ₹8 fee = 15800 paise
+      totalQty: 6,
+    });
+    const cust = await registerCustomer('p3-cust');
+
+    // 9a: Webhook amount mismatch -> recorded FAILED, returns 200, writes PAYMENT_AMOUNT_MISMATCH audit, leaves order PAYMENT_PENDING
+    const resMismatch = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        locationId: merchant.locationId,
+        items: [{ listingId: listing.id, quantity: 1 }],
+      })
+      .expect(201);
+
+    const initMismatch = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${resMismatch.body.id}/payment/initiate`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({})
+      .expect(201);
+
+    // Check 2 RECONCILE_PAYMENT jobs were scheduled (attempt+2m and TTL+1m)
+    const scheduledReconciles = await db.query<any[]>(
+      "SELECT dedupe_key FROM background_jobs WHERE job_type = 'RECONCILE_PAYMENT' AND dedupe_key LIKE ?",
+      [`reconcile:${initMismatch.body.attemptId}:%`],
+    );
+    expect(scheduledReconciles.map((r) => r.dedupe_key).sort()).toEqual([
+      `reconcile:${initMismatch.body.attemptId}:2m`,
+      `reconcile:${initMismatch.body.attemptId}:ttl`,
+    ]);
+
+    const mismatchWebhook = {
+      id: `evt_mismatch_${crypto.randomBytes(4).toString('hex')}`,
+      event: 'payment.captured',
+      payload: {
+        payment: {
+          entity: {
+            id: `pay_mismatch_${crypto.randomBytes(4).toString('hex')}`,
+            order_id: initMismatch.body.gatewayOrderId,
+            amount: 100, // tampered: 100 paise instead of 15800
+            currency: 'INR',
+          },
+        },
+      },
+    };
+    const mismatchRaw = JSON.stringify(mismatchWebhook);
+    const mismatchSig = hmacSha256Hex(config.RAZORPAY_WEBHOOK_SECRET, mismatchRaw);
+
+    const mismatchRes = await request(app.getHttpServer())
+      .post(`${prefix}/payments/webhooks/razorpay`)
+      .set('Content-Type', 'application/json')
+      .set('X-Razorpay-Signature', mismatchSig)
+      .set('X-Razorpay-Event-Id', mismatchWebhook.id)
+      .send(mismatchRaw)
+      .expect(200);
+    expect(mismatchRes.body.status).toBe('FAILED');
+    expect(mismatchRes.body.code).toBe('PAYMENT_AMOUNT_MISMATCH');
+
+    const [mismatchWhRow] = await db.query<any[]>(
+      'SELECT processing_status FROM payment_webhook_events WHERE provider_event_id = ?',
+      [mismatchWebhook.id],
+    );
+    expect(mismatchWhRow.processing_status).toBe('FAILED');
+
+    const [mismatchAuditRow] = await db.query<any[]>(
+      "SELECT action, after_json FROM audit_logs WHERE entity_id = ? AND action = 'PAYMENT_AMOUNT_MISMATCH' LIMIT 1",
+      [resMismatch.body.id],
+    );
+    expect(mismatchAuditRow?.action).toBe('PAYMENT_AMOUNT_MISMATCH');
+
+    const [mismatchOrderRow] = await db.query<any[]>(
+      'SELECT status FROM orders WHERE id = ?',
+      [resMismatch.body.id],
+    );
+    expect(mismatchOrderRow.status).toBe('PAYMENT_PENDING');
+
+    // Customer verify-checkout mismatch -> 409 PAYMENT_AMOUNT_MISMATCH
+    const badVerifyPayId = `pay_bad_verify_${crypto.randomBytes(4).toString('hex')}`;
+    await db.execute(
+      `UPDATE payment_attempts
+       SET gateway_payment_id = ?, raw_response_json = ?
+       WHERE id = ?`,
+      [
+        badVerifyPayId,
+        JSON.stringify({
+          simulatedGateway: {
+            id: badVerifyPayId,
+            orderId: initMismatch.body.gatewayOrderId,
+            status: 'captured',
+            amountPaise: 500,
+            currency: 'INR',
+            captured: true,
+          },
+        }),
+        initMismatch.body.attemptId,
+      ],
+    );
+    const badVerifySig = hmacSha256Hex(
+      config.RAZORPAY_KEY_SECRET,
+      `${initMismatch.body.gatewayOrderId}|${badVerifyPayId}`,
+    );
+    const badVerifyRes = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${resMismatch.body.id}/payment/verify`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        gatewayOrderId: initMismatch.body.gatewayOrderId,
+        gatewayPaymentId: badVerifyPayId,
+        signature: badVerifySig,
+      })
+      .expect(409);
+    expect(badVerifyRes.body.code).toBe('PAYMENT_AMOUNT_MISMATCH');
+
+    // 9b: Lost webhook: payment captured at gateway, no webhook delivered -> RECONCILE_GATEWAY sweep confirms order
+    const resLost = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        locationId: merchant.locationId,
+        items: [{ listingId: listing.id, quantity: 1 }],
+      })
+      .expect(201);
+
+    const initLost = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${resLost.body.id}/payment/initiate`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({})
+      .expect(201);
+
+    const lostPayId = `pay_lost_sweep_${crypto.randomBytes(4).toString('hex')}`;
+    await db.execute(
+      `UPDATE payment_attempts
+       SET gateway_payment_id = ?,
+           raw_response_json = ?,
+           created_at = DATE_SUB(NOW(3), INTERVAL 4 MINUTE)
+       WHERE id = ?`,
+      [
+        lostPayId,
+        JSON.stringify({
+          simulatedGateway: {
+            id: lostPayId,
+            orderId: initLost.body.gatewayOrderId,
+            status: 'captured',
+            amountPaise: initLost.body.amountPaise,
+            currency: 'INR',
+            captured: true,
+          },
+        }),
+        initLost.body.attemptId,
+      ],
+    );
+
+    await jobsWorker.ensureReconcileGatewayJobScheduled();
+    await jobsWorker.runOnce();
+
+    const [lostOrderAfter] = await db.query<any[]>(
+      'SELECT status, pickup_code FROM orders WHERE id = ?',
+      [resLost.body.id],
+    );
+    expect(lostOrderAfter.status).toBe('CONFIRMED');
+    expect(lostOrderAfter.pickup_code).toBeTruthy();
+
+    const [lostAttemptAfter] = await db.query<any[]>(
+      'SELECT status, captured_at FROM payment_attempts WHERE id = ?',
+      [initLost.body.attemptId],
+    );
+    expect(lostAttemptAfter.status).toBe('CAPTURED');
+    expect(lostAttemptAfter.captured_at).not.toBeNull();
+
+    // Sweep job rescheduled itself for +5 minutes with dedupe_key 'reconcile-gateway'
+    const [nextSweep] = await db.query<any[]>(
+      "SELECT status, dedupe_key FROM background_jobs WHERE job_type = 'RECONCILE_GATEWAY' AND status = 'PENDING'",
+    );
+    expect(nextSweep?.dedupe_key).toBe('reconcile-gateway');
+
+    // 9c: Lost webhook after expiry -> reconcile creates full refund & restores inventory
+    const resLostExp = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        locationId: merchant.locationId,
+        items: [{ listingId: listing.id, quantity: 1 }],
+      })
+      .expect(201);
+
+    const initLostExp = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${resLostExp.body.id}/payment/initiate`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({})
+      .expect(201);
+
+    const lostExpPayId = `pay_lost_exp_${crypto.randomBytes(4).toString('hex')}`;
+    await db.execute(
+      `UPDATE payment_attempts
+       SET gateway_payment_id = ?, raw_response_json = ?
+       WHERE id = ?`,
+      [
+        lostExpPayId,
+        JSON.stringify({
+          simulatedGateway: {
+            id: lostExpPayId,
+            orderId: initLostExp.body.gatewayOrderId,
+            status: 'captured',
+            amountPaise: initLostExp.body.amountPaise,
+            currency: 'INR',
+            captured: true,
+          },
+        }),
+        initLostExp.body.attemptId,
+      ],
+    );
+
+    await db.execute(
+      'UPDATE orders SET reservation_expires_at = DATE_SUB(NOW(3), INTERVAL 2 MINUTE) WHERE id = ?',
+      [resLostExp.body.id],
+    );
+    await db.execute(
+      'UPDATE background_jobs SET run_at = DATE_SUB(NOW(3), INTERVAL 5 SECOND) WHERE dedupe_key = ?',
+      [`reconcile:${initLostExp.body.attemptId}:ttl`],
+    );
+
+    await jobsWorker.runOnce();
+    const [expRefundReq] = await db.query<any[]>(
+      'SELECT status FROM orders WHERE id = ?',
+      [resLostExp.body.id],
+    );
+    expect(expRefundReq.status).toBe('REFUND_REQUIRED');
+
+    const [expRefundRow] = await db.query<any[]>(
+      'SELECT amount_paise, kind, status FROM refunds WHERE order_id = ?',
+      [resLostExp.body.id],
+    );
+    expect(Number(expRefundRow.amount_paise)).toBe(15800);
+    expect(expRefundRow.kind).toBe('FULL');
+
+    await jobsWorker.runOnce();
+    const [expRefunded] = await db.query<any[]>(
+      'SELECT status FROM orders WHERE id = ?',
+      [resLostExp.body.id],
+    );
+    expect(expRefunded.status).toBe('REFUNDED');
+
+    // 9d: Late capture on terminal status (NO_SHOW_FORFEITED) keeps order status unchanged and queues refund
+    const resTerminal = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        locationId: merchant.locationId,
+        items: [{ listingId: listing.id, quantity: 1 }],
+      })
+      .expect(201);
+
+    const initTerminal = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${resTerminal.body.id}/payment/initiate`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({})
+      .expect(201);
+
+    await db.execute(
+      "UPDATE orders SET status = 'NO_SHOW_FORFEITED' WHERE id = ?",
+      [resTerminal.body.id],
+    );
+
+    const termWh = {
+      id: `evt_term_${crypto.randomBytes(4).toString('hex')}`,
+      event: 'payment.captured',
+      payload: {
+        payment: {
+          entity: {
+            id: `pay_term_${crypto.randomBytes(4).toString('hex')}`,
+            order_id: initTerminal.body.gatewayOrderId,
+            amount: initTerminal.body.amountPaise,
+            currency: 'INR',
+          },
+        },
+      },
+    };
+    const termRaw = JSON.stringify(termWh);
+    const termSig = hmacSha256Hex(config.RAZORPAY_WEBHOOK_SECRET, termRaw);
+    const termRes = await request(app.getHttpServer())
+      .post(`${prefix}/payments/webhooks/razorpay`)
+      .set('Content-Type', 'application/json')
+      .set('X-Razorpay-Signature', termSig)
+      .set('X-Razorpay-Event-Id', termWh.id)
+      .send(termRaw)
+      .expect(200);
+    expect(termRes.body.status).toBe('NO_SHOW_FORFEITED');
+    expect(termRes.body.refundId).toBeTruthy();
+
+    const [termOrderAfter] = await db.query<any[]>(
+      'SELECT status FROM orders WHERE id = ?',
+      [resTerminal.body.id],
+    );
+    expect(termOrderAfter.status).toBe('NO_SHOW_FORFEITED');
+
+    const [termRefundRow] = await db.query<any[]>(
+      'SELECT amount_paise, status FROM refunds WHERE order_id = ?',
+      [resTerminal.body.id],
+    );
+    expect(Number(termRefundRow.amount_paise)).toBe(15800);
+    expect(termRefundRow.status).toBe('PENDING');
   });
 });

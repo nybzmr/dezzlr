@@ -10,6 +10,15 @@ export interface GatewayOrderResult {
   gatewayOrderId: string;
 }
 
+export interface GatewayPaymentDetails {
+  id: string;
+  orderId: string;
+  status: string;
+  amountPaise: number;
+  currency: string;
+  captured: boolean;
+}
+
 export interface RefundResult {
   gatewayRefundId: string;
   status: 'PROCESSED' | 'PENDING';
@@ -18,6 +27,8 @@ export interface RefundResult {
 export interface PaymentGateway {
   readonly providerName: 'RAZORPAY' | 'SIMULATED_RAZORPAY';
   createOrder(input: CreateGatewayOrderInput): Promise<GatewayOrderResult>;
+  fetchPayment(paymentId: string): Promise<GatewayPaymentDetails | null>;
+  fetchOrderPayments(gatewayOrderId: string): Promise<GatewayPaymentDetails[]>;
   verifyCheckoutSignature(input: {
     gatewayOrderId: string;
     gatewayPaymentId: string;
