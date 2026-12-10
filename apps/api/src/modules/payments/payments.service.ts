@@ -83,8 +83,7 @@ export class PaymentsService {
         );
       }
 
-      const feeDuePaise =
-        Number(order.reservation_fee_paise) + Number(order.reservation_fee_tax_paise);
+      const totalDuePaise = Number(order.total_paise);
 
       const [existingByKey] = await conn.query<RowDataPacket[]>(
         'SELECT * FROM payment_attempts WHERE idempotency_key = ? LIMIT 1',
@@ -103,7 +102,7 @@ export class PaymentsService {
           gatewayOrderId: String(existing.gateway_order_id),
           amountPaise: Number(existing.amount_paise),
           payNowPaise: Number(existing.amount_paise),
-          payAtPickupPaise: Number(order.food_subtotal_paise || order.subtotal_paise),
+          payAtPickupPaise: 0,
           currency: String(existing.currency),
           status: String(existing.status),
           reservationExpiresAt: order.reservation_expires_at,
@@ -126,22 +125,21 @@ export class PaymentsService {
           gatewayOrderId: String(open.gateway_order_id),
           amountPaise: Number(open.amount_paise),
           payNowPaise: Number(open.amount_paise),
-          payAtPickupPaise: Number(order.food_subtotal_paise || order.subtotal_paise),
+          payAtPickupPaise: 0,
           currency: String(open.currency),
           status: String(open.status),
           reservationExpiresAt: order.reservation_expires_at,
         };
       }
 
-      // Gateway order charges ONLY Dezzlr reservation fee (never full food price)
       const gwOrder = await this.gateway.createOrder({
-        amountPaise: feeDuePaise,
+        amountPaise: totalDuePaise,
         currency: String(order.currency),
         receipt: String(order.order_number),
         notes: {
           orderId,
           customerId,
-          purpose: 'DEZZLR_RESERVATION_FEE',
+          purpose: 'DEZZLR_ORDER_PREPAY',
           foodSubtotalPaise: String(order.food_subtotal_paise || order.subtotal_paise),
         },
       });
@@ -157,7 +155,7 @@ export class PaymentsService {
           gwOrder.provider,
           idempotencyKey,
           gwOrder.gatewayOrderId,
-          feeDuePaise,
+          totalDuePaise,
           String(order.currency),
         ],
       );
@@ -172,7 +170,7 @@ export class PaymentsService {
 
       await conn.execute(
         `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason)
-         VALUES (?, ?, ?, 'PAYMENT_PENDING', 'CUSTOMER', ?, 'Reservation fee checkout initiated')`,
+         VALUES (?, ?, ?, 'PAYMENT_PENDING', 'CUSTOMER', ?, 'Prepay checkout initiated')`,
         [crypto.randomUUID(), orderId, String(order.status), customerId],
       );
 
@@ -192,9 +190,9 @@ export class PaymentsService {
         provider: gwOrder.provider,
         keyId: this.config.RAZORPAY_KEY_ID,
         gatewayOrderId: gwOrder.gatewayOrderId,
-        amountPaise: feeDuePaise,
-        payNowPaise: feeDuePaise,
-        payAtPickupPaise: Number(order.food_subtotal_paise || order.subtotal_paise),
+        amountPaise: totalDuePaise,
+        payNowPaise: totalDuePaise,
+        payAtPickupPaise: 0,
         currency: String(order.currency),
         status: 'CREATED',
         reservationExpiresAt: order.reservation_expires_at,
@@ -693,15 +691,26 @@ export class PaymentsService {
       ],
     );
 
-    const foodDueRupees = (Number(order.food_subtotal_paise || order.subtotal_paise) / 100).toFixed(0);
-    const feePaidRupees = (Number(attempt.amount_paise) / 100).toFixed(0);
+    const paidPaise = Number(attempt.amount_paise);
+    const paidRupees =
+      paidPaise % 100 === 0 ? String(paidPaise / 100) : (paidPaise / 100).toFixed(2);
+    const windowEndMs = order.pickup_slot_end
+      ? new Date(order.pickup_slot_end).getTime()
+      : maxPickupEndMs;
+    const windowEndFormatted = new Date(windowEndMs).toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    });
+    const customerNotificationBody = `Paid Rs ${paidRupees}. Show code ${pickupCode} at the store before ${windowEndFormatted}. If you miss pickup the store decides about a refund of the food price; the platform fee is not refunded.`;
+    const merchantNotificationBody = `New prepaid order. Hand over against code ${pickupCode}.`;
 
     await this.notifications.create(
       {
         userId: String(order.customer_id),
         type: 'RESERVATION_CONFIRMED',
-        title: `Reservation ${order.order_number} confirmed!`,
-        body: `Reservation fee ₹${feePaidRupees} paid (${receiptNumber}). Show QR/code ${pickupCode} & pay ₹${foodDueRupees} directly at pickup.`,
+        title: `Order ${order.order_number} confirmed!`,
+        body: customerNotificationBody,
         metadata: { orderId, pickupCode, receiptNumber },
       },
       conn,
@@ -712,7 +721,7 @@ export class PaymentsService {
         userId: String(order.customer_id),
         type: 'RESERVATION_CONFIRMED',
         title: `Pickup ticket ready (${order.order_number})`,
-        body: `Show code ${pickupCode} & pay ₹${foodDueRupees} directly to the merchant at pickup.`,
+        body: customerNotificationBody,
         metadata: { orderId, pickupCode, receiptNumber },
         dedupeKey: `notify:confirm_cust:${orderId}`,
       },
@@ -723,8 +732,8 @@ export class PaymentsService {
       {
         userId: String(order.owner_user_id),
         type: 'NEW_RESERVATION_CONFIRMED',
-        title: `New reservation ${order.order_number}`,
-        body: `Customer paid Dezzlr reservation fee. Collect ₹${foodDueRupees} directly at pickup (Code: ${pickupCode}).`,
+        title: `New prepaid order ${order.order_number}`,
+        body: merchantNotificationBody,
         metadata: { orderId, pickupCode },
       },
       conn,
@@ -734,8 +743,8 @@ export class PaymentsService {
       {
         userId: String(order.owner_user_id),
         type: 'NEW_RESERVATION_CONFIRMED',
-        title: `New pickup reservation ${order.order_number}`,
-        body: `Collect ₹${foodDueRupees} directly at store upon verifying QR/code ${pickupCode}.`,
+        title: `New prepaid order ${order.order_number}`,
+        body: merchantNotificationBody,
         metadata: { orderId, pickupCode },
         dedupeKey: `notify:confirm_merch:${orderId}`,
       },
@@ -771,7 +780,7 @@ export class PaymentsService {
       reservationFeePaymentStatus: 'PAID',
       dezzlrReceiptNumber: receiptNumber,
       payNowPaise: Number(attempt.amount_paise),
-      payAtPickupPaise: Number(order.food_subtotal_paise || order.subtotal_paise),
+      payAtPickupPaise: 0,
       pickupCode,
       qrToken,
     };

@@ -349,7 +349,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(200);
     expect(discFilteredOut.body.items.some((i: any) => i.id === listing.id)).toBe(false);
 
-    // Reserve 1 unit (₹150 food price -> ₹8 reservation fee = 800 paise)
+    // Reserve 1 unit (₹150 food price -> ₹8 platform fee = 800 paise -> ₹158 total = 15800 paise)
     const resOrder = await request(app.getHttpServer())
       .post(`${prefix}/reservations`)
       .set('Authorization', `Bearer ${cust.token}`)
@@ -362,18 +362,33 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     const orderId = resOrder.body.id as string;
     expect(resOrder.body.status).toBe('FEE_PENDING');
     expect(resOrder.body.foodSubtotalPaise).toBe(15000);
-    expect(resOrder.body.payAtPickupPaise).toBe(15000);
+    expect(resOrder.body.platformFeePaise).toBe(800);
+    expect(resOrder.body.platformFeeTaxPaise).toBe(0);
+    expect(resOrder.body.totalPayablePaise).toBe(15800);
+    expect(resOrder.body.amountChargedPaise).toBe(15800);
+    expect(resOrder.body.refundedPaise).toBe(0);
+    expect(resOrder.body.payAtPickupPaise).toBe(0);
     expect(resOrder.body.reservationFeePaise).toBe(800);
-    expect(resOrder.body.amountCollectedByDezzlrPaise).toBe(800);
+    expect(resOrder.body.amountCollectedByDezzlrPaise).toBe(15800);
 
-    // Payment gateway charges strictly ₹8 (800 paise) reservation fee, NEVER ₹150 food price!
+    // Payment gateway charges full prepaid total ₹158 (15800 paise = food + platform fee + tax)
     const initPay = await request(app.getHttpServer())
       .post(`${prefix}/orders/${orderId}/payment/initiate`)
       .set('Authorization', `Bearer ${cust.token}`)
       .send({ idempotencyKey: `idem-${orderId}` })
       .expect(201);
-    expect(initPay.body.amountPaise).toBe(800);
-    expect(initPay.body.payAtPickupPaise).toBe(15000);
+    expect(initPay.body.amountPaise).toBe(15800);
+    expect(initPay.body.payNowPaise).toBe(15800);
+    expect(initPay.body.payAtPickupPaise).toBe(0);
+
+    // Idempotent re-initiation returns the exact same attempt & amount
+    const initPayReplay = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${orderId}/payment/initiate`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ idempotencyKey: `idem-${orderId}` })
+      .expect(201);
+    expect(initPayReplay.body.attemptId).toBe(initPay.body.attemptId);
+    expect(initPayReplay.body.amountPaise).toBe(15800);
 
     const gwPaymentId = `pay_e2e_${crypto.randomBytes(4).toString('hex')}`;
     const sig = hmacSha256Hex(
@@ -392,11 +407,32 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(200);
 
     expect(verifyPay.body.status).toBe('CONFIRMED');
-    expect(verifyPay.body.payNowPaise).toBe(800);
-    expect(verifyPay.body.payAtPickupPaise).toBe(15000);
+    expect(verifyPay.body.payNowPaise).toBe(15800);
+    expect(verifyPay.body.payAtPickupPaise).toBe(0);
     expect(verifyPay.body.dezzlrReceiptNumber).toMatch(/^DZ-FEE-/);
     expect(verifyPay.body.qrToken).toMatch(/^DZ1\./);
     const qrToken = verifyPay.body.qrToken as string;
+
+    const orderReload = await request(app.getHttpServer())
+      .get(`${prefix}/orders/${orderId}`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .expect(200);
+    expect(orderReload.body.foodSubtotalPaise).toBe(15000);
+    expect(orderReload.body.platformFeePaise).toBe(800);
+    expect(orderReload.body.platformFeeTaxPaise).toBe(0);
+    expect(orderReload.body.totalPayablePaise).toBe(15800);
+    expect(orderReload.body.amountChargedPaise).toBe(15800);
+    expect(orderReload.body.refundedPaise).toBe(0);
+    expect(orderReload.body.payAtPickupPaise).toBe(0);
+
+    const notifs = await db.query<any[]>(
+      'SELECT user_id, body FROM notifications WHERE metadata_json LIKE ? ORDER BY created_at ASC',
+      [`%${orderId}%`],
+    );
+    const custNotif = notifs.find((n) => n.user_id === cust.userId);
+    expect(custNotif?.body).toContain('Paid Rs 158.');
+    expect(custNotif?.body).toContain('platform fee is not refunded.');
+    expect(custNotif?.body).not.toContain('pay ₹');
 
     // Step 1: Merchant inspects QR -> sees ₹150 due at store
     const inspectRes = await request(app.getHttpServer())
@@ -961,7 +997,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(200);
     expect(otpVerify.body.phoneVerified).toBe(true);
 
-    // Reservation 1 under 5% -> ₹10 (1000 paise)
+    // Reservation 1 under 5% -> ₹200 food + ₹10 fee = ₹210 (21000 paise)
     const order1 = await request(app.getHttpServer())
       .post(`${prefix}/reservations`)
       .set('Authorization', `Bearer ${cust.token}`)
@@ -971,6 +1007,10 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       })
       .expect(201);
     expect(order1.body.reservationFeePaise).toBe(1000);
+    expect(order1.body.platformFeePaise).toBe(1000);
+    expect(order1.body.totalPayablePaise).toBe(21000);
+    expect(order1.body.amountChargedPaise).toBe(21000);
+    expect(order1.body.payAtPickupPaise).toBe(0);
 
     // Admin updates fee to 10% (1000 bps) min ₹10 max ₹25
     await request(app.getHttpServer())
@@ -979,7 +1019,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .send({ feePercentBps: 1000, feeMinPaise: 1000, feeMaxPaise: 2500 })
       .expect(200);
 
-    // Reservation 2 gets new fee ₹20 (2000 paise); Reservation 1 keeps snapshot ₹10
+    // Reservation 2 gets new fee ₹20 (total 22000); Reservation 1 keeps snapshot ₹10 (total 21000)
     const order2 = await request(app.getHttpServer())
       .post(`${prefix}/reservations`)
       .set('Authorization', `Bearer ${cust.token}`)
@@ -989,12 +1029,32 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       })
       .expect(201);
     expect(order2.body.reservationFeePaise).toBe(2000);
+    expect(order2.body.platformFeePaise).toBe(2000);
+    expect(order2.body.totalPayablePaise).toBe(22000);
+    expect(order2.body.amountChargedPaise).toBe(22000);
 
     const order1Reload = await request(app.getHttpServer())
       .get(`${prefix}/orders/${order1.body.id}`)
       .set('Authorization', `Bearer ${cust.token}`)
       .expect(200);
     expect(order1Reload.body.reservationFeePaise).toBe(1000);
+    expect(order1Reload.body.platformFeePaise).toBe(1000);
+    expect(order1Reload.body.totalPayablePaise).toBe(21000);
+    expect(order1Reload.body.amountChargedPaise).toBe(21000);
+
+    const order1Pay = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${order1.body.id}/payment/initiate`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({})
+      .expect(201);
+    expect(order1Pay.body.amountPaise).toBe(21000);
+
+    // Restore default fee settings before subsequent checks
+    await request(app.getHttpServer())
+      .patch(`${prefix}/admin/settings`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ feePercentBps: 500, feeMinPaise: 500, feeMaxPaise: 1500 })
+      .expect(200);
 
     // Refresh token rotation + reuse revocation
     const r1 = cust.refreshToken;
@@ -1027,5 +1087,88 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       }
     }
     expect(hit429).toBe(true);
+  });
+
+  test('8. 2-item prepay order charges exact food + fee, persists DB columns, and sends prepaid notifications', async () => {
+    const merchant = await registerVerifiedMerchant('two-item');
+    const itemA = await publishListing(merchant.token, merchant.locationId, {
+      title: 'Two-Item Loaf',
+      originalPricePaise: 20000,
+      discountedPricePaise: 10000, // ₹100
+      totalQty: 5,
+    });
+    const itemB = await publishListing(merchant.token, merchant.locationId, {
+      title: 'Two-Item Bun',
+      originalPricePaise: 12000,
+      discountedPricePaise: 5000, // ₹50
+      totalQty: 5,
+    });
+    const cust = await registerCustomer('two-item-c');
+
+    // Food subtotal = 10000 + 5000 = 15000; 5% fee rounded nearest rupee = 800; total = 15800
+    const res = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        locationId: merchant.locationId,
+        items: [
+          { listingId: itemA.id, quantity: 1 },
+          { listingId: itemB.id, quantity: 1 },
+        ],
+      })
+      .expect(201);
+
+    expect(res.body.foodSubtotalPaise).toBe(15000);
+    expect(res.body.platformFeePaise).toBe(800);
+    expect(res.body.platformFeeTaxPaise).toBe(0);
+    expect(res.body.totalPayablePaise).toBe(15800);
+    expect(res.body.amountChargedPaise).toBe(15800);
+    expect(res.body.refundedPaise).toBe(0);
+    expect(res.body.payAtPickupPaise).toBe(0);
+
+    const init1 = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${res.body.id}/payment/initiate`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ idempotencyKey: `two-item-key-${res.body.id}` })
+      .expect(201);
+    expect(init1.body.amountPaise).toBe(15800);
+    expect(init1.body.payAtPickupPaise).toBe(0);
+
+    // Re-initiation with different idempotencyKey still returns same open attempt & amount
+    const init2 = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${res.body.id}/payment/initiate`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ idempotencyKey: `two-item-key-other-${res.body.id}` })
+      .expect(201);
+    expect(init2.body.attemptId).toBe(init1.body.attemptId);
+    expect(init2.body.amountPaise).toBe(15800);
+
+    const sim = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${res.body.id}/payment/simulate`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ outcome: 'success' })
+      .expect(200);
+    expect(sim.body.status).toBe('CONFIRMED');
+    expect(sim.body.payNowPaise).toBe(15800);
+    expect(sim.body.payAtPickupPaise).toBe(0);
+
+    const [orderRow] = await db.query<any[]>(
+      'SELECT total_paise, amount_charged_paise, platform_fee_paise, merchant_payout_paise, food_subtotal_paise, reservation_fee_paise, reservation_fee_tax_paise FROM orders WHERE id = ?',
+      [res.body.id],
+    );
+    expect(Number(orderRow.food_subtotal_paise)).toBe(15000);
+    expect(Number(orderRow.reservation_fee_paise)).toBe(800);
+    expect(Number(orderRow.reservation_fee_tax_paise)).toBe(0);
+    expect(Number(orderRow.platform_fee_paise)).toBe(800);
+    expect(Number(orderRow.merchant_payout_paise)).toBe(15000);
+    expect(Number(orderRow.total_paise)).toBe(15800);
+    expect(Number(orderRow.amount_charged_paise)).toBe(15800);
+
+    const notifRows = await db.query<any[]>(
+      'SELECT user_id, body FROM notifications WHERE metadata_json LIKE ? ORDER BY created_at ASC',
+      [`%${res.body.id}%`],
+    );
+    const merchNotif = notifRows.find((n) => n.user_id !== cust.userId);
+    expect(merchNotif?.body).toContain('New prepaid order. Hand over against code ');
   });
 });

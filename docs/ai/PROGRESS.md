@@ -13,3 +13,10 @@
 - Updated endpoints: `GET /api/v1/platform/config` exposes the 5 new policy settings under `policies`; `PATCH /api/v1/admin/platform/settings` accepts them via `updatePlatformSettingsSchema`.
 - New helpers/constants: `SELLER_DECISIONS`, `SETTLEMENT_OUTCOMES`, `NO_SHOW_DEFAULT_OUTCOMES`, `DISPUTE_STATUSES`, `REFUND_KINDS`, updated `ALLOWED_ORDER_TRANSITIONS`, `calculateOrderTotals`, `calculateSettlement`, `sellerNoShowDecisionSchema` in `@dezzlr/shared`; `PlatformSettingsService` reads/writes new columns.
 - Deviations: none (`PAYMENT_STATUSES`, `DISPUTE_STATUSES`, and `REFUND_KINDS` also added/aligned in `packages/shared/src/constants.ts`).
+
+## Phase 2: Charge food + platform fee at checkout
+- New tables/columns: none (persists into `004_prepay_noshow.sql` columns).
+- Updated services: `ReservationsService.createReservation` & `serializeOrder` compute via `calculateOrderTotals`, set `total_paise = amount_charged_paise = totalPayablePaise`, `platform_fee_paise = fee + tax`, `merchant_payout_paise = foodSubtotal`, and expose `foodSubtotalPaise`, `platformFeePaise`, `platformFeeTaxPaise`, `totalPayablePaise`, `amountChargedPaise`, `refundedPaise`, `payAtPickupPaise: 0`. `PaymentsService.initiatePayment` charges `orders.total_paise` with `notes.purpose = 'DEZZLR_ORDER_PREPAY'`.
+- Changed env default: `RESERVATION_TTL_SECONDS` default changed from `300` to `600` in `apps/api/src/config/env.ts` and `.env.example`.
+- Notifications: `confirmCapturedPaymentInTx` emits prepaid customer/merchant messages without pay-at-pickup copy.
+- Deviations: `confirmCapturedPaymentInTx` return payload also sets `payAtPickupPaise: 0` for consistency with `createReservation`, `serializeOrder`, and `initiatePayment`.

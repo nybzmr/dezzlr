@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import {
-  calculateReservationFee,
+  calculateOrderTotals,
   CreateReservationInput,
   OrderStatus,
   ReservationFeeConfig,
@@ -225,7 +225,9 @@ export class ReservationsService {
           chosenEnd = reqEnd;
         }
 
-        const feeBreakdown = calculateReservationFee(foodSubtotalPaise, feeConfig);
+        const totals = calculateOrderTotals(foodSubtotalPaise, feeConfig);
+        const platformFeeAndTaxPaise =
+          totals.platformFeePaise + totals.platformFeeTaxPaise;
         const orderId = crypto.randomUUID();
         const orderNumber = formatOrderNumber();
         const expiresAt = new Date(
@@ -241,21 +243,24 @@ export class ReservationsService {
              status, reservation_fee_payment_status, merchant_payment_status,
              subtotal_paise, food_subtotal_paise, reservation_fee_paise, reservation_fee_tax_paise,
              fee_config_snapshot_json, platform_fee_paise, merchant_payout_paise, total_paise,
+             amount_charged_paise, refunded_paise,
              reservation_expires_at, pickup_slot_start, pickup_slot_end, cancellation_policy_snapshot)
-           VALUES (?, ?, ?, ?, ?, 'FEE_PENDING', 'UNPAID', 'UNPAID', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, 'FEE_PENDING', 'UNPAID', 'UNPAID', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
           [
             orderId,
             orderNumber,
             customerId,
             location.merchant_id,
             input.locationId,
-            feeBreakdown.foodSubtotalPaise,
-            feeBreakdown.foodSubtotalPaise,
-            feeBreakdown.reservationFeePaise,
-            feeBreakdown.reservationFeeTaxPaise,
-            JSON.stringify(feeBreakdown.configSnapshot),
-            feeBreakdown.payNowPaise,
-            feeBreakdown.payNowPaise,
+            totals.foodSubtotalPaise,
+            totals.foodSubtotalPaise,
+            totals.platformFeePaise,
+            totals.platformFeeTaxPaise,
+            JSON.stringify(feeConfig),
+            platformFeeAndTaxPaise,
+            totals.foodSubtotalPaise,
+            totals.totalPayablePaise,
+            totals.totalPayablePaise,
             expiresAt,
             chosenStart,
             chosenEnd,
@@ -285,17 +290,20 @@ export class ReservationsService {
 
         await conn.execute(
           `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason, metadata_json)
-           VALUES (?, ?, NULL, 'FEE_PENDING', 'CUSTOMER', ?, 'Inventory held awaiting reservation fee payment', ?)`,
+           VALUES (?, ?, NULL, 'FEE_PENDING', 'CUSTOMER', ?, 'Inventory held awaiting prepay checkout', ?)`,
           [
             crypto.randomUUID(),
             orderId,
             customerId,
             JSON.stringify({
               ttlSeconds: this.config.RESERVATION_TTL_SECONDS,
-              foodSubtotalPaise: feeBreakdown.foodSubtotalPaise,
-              reservationFeePaise: feeBreakdown.reservationFeePaise,
-              reservationFeeTaxPaise: feeBreakdown.reservationFeeTaxPaise,
-              payNowPaise: feeBreakdown.payNowPaise,
+              foodSubtotalPaise: totals.foodSubtotalPaise,
+              platformFeePaise: totals.platformFeePaise,
+              platformFeeTaxPaise: totals.platformFeeTaxPaise,
+              totalPayablePaise: totals.totalPayablePaise,
+              reservationFeePaise: totals.platformFeePaise,
+              reservationFeeTaxPaise: totals.platformFeeTaxPaise,
+              payNowPaise: totals.totalPayablePaise,
             }),
           ],
         );
@@ -323,14 +331,19 @@ export class ReservationsService {
           businessName: String(location.business_name),
           locationId: input.locationId,
           locationName: String(location.name),
-          foodSubtotalPaise: feeBreakdown.foodSubtotalPaise,
-          payAtPickupPaise: feeBreakdown.payAtPickupPaise,
-          reservationFeePaise: feeBreakdown.reservationFeePaise,
-          reservationFeeTaxPaise: feeBreakdown.reservationFeeTaxPaise,
-          amountCollectedByDezzlrPaise: feeBreakdown.payNowPaise,
-          payNowPaise: feeBreakdown.payNowPaise,
-          totalPaise: feeBreakdown.payNowPaise,
-          feeConfigSnapshot: feeBreakdown.configSnapshot,
+          foodSubtotalPaise: totals.foodSubtotalPaise,
+          platformFeePaise: totals.platformFeePaise,
+          platformFeeTaxPaise: totals.platformFeeTaxPaise,
+          totalPayablePaise: totals.totalPayablePaise,
+          amountChargedPaise: totals.totalPayablePaise,
+          refundedPaise: 0,
+          payAtPickupPaise: 0,
+          reservationFeePaise: totals.platformFeePaise,
+          reservationFeeTaxPaise: totals.platformFeeTaxPaise,
+          amountCollectedByDezzlrPaise: totals.totalPayablePaise,
+          payNowPaise: totals.totalPayablePaise,
+          totalPaise: totals.totalPayablePaise,
+          feeConfigSnapshot: feeConfig,
           currency: 'INR',
           reservationExpiresAt: expiresAt.toISOString(),
           pickupSlotStart: chosenStart.toISOString(),
@@ -954,9 +967,19 @@ export class ReservationsService {
     }
 
     const foodSubtotalPaise = Number(o.food_subtotal_paise || o.subtotal_paise);
-    const reservationFeePaise = Number(o.reservation_fee_paise || 0);
-    const reservationFeeTaxPaise = Number(o.reservation_fee_tax_paise || 0);
-    const payNowPaise = reservationFeePaise + reservationFeeTaxPaise;
+    const platformFeePaise = Number(o.reservation_fee_paise || 0);
+    const platformFeeTaxPaise = Number(o.reservation_fee_tax_paise || 0);
+    const computedTotalPaise =
+      foodSubtotalPaise + platformFeePaise + platformFeeTaxPaise;
+    const totalPayablePaise =
+      o.total_paise !== null && o.total_paise !== undefined
+        ? Number(o.total_paise)
+        : computedTotalPaise;
+    const amountChargedPaise =
+      o.amount_charged_paise !== null && o.amount_charged_paise !== undefined
+        ? Number(o.amount_charged_paise)
+        : totalPayablePaise;
+    const refundedPaise = Number(o.refunded_paise ?? 0);
 
     return {
       id: String(o.id),
@@ -990,12 +1013,17 @@ export class ReservationsService {
       merchantPaymentConfirmedAt: o.merchant_payment_confirmed_at ?? null,
       foodHandedOverAt: o.food_handed_over_at ?? null,
       foodSubtotalPaise,
-      payAtPickupPaise: foodSubtotalPaise,
-      reservationFeePaise,
-      reservationFeeTaxPaise,
-      amountCollectedByDezzlrPaise: payNowPaise,
-      payNowPaise,
-      totalPaise: payNowPaise,
+      platformFeePaise,
+      platformFeeTaxPaise,
+      totalPayablePaise,
+      amountChargedPaise,
+      refundedPaise,
+      payAtPickupPaise: 0,
+      reservationFeePaise: platformFeePaise,
+      reservationFeeTaxPaise: platformFeeTaxPaise,
+      amountCollectedByDezzlrPaise: totalPayablePaise,
+      payNowPaise: totalPayablePaise,
+      totalPaise: totalPayablePaise,
       feeConfigSnapshot:
         typeof o.fee_config_snapshot_json === 'string'
           ? JSON.parse(o.fee_config_snapshot_json)

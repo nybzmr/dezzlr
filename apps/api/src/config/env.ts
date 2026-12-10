@@ -84,7 +84,7 @@ const envSchema = z
       .default('dev-only-doc-signing-secret-change-in-production'),
     MAX_UPLOAD_BYTES: z.coerce.number().int().min(10240).max(20_971_520).default(5_242_880),
 
-    RESERVATION_TTL_SECONDS: z.coerce.number().int().min(5).max(3600).default(300),
+    RESERVATION_TTL_SECONDS: z.coerce.number().int().min(5).max(3600).default(600),
     RESERVATION_EXPIRY_GRACE_SECONDS: z.coerce.number().int().min(0).max(120).default(10),
 
     JOB_WORKER_ENABLED: boolString('true'),
