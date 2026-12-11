@@ -294,27 +294,29 @@ export function AuthMerchantPage({
           </button>
         </form>
 
-        <div className="mt-4 space-y-2 border-t border-stone-100 pt-4">
-          <div className="text-[11px] font-bold text-stone-500">
-            Demo Seeded Accounts
+        {import.meta.env.DEV && (
+          <div className="mt-4 space-y-2 border-t border-stone-100 pt-4">
+            <div className="text-[11px] font-bold text-stone-500">
+              Dev Quick Login
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => void loginWith('bakery@dezzlr.local', 'MerchantPass123!')}
+                className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-900"
+              >
+                Verified Bakery Owner
+              </button>
+              <button
+                type="button"
+                onClick={() => void loginWith('staff@dezzlr.local', 'MerchantPass123!')}
+                className="rounded-xl border border-stone-300 bg-stone-50 px-3 py-2 text-xs font-bold text-stone-800"
+              >
+                Counter Staff (Sadar Bazar)
+              </button>
+            </div>
           </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <button
-              type="button"
-              onClick={() => void loginWith('bakery@dezzlr.local', 'MerchantPass123!')}
-              className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-900"
-            >
-              Verified Bakery Owner
-            </button>
-            <button
-              type="button"
-              onClick={() => void loginWith('staff@dezzlr.local', 'MerchantPass123!')}
-              className="rounded-xl border border-stone-300 bg-stone-50 px-3 py-2 text-xs font-bold text-stone-800"
-            >
-              Counter Staff (Sadar Bazar)
-            </button>
-          </div>
-        </div>
+        )}
       </div>
     </div>
   );
