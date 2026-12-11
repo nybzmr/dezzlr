@@ -4,33 +4,51 @@ import {
   Alert,
   Image,
   Linking,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
 } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { router, Stack, useLocalSearchParams } from 'expo-router';
 import {
   calculateOrderTotals,
   DEFAULT_RESERVATION_FEE_CONFIG,
+  DietaryType,
   formatInr,
-  ReservationFeeConfig,
+  LISTING_TYPE_LABELS,
+  ListingType,
 } from '@dezzlr/shared';
+import { DietaryBadge } from '../../src/components/DietaryBadge';
 import { PhoneVerificationGate } from '../../src/components/PhoneVerificationGate';
+import { PickupSlotBanner } from '../../src/components/PickupSlotBanner';
 import { PolicyNotice } from '../../src/components/PolicyNotice';
 import { PricingBreakdownCard } from '../../src/components/PricingBreakdownCard';
 import { useMobile } from '../../src/context/MobileContext';
 import { t } from '../../src/i18n/translations';
-import { ASSET_BASE_URL, mobileFetch, MobileApiError } from '../../src/lib/api';
+import { ASSET_BASE_URL, MobileApiError, mobileFetch } from '../../src/lib/api';
 
 interface ListingDetail {
   id: string;
   locationId: string;
+  businessName: string;
+  locationName: string;
+  addressLine1: string;
+  neighborhood: string;
+  city: string;
+  lat: number;
+  lng: number;
+  fssaiLicenseNo: string | null;
   title: string;
   description: string;
+  listingType: ListingType;
+  dietaryType?: DietaryType;
+  portionLabel?: string | null;
   imageUrl: string;
   originalPricePaise: number;
   discountedPricePaise: number;
@@ -44,34 +62,22 @@ interface ListingDetail {
   dietaryTags: string[];
   storageInstructions: string;
   collectionInstructions: string;
-  batchCode: string | null;
-  feeRule: ReservationFeeConfig;
-  merchant: {
-    businessName: string;
-    fssaiLicenseNo: string;
-    contactPhone: string | null;
-  };
-  location: {
-    name: string;
-    addressLine1: string;
-    neighborhood: string;
-    city: string;
-    pickupInstructions: string;
-    phone: string | null;
-  };
-  reviews: Array<{
-    id: string;
-    rating: number;
-    comment: string;
-    customerName: string;
-  }>;
 }
 
 export default function ListingDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const router = useRouter();
-  const insets = useSafeAreaInsets();
-  const { session, setSession, locale, locality, publicConfig } = useMobile();
+  const {
+    session,
+    locale,
+    locality,
+    publicConfig,
+    isFavorited,
+    toggleFavorite,
+    refreshProfile,
+  } = useMobile();
+  const { width } = useWindowDimensions();
+  const maxWidth = Math.min(width, 760);
+
   const [qty, setQty] = useState(1);
   const [phoneGateOpen, setPhoneGateOpen] = useState(false);
 
@@ -94,295 +100,346 @@ export default function ListingDetailScreen() {
           items: [{ listingId: item!.id, quantity: qty }],
         }),
       }),
-    onSuccess: (order) => {
-      setPhoneGateOpen(false);
-      router.replace(`/orders/${order.id}`);
+    onSuccess: (created) => {
+      router.replace(`/orders/${created.id}`);
     },
     onError: (err) => {
-      if (err instanceof MobileApiError && err.code === 'PHONE_NOT_VERIFIED') {
+      if (err instanceof MobileApiError && err.code === 'PHONE_VERIFICATION_REQUIRED') {
         setPhoneGateOpen(true);
         return;
       }
       Alert.alert(
-        'Reservation failed',
-        err instanceof MobileApiError ? err.message : 'Unable to lock stock',
+        'Cannot Reserve',
+        err instanceof MobileApiError ? err.message : 'Unable to lock reservation hold.',
       );
     },
   });
 
   if (isLoading || !item) {
     return (
-      <View style={styles.center}>
-        <ActivityIndicator size="large" color="#064e3b" />
-      </View>
+      <SafeAreaView style={styles.safe}>
+        <Stack.Screen options={{ title: 'Listing' }} />
+        <ActivityIndicator color="#0B5D3B" style={{ marginTop: 40 }} />
+      </SafeAreaView>
     );
   }
 
+  const feeRule = publicConfig?.feeRule ?? DEFAULT_RESERVATION_FEE_CONFIG;
   const foodSubtotalPaise = item.discountedPricePaise * qty;
-  const totals = calculateOrderTotals(
-    foodSubtotalPaise,
-    item.feeRule ?? publicConfig?.feeRule ?? DEFAULT_RESERVATION_FEE_CONFIG,
-  );
-  const imgUri = item.imageUrl.startsWith('/assets/')
+  const totals = calculateOrderTotals(foodSubtotalPaise, feeRule);
+  const imgSrc = item.imageUrl.startsWith('/assets/')
     ? `${ASSET_BASE_URL}${item.imageUrl}`
     : item.imageUrl;
+  const maxSelectable = Math.max(1, Math.min(item.maxPerOrder, item.availableQty));
+  const bellActive = isFavorited(item.locationId);
 
-  const handleReserve = () => {
-    if (!session) {
-      router.push('/(tabs)/account');
-      return;
-    }
-    reserveMutation.mutate();
+  const openDirections = () => {
+    const url = `https://www.google.com/maps/search/?api=1&query=${item.lat},${item.lng}`;
+    void Linking.openURL(url);
   };
 
   return (
-    <ScrollView
-      style={styles.container}
-      contentContainerStyle={[
-        styles.content,
-        { paddingBottom: Math.max(36, insets.bottom + 20) },
-      ]}
-    >
-      <Image source={{ uri: imgUri }} style={styles.heroImg} resizeMode="cover" />
-
-      <Text style={styles.storeLabel}>
-        {item.merchant.businessName} · {item.location.name}
-      </Text>
-      <Text style={styles.title}>{item.title}</Text>
-      <Text style={styles.desc}>{item.description}</Text>
-
-      {/* Quantity Stepper */}
-      <View style={styles.qtyCard}>
-        <Text style={styles.qtyLabel}>
-          Quantity ({item.availableQty} available, max {item.maxPerOrder})
-        </Text>
-        <View style={styles.stepper}>
-          <Pressable
-            onPress={() => setQty((q) => Math.max(1, q - 1))}
-            style={styles.stepBtn}
-          >
-            <Text style={styles.stepText}>−</Text>
-          </Pressable>
-          <Text style={styles.qtyNum}>{qty}</Text>
-          <Pressable
-            onPress={() =>
-              setQty((q) => Math.min(item.availableQty, item.maxPerOrder, q + 1))
-            }
-            style={styles.stepBtn}
-          >
-            <Text style={styles.stepText}>+</Text>
-          </Pressable>
-        </View>
-      </View>
-
-      {/* Prepay Breakdown & Policy */}
-      <PricingBreakdownCard
-        foodSubtotalPaise={totals.foodSubtotalPaise}
-        platformFeePaise={totals.platformFeePaise}
-        platformFeeTaxPaise={totals.platformFeeTaxPaise}
-        totalPayablePaise={totals.totalPayablePaise}
-        locale={locale}
-        title={t(locale, 'paymentBreakdown')}
-        footerNote={t(locale, 'prepaidOnlineSummary')}
+    <SafeAreaView style={styles.safe} edges={['bottom']}>
+      <Stack.Screen
+        options={{
+          title: item.businessName,
+          headerStyle: { backgroundColor: '#F6F1E7' },
+          headerTintColor: '#18221D',
+          headerRight: () => (
+            <Pressable
+              onPress={() => {
+                if (!session) {
+                  router.push('/(tabs)/account');
+                  return;
+                }
+                void toggleFavorite(item.locationId);
+              }}
+              style={{ padding: 6 }}
+            >
+              <Ionicons
+                name={bellActive ? 'notifications' : 'notifications-outline'}
+                size={22}
+                color="#0B5D3B"
+              />
+            </Pressable>
+          ),
+        }}
       />
 
-      <PolicyNotice locale={locale} publicConfig={publicConfig} />
+      <ScrollView
+        contentContainerStyle={{
+          padding: 16,
+          gap: 14,
+          paddingBottom: 110,
+          maxWidth,
+          width: '100%',
+          alignSelf: 'center',
+        }}
+      >
+        <Image source={{ uri: imgSrc }} style={styles.heroImg} />
 
-      {/* Food Safety & Traceability */}
-      <View style={styles.safetyCard}>
-        <Text style={styles.safetyTitle}>{t(locale, 'foodSafety')}</Text>
-        <Text style={styles.safetyText}>
-          Allergens: {item.allergens.join(', ')} · Diet: {item.dietaryTags.join(', ')}
-        </Text>
-        <Text style={styles.safetyText}>
-          Prepared: {new Date(item.preparedAt).toLocaleString()}
-        </Text>
-        <Text style={styles.safetyText}>
-          Best before: {new Date(item.bestBefore).toLocaleString()}
-        </Text>
-        <Text style={styles.safetyText}>Storage: {item.storageInstructions}</Text>
-        <Text style={styles.safetyText}>
-          Pickup: {item.collectionInstructions}
-        </Text>
-        {item.batchCode ? (
-          <Text style={styles.safetyText}>Batch Ref: {item.batchCode}</Text>
-        ) : null}
-        <Text style={styles.fssaiText}>
-          FSSAI Reg: {item.merchant.fssaiLicenseNo}
-        </Text>
-      </View>
+        {/* Store Header + Dietary Identity */}
+        <View style={styles.card}>
+          <View style={styles.topMetaRow}>
+            <Text style={styles.storeName}>{item.businessName}</Text>
+            <DietaryBadge
+              dietaryType={item.dietaryType}
+              allergens={item.allergens}
+              dietaryTags={item.dietaryTags}
+              locale={locale}
+            />
+          </View>
+          <Text style={styles.addressLine}>
+            {item.locationName} · {item.neighborhood}, {item.city}
+          </Text>
+          {item.fssaiLicenseNo ? (
+            <Text style={styles.fssaiText}>
+              FSSAI Lic. No. {item.fssaiLicenseNo}
+            </Text>
+          ) : null}
+        </View>
 
-      {/* Store Location & Contact */}
-      <View style={styles.storeCard}>
-        <Text style={styles.safetyTitle}>Pickup Location</Text>
-        <Text style={styles.safetyText}>
-          {item.location.addressLine1}, {item.location.neighborhood},{' '}
-          {item.location.city}
-        </Text>
-        <Text style={styles.safetyText}>
-          Slot:{' '}
-          {new Date(item.pickupStart).toLocaleTimeString([], {
-            hour: '2-digit',
-            minute: '2-digit',
-          })}{' '}
-          –{' '}
-          {new Date(item.pickupEnd).toLocaleTimeString([], {
-            hour: '2-digit',
-            minute: '2-digit',
-          })}
-        </Text>
-        {item.merchant.contactPhone ? (
+        {/* Green Highlight Item Card */}
+        <View style={styles.greenHighlight}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.highlightType}>
+              {LISTING_TYPE_LABELS[item.listingType] ?? item.listingType}
+            </Text>
+            <Text style={styles.highlightTitle}>{item.title}</Text>
+            {item.portionLabel ? (
+              <Text style={styles.highlightSub}>{item.portionLabel}</Text>
+            ) : null}
+          </View>
+          <View style={{ alignItems: 'flex-end', gap: 4 }}>
+            <View style={styles.leftPill}>
+              <Text style={styles.leftPillText}>
+                {item.availableQty} {t(locale, 'leftLabel')}
+              </Text>
+            </View>
+            <Text style={styles.bigPrice}>
+              {formatInr(item.discountedPricePaise)}
+            </Text>
+            <Text style={styles.oldPrice}>
+              {formatInr(item.originalPricePaise)} {t(locale, 'worthLabel')}
+            </Text>
+          </View>
+        </View>
+
+        {/* Prominent Pickup Slot */}
+        <PickupSlotBanner
+          pickupStart={item.pickupStart}
+          pickupEnd={item.pickupEnd}
+          locale={locale}
+          variant="detail"
+        />
+
+        {/* Location & Directions */}
+        <View style={styles.cardRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.sectionLabel}>Pickup counter</Text>
+            <Text style={styles.bodyText}>{item.addressLine1}</Text>
+          </View>
+          <Pressable onPress={openDirections} style={styles.directionsBtn}>
+            <Text style={styles.directionsBtnText}>Directions</Text>
+          </Pressable>
+        </View>
+
+        {/* Exact Contents & Allergens */}
+        <View style={styles.card}>
+          <Text style={styles.sectionLabel}>{t(locale, 'whatYouGetLabel')}</Text>
+          <Text style={styles.bodyText}>{item.description}</Text>
+
+          <View style={styles.metaGrid}>
+            <Text style={styles.metaLine}>
+              <Text style={styles.metaStrong}>Allergens: </Text>
+              {item.allergens.join(', ')}
+            </Text>
+            <Text style={styles.metaLine}>
+              <Text style={styles.metaStrong}>Prepared: </Text>
+              {new Date(item.preparedAt).toLocaleString()} ·{' '}
+              <Text style={styles.metaStrong}>Best before: </Text>
+              {new Date(item.bestBefore).toLocaleString()}
+            </Text>
+            <Text style={styles.metaLine}>
+              <Text style={styles.metaStrong}>Storage: </Text>
+              {item.storageInstructions}
+            </Text>
+            <Text style={styles.metaLine}>
+              <Text style={styles.metaStrong}>{t(locale, 'collectionInstructions')}: </Text>
+              {item.collectionInstructions}
+            </Text>
+          </View>
+        </View>
+
+        {/* Quantity + Pricing */}
+        <View style={styles.card}>
+          <View style={styles.qtyRow}>
+            <Text style={styles.sectionLabel}>Quantity</Text>
+            <View style={styles.stepper}>
+              <Pressable
+                onPress={() => setQty((q) => Math.max(1, q - 1))}
+                style={styles.stepBtn}
+              >
+                <Text style={styles.stepBtnText}>−</Text>
+              </Pressable>
+              <Text style={styles.qtyVal}>{qty}</Text>
+              <Pressable
+                onPress={() => setQty((q) => Math.min(maxSelectable, q + 1))}
+                style={styles.stepBtn}
+              >
+                <Text style={styles.stepBtnText}>+</Text>
+              </Pressable>
+            </View>
+          </View>
+
+          <PricingBreakdownCard
+            foodSubtotalPaise={totals.foodSubtotalPaise}
+            platformFeePaise={totals.platformFeePaise}
+            platformFeeTaxPaise={totals.platformFeeTaxPaise}
+            totalPayablePaise={totals.totalPayablePaise}
+            locale={locale}
+            footerNote={t(locale, 'prepaidOnlineSummary')}
+          />
+
+          <PolicyNotice locale={locale} publicConfig={publicConfig} />
+        </View>
+      </ScrollView>
+
+      {/* Sticky Bottom Book & Pay Bar */}
+      <View style={styles.stickyBar}>
+        <View style={{ maxWidth, width: '100%', alignSelf: 'center' }}>
           <Pressable
-            onPress={() => void Linking.openURL(`tel:${item.merchant.contactPhone}`)}
+            onPress={() => {
+              if (!session) {
+                router.push('/(tabs)/account');
+                return;
+              }
+              reserveMutation.mutate();
+            }}
+            disabled={reserveMutation.isPending || item.availableQty < 1}
+            style={styles.ctaBtn}
           >
-            <Text style={styles.phoneLink}>
-              Call Store: {item.merchant.contactPhone}
+            <Text style={styles.ctaBtnText}>
+              {reserveMutation.isPending
+                ? t(locale, 'lockingInventory')
+                : session
+                  ? `${t(locale, 'reserveNow')} · ${formatInr(totals.totalPayablePaise)}`
+                  : 'Sign In to Reserve'}
             </Text>
           </Pressable>
-        ) : null}
+        </View>
       </View>
 
-      {item.reviews.length > 0 ? (
-        <View style={styles.reviewsBox}>
-          <Text style={styles.safetyTitle}>Customer Reviews</Text>
-          {item.reviews.slice(0, 3).map((rv) => (
-            <View key={rv.id} style={styles.reviewItem}>
-              <Text style={styles.reviewAuthor}>
-                {rv.customerName} · ★ {rv.rating}/5
-              </Text>
-              <Text style={styles.safetyText}>{rv.comment}</Text>
-            </View>
-          ))}
+      <Modal
+        visible={phoneGateOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setPhoneGateOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            <PhoneVerificationGate
+              initialPhone={session?.user.phone}
+              locale={locale}
+              onCancel={() => setPhoneGateOpen(false)}
+              onVerified={async () => {
+                await refreshProfile();
+                setPhoneGateOpen(false);
+                reserveMutation.mutate();
+              }}
+            />
+          </View>
         </View>
-      ) : null}
-
-      {phoneGateOpen && session ? (
-        <PhoneVerificationGate
-          initialPhone={session.user.phone}
-          locale={locale}
-          onCancel={() => setPhoneGateOpen(false)}
-          onVerified={async (verifiedPhone) => {
-            await setSession({
-              ...session,
-              user: {
-                ...session.user,
-                phone: verifiedPhone,
-                phoneVerified: true,
-              },
-            });
-            setPhoneGateOpen(false);
-            reserveMutation.mutate();
-          }}
-        />
-      ) : (
-        <Pressable
-          disabled={reserveMutation.isPending}
-          onPress={handleReserve}
-          style={styles.reserveBtn}
-        >
-          <Text style={styles.reserveBtnText}>
-            {reserveMutation.isPending
-              ? t(locale, 'lockingInventory')
-              : session
-                ? `${t(locale, 'reserveNow')} (${formatInr(totals.totalPayablePaise)})`
-                : `${t(locale, 'signIn')}`}
-          </Text>
-        </Pressable>
-      )}
-    </ScrollView>
+      </Modal>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  container: { flex: 1, backgroundColor: '#fafaf9' },
-  content: { padding: 16, gap: 12, paddingBottom: 36 },
-  heroImg: {
-    width: '100%',
-    height: 190,
-    borderRadius: 16,
-    backgroundColor: '#e7e5e4',
-  },
-  storeLabel: { fontSize: 12, fontWeight: '800', color: '#047857' },
-  title: { fontSize: 20, fontWeight: '800', color: '#1c1917' },
-  desc: { fontSize: 14, color: '#57534e', lineHeight: 20 },
-  qtyCard: {
-    backgroundColor: '#ffffff',
-    borderRadius: 14,
-    padding: 12,
+  safe: { flex: 1, backgroundColor: '#F6F1E7' },
+  heroImg: { width: '100%', height: 210, borderRadius: 20 },
+  card: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
     borderWidth: 1,
-    borderColor: '#e7e5e4',
+    borderColor: '#E6DFD1',
+    padding: 16,
+    gap: 8,
+  },
+  cardRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#E6DFD1',
+    padding: 16,
+  },
+  topMetaRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  storeName: { fontSize: 18, fontWeight: '900', color: '#18221D', flex: 1 },
+  addressLine: { fontSize: 12, fontWeight: '600', color: '#5E6B63' },
+  fssaiText: { fontSize: 11, color: '#6E7A72' },
+  greenHighlight: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#0B5D3B',
+    borderRadius: 20,
+    padding: 16,
   },
-  qtyLabel: { fontSize: 13, fontWeight: '700', color: '#292524', flex: 1 },
+  highlightType: { fontSize: 11, fontWeight: '800', color: '#A7F3D0', textTransform: 'uppercase' },
+  highlightTitle: { fontSize: 18, fontWeight: '900', color: '#FFFFFF', marginTop: 2 },
+  highlightSub: { fontSize: 12, color: '#D1FAE5', marginTop: 2 },
+  leftPill: { backgroundColor: '#F6F1E7', borderRadius: 999, paddingHorizontal: 9, paddingVertical: 3 },
+  leftPillText: { fontSize: 11, fontWeight: '900', color: '#0B5D3B' },
+  bigPrice: { fontSize: 22, fontWeight: '900', color: '#F3C64F' },
+  oldPrice: { fontSize: 11, color: '#A7F3D0', textDecorationLine: 'line-through' },
+  sectionLabel: { fontSize: 14, fontWeight: '900', color: '#18221D' },
+  bodyText: { fontSize: 13, color: '#3D4B43', lineHeight: 19 },
+  directionsBtn: {
+    borderRadius: 999,
+    borderWidth: 1.5,
+    borderColor: '#0B5D3B',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+  },
+  directionsBtnText: { fontSize: 12, fontWeight: '800', color: '#0B5D3B' },
+  metaGrid: { gap: 4, borderTopWidth: 1, borderTopColor: '#EFE8DA', paddingTop: 10 },
+  metaLine: { fontSize: 12, color: '#4F5B54', lineHeight: 17 },
+  metaStrong: { fontWeight: '800', color: '#18221D' },
+  qtyRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   stepper: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   stepBtn: {
     width: 34,
     height: 34,
-    borderRadius: 8,
-    backgroundColor: '#f5f5f4',
+    borderRadius: 10,
+    backgroundColor: '#F6F1E7',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  stepText: { fontSize: 18, fontWeight: '800', color: '#1c1917' },
-  qtyNum: { fontSize: 16, fontWeight: '800', color: '#1c1917' },
-  safetyCard: {
-    backgroundColor: '#fffbeb',
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: '#fde68a',
-    gap: 4,
-  },
-  safetyTitle: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: '#1c1917',
-    marginBottom: 2,
-  },
-  safetyText: { fontSize: 12, color: '#44403c', lineHeight: 18 },
-  fssaiText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#065f46',
-    marginTop: 4,
-  },
-  storeCard: {
-    backgroundColor: '#ffffff',
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: '#e7e5e4',
-    gap: 4,
-  },
-  phoneLink: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#047857',
-    marginTop: 4,
-  },
-  reviewsBox: {
-    backgroundColor: '#ffffff',
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: '#e7e5e4',
-    gap: 8,
-  },
-  reviewItem: {
+  stepBtnText: { fontSize: 18, fontWeight: '900', color: '#0B5D3B' },
+  qtyVal: { fontSize: 16, fontWeight: '900', color: '#18221D' },
+  stickyBar: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: '#FFFFFF',
     borderTopWidth: 1,
-    borderTopColor: '#f5f5f4',
-    paddingTop: 6,
+    borderTopColor: '#E6DFD1',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
   },
-  reviewAuthor: { fontSize: 12, fontWeight: '700', color: '#1c1917' },
-  reserveBtn: {
-    backgroundColor: '#064e3b',
-    borderRadius: 14,
-    paddingVertical: 15,
+  ctaBtn: {
+    backgroundColor: '#0B5D3B',
+    borderRadius: 16,
+    paddingVertical: 14,
     alignItems: 'center',
-    marginTop: 4,
   },
-  reserveBtnText: { color: '#ffffff', fontSize: 15, fontWeight: '800' },
+  ctaBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '900' },
+  modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 16 },
+  modalSheet: { backgroundColor: '#FFFFFF', borderRadius: 20, padding: 16 },
 });

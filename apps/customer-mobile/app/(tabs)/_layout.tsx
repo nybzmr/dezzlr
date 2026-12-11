@@ -1,37 +1,40 @@
-import { Tabs } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Tabs } from 'expo-router';
 import { useMobile } from '../../src/context/MobileContext';
 import { t } from '../../src/i18n/translations';
 
 export default function TabsLayout() {
-  const { locale } = useMobile();
-  const insets = useSafeAreaInsets();
+  const { locale, unreadNotificationsCount } = useMobile();
 
   return (
     <Tabs
       screenOptions={{
-        tabBarActiveTintColor: '#064e3b',
-        tabBarInactiveTintColor: '#78716c',
+        headerShown: false,
+        tabBarActiveTintColor: '#0B5D3B',
+        tabBarInactiveTintColor: '#647069',
         tabBarStyle: {
-          paddingBottom: Math.max(6, insets.bottom),
-          height: 54 + insets.bottom,
+          backgroundColor: '#FFFFFF',
+          borderTopColor: '#E6DFD1',
+          borderTopWidth: 1,
+          height: 62,
+          paddingBottom: 6,
+          paddingTop: 4,
         },
-        headerStyle: { backgroundColor: '#064e3b' },
-        headerTintColor: '#ffffff',
-        headerTitleStyle: { fontWeight: '800' },
+        tabBarLabelStyle: {
+          fontSize: 11,
+          fontWeight: '700',
+        },
       }}
     >
       <Tabs.Screen
         name="index"
         options={{
-          title: t(locale, 'discover'),
-          headerTitle: 'Dezzlr · Lakhimpur',
-          tabBarIcon: ({ color, size }) => (
+          title: t(locale, 'navTonight'),
+          tabBarIcon: ({ color, size, focused }) => (
             <Ionicons
-              name="compass-outline"
+              name={focused ? 'time' : 'time-outline'}
               size={size}
-              color={typeof color === 'string' ? color : '#064e3b'}
+              color={typeof color === 'string' ? color : '#0B5D3B'}
             />
           ),
         }}
@@ -39,25 +42,40 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="orders"
         options={{
-          title: t(locale, 'reservations'),
-          tabBarIcon: ({ color, size }) => (
+          title: t(locale, 'navOrders'),
+          tabBarIcon: ({ color, size, focused }) => (
             <Ionicons
-              name="qr-code-outline"
+              name={focused ? 'bag' : 'bag-outline'}
               size={size}
-              color={typeof color === 'string' ? color : '#064e3b'}
+              color={typeof color === 'string' ? color : '#0B5D3B'}
             />
           ),
         }}
       />
       <Tabs.Screen
-        name="inbox"
+        name="impact"
         options={{
-          title: t(locale, 'inbox'),
-          tabBarIcon: ({ color, size }) => (
+          title: t(locale, 'navImpact'),
+          tabBarIcon: ({ color, size, focused }) => (
             <Ionicons
-              name="notifications-outline"
+              name={focused ? 'leaf' : 'leaf-outline'}
               size={size}
-              color={typeof color === 'string' ? color : '#064e3b'}
+              color={typeof color === 'string' ? color : '#0B5D3B'}
+            />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="help"
+        options={{
+          title: t(locale, 'navHelp'),
+          tabBarBadge:
+            unreadNotificationsCount > 0 ? unreadNotificationsCount : undefined,
+          tabBarIcon: ({ color, size, focused }) => (
+            <Ionicons
+              name={focused ? 'help-circle' : 'help-circle-outline'}
+              size={size}
+              color={typeof color === 'string' ? color : '#0B5D3B'}
             />
           ),
         }}
@@ -65,14 +83,20 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="account"
         options={{
-          title: t(locale, 'account'),
-          tabBarIcon: ({ color, size }) => (
+          title: t(locale, 'navYou'),
+          tabBarIcon: ({ color, size, focused }) => (
             <Ionicons
-              name="person-outline"
+              name={focused ? 'person' : 'person-outline'}
               size={size}
-              color={typeof color === 'string' ? color : '#064e3b'}
+              color={typeof color === 'string' ? color : '#0B5D3B'}
             />
           ),
+        }}
+      />
+      <Tabs.Screen
+        name="inbox"
+        options={{
+          href: null,
         }}
       />
     </Tabs>

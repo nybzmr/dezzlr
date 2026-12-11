@@ -1,133 +1,295 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
+  Modal,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
-import { Controller, useForm } from 'react-hook-form';
-import { zodResolver } from '@hookform/resolvers/zod';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { z } from 'zod';
-import { loginSchema, registerCustomerSchema } from '@dezzlr/shared';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
+import * as Linking from 'expo-linking';
+import * as WebBrowser from 'expo-web-browser';
+import { router } from 'expo-router';
+import {
+  formatInr,
+  LAKHIMPUR_LOCALITIES,
+  USER_DIET_PREFERENCES,
+  UserDietPreference,
+} from '@dezzlr/shared';
+import { PhoneVerificationGate } from '../../src/components/PhoneVerificationGate';
 import { useMobile } from '../../src/context/MobileContext';
 import { t } from '../../src/i18n/translations';
-import { mobileFetch, MobileApiError } from '../../src/lib/api';
+import { MobileApiError, mobileFetch } from '../../src/lib/api';
 import { MobileAuthSession } from '../../src/lib/storage';
 
-const authFormSchema = z.object({
-  email: z.string().email('Valid email required'),
-  password: z.string().min(8, 'Minimum 8 characters'),
-  fullName: z.string().optional(),
-  phone: z.string().optional(),
-});
+type AccountModal =
+  | null
+  | 'NAME_EMAIL'
+  | 'PHONE'
+  | 'CITY_AREA'
+  | 'USUALS'
+  | 'DIET'
+  | 'TERMS'
+  | 'SETTINGS';
 
-export default function AccountScreen() {
-  const insets = useSafeAreaInsets();
+export default function YouAccountScreen() {
   const {
     session,
     setSession,
+    refreshProfile,
+    updateProfile,
     logout,
     deleteAccount,
     locale,
     setLocale,
+    locality,
+    setLocality,
+    favorites,
+    toggleFavorite,
     publicConfig,
   } = useMobile();
+  const { width } = useWindowDimensions();
+  const maxWidth = Math.min(width, 900);
+
   const [mode, setMode] = useState<'login' | 'register'>('login');
-  const [phoneInput, setPhoneInput] = useState(session?.user.phone ?? '');
-  const [otpInput, setOtpInput] = useState('');
-  const [otpRequested, setOtpRequested] = useState(false);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const [activeModal, setActiveModal] = useState<AccountModal>(null);
+  const [editName, setEditName] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  const [inviteCode, setInviteCode] = useState('');
+  const [redeemingInvite, setRedeemingInvite] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  const {
-    control,
-    handleSubmit,
-    formState: { errors, isSubmitting },
-  } = useForm<z.infer<typeof authFormSchema>>({
-    resolver: zodResolver(authFormSchema),
-    defaultValues: { email: '', password: '', fullName: '', phone: '' },
-  });
+  const [googleSheetOpen, setGoogleSheetOpen] = useState(false);
+  const [googleEmailInput, setGoogleEmailInput] = useState('diya.google@gmail.com');
+  const [googleNameInput, setGoogleNameInput] = useState('Diya Verma');
+  const [googleBusy, setGoogleBusy] = useState(false);
 
-  const onSubmit = async (vals: z.infer<typeof authFormSchema>) => {
+  const submitGoogleToken = async (idToken: string) => {
+    setGoogleBusy(true);
+    try {
+      const res = await mobileFetch<MobileAuthSession>('/auth/google', {
+        method: 'POST',
+        auth: false,
+        headers: { 'X-Client-Platform': 'mobile' },
+        body: JSON.stringify({ idToken }),
+      });
+      await setSession(res);
+      setGoogleSheetOpen(false);
+      await refreshProfile();
+    } catch (err) {
+      Alert.alert(
+        'Google Sign-In Failed',
+        err instanceof MobileApiError ? err.message : 'Unable to sign in with Google.',
+      );
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
+
+  const handleGooglePress = async () => {
+    const gAuth = publicConfig?.googleAuth;
+    if (!gAuth || !gAuth.enabled) return;
+    if (gAuth.mode === 'simulated') {
+      setGoogleSheetOpen(true);
+      return;
+    }
+
+    const clientId = gAuth.iosClientId || gAuth.androidClientId || gAuth.clientId;
+    if (!clientId) {
+      Alert.alert('Unavailable', 'Google Client ID is not configured.');
+      return;
+    }
+    const redirectUri = Linking.createURL('/auth');
+    const nonce = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const authUrl =
+      `https://accounts.google.com/o/oauth2/v2/auth` +
+      `?client_id=${encodeURIComponent(clientId)}` +
+      `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+      `&response_type=id_token` +
+      `&scope=${encodeURIComponent('openid email profile')}` +
+      `&nonce=${encodeURIComponent(nonce)}`;
+    const res = await WebBrowser.openAuthSessionAsync(authUrl, redirectUri);
+    if (res.type === 'success' && res.url) {
+      const fragment = res.url.split('#')[1] ?? '';
+      const params = new URLSearchParams(fragment);
+      const idToken = params.get('id_token');
+      if (idToken) {
+        await submitGoogleToken(idToken);
+      } else {
+        Alert.alert('Google Sign-In', 'No ID token returned from Google.');
+      }
+    }
+  };
+
+  const submitDevGoogle = async (gEmail: string, gName: string) => {
+    const json = JSON.stringify({ email: gEmail.trim(), fullName: gName.trim() });
+    const bytes = new TextEncoder().encode(json);
+    let bin = '';
+    bytes.forEach((b) => {
+      bin += String.fromCharCode(b);
+    });
+    const encoded = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    await submitGoogleToken(`dev-google:${encoded}`);
+  };
+
+  useEffect(() => {
+    if (session?.user) {
+      setEditName(session.user.fullName);
+      setEditEmail(session.user.email);
+    }
+  }, [session?.user]);
+
+  const handleAuth = async () => {
+    setSubmitting(true);
     try {
       if (mode === 'login') {
-        const body = loginSchema.parse({ email: vals.email, password: vals.password });
         const res = await mobileFetch<MobileAuthSession>('/auth/login', {
           method: 'POST',
           auth: false,
-          body: JSON.stringify(body),
+          headers: { 'X-Client-Platform': 'mobile' },
+          body: JSON.stringify({ email: email.trim(), password }),
         });
         await setSession(res);
       } else {
-        const body = registerCustomerSchema.parse({
-          email: vals.email,
-          password: vals.password,
-          fullName: vals.fullName ?? '',
-          phone: vals.phone || undefined,
-          preferredLocale: locale,
-        });
         const res = await mobileFetch<MobileAuthSession>('/auth/register/customer', {
           method: 'POST',
           auth: false,
-          body: JSON.stringify(body),
+          headers: { 'X-Client-Platform': 'mobile' },
+          body: JSON.stringify({
+            email: email.trim(),
+            password,
+            fullName: fullName.trim(),
+            ...(phone.trim() ? { phone: phone.trim() } : {}),
+          }),
         });
         await setSession(res);
       }
+      await refreshProfile();
     } catch (err) {
       Alert.alert(
-        'Authentication failed',
-        err instanceof MobileApiError ? err.message : 'Check credentials and try again',
+        'Authentication Failed',
+        err instanceof MobileApiError ? err.message : 'Unable to sign in.',
       );
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const handleRequestOtp = async () => {
+  const handleSaveNameEmail = async () => {
+    setSavingProfile(true);
     try {
-      const res = await mobileFetch<{ devOtpPreview?: string }>(
-        '/auth/phone/request-otp',
-        {
-          method: 'POST',
-          body: JSON.stringify({ phone: phoneInput }),
-        },
-      );
-      setOtpRequested(true);
-      if (res.devOtpPreview) {
-        Alert.alert('Dev OTP Preview', `Code: ${res.devOtpPreview}`);
-      }
-    } catch (err) {
-      Alert.alert(
-        'OTP request failed',
-        err instanceof MobileApiError ? err.message : 'Invalid phone number',
-      );
-    }
-  };
-
-  const handleVerifyOtp = async () => {
-    try {
-      await mobileFetch('/auth/phone/verify-otp', {
-        method: 'POST',
-        body: JSON.stringify({ phone: phoneInput, otp: otpInput }),
+      await updateProfile({
+        fullName: editName.trim(),
+        email: editEmail.trim(),
       });
-      if (session) {
-        await setSession({
-          ...session,
-          user: { ...session.user, phone: phoneInput, phoneVerified: true },
-        });
-      }
-      setOtpRequested(false);
-      Alert.alert('Verified', 'Phone number verified.');
+      setActiveModal(null);
+      Alert.alert('Saved', 'Profile name and email updated.');
     } catch (err) {
       Alert.alert(
-        'OTP invalid',
-        err instanceof MobileApiError ? err.message : 'Verification failed',
+        'Cannot Save',
+        err instanceof MobileApiError ? err.message : 'Could not update profile.',
       );
+    } finally {
+      setSavingProfile(false);
     }
   };
 
-  const handleDeleteAccount = () => {
+  const handleSelectLocality = async (locId: string) => {
+    const chosen = LAKHIMPUR_LOCALITIES.find((l) => l.id === locId);
+    if (!chosen) return;
+    setLocality(chosen);
+    setSavingProfile(true);
+    try {
+      await updateProfile({
+        preferredCity: chosen.city,
+        preferredLocalityId: chosen.id,
+      });
+      setActiveModal(null);
+    } catch {
+      Alert.alert('Error', 'Could not update locality.');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleToggleNotifications = async (next: boolean) => {
+    try {
+      await updateProfile({ notificationsEnabled: next });
+    } catch {
+      Alert.alert('Error', 'Could not update notifications setting.');
+    }
+  };
+
+  const handleSelectDiet = async (diet: UserDietPreference) => {
+    setSavingProfile(true);
+    try {
+      await updateProfile({ dietPreference: diet });
+      setActiveModal(null);
+    } catch {
+      Alert.alert('Error', 'Could not update diet preference.');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleRedeemInvite = async () => {
+    if (inviteCode.trim().length < 4) return;
+    setRedeemingInvite(true);
+    try {
+      const res = await mobileFetch<{
+        redeemed: boolean;
+        code: string;
+        referrerFirstName?: string;
+      }>('/auth/referral/redeem', {
+        method: 'POST',
+        body: JSON.stringify({ code: inviteCode.trim().toUpperCase() }),
+      });
+      setInviteCode('');
+      await refreshProfile();
+      Alert.alert(
+        'Invite Linked',
+        `Linked invite code ${res.code}${
+          res.referrerFirstName ? ` from ${res.referrerFirstName}` : ''
+        }.`,
+      );
+    } catch (err) {
+      Alert.alert(
+        'Invite Code Issue',
+        err instanceof MobileApiError ? err.message : 'Could not apply invite code.',
+      );
+    } finally {
+      setRedeemingInvite(false);
+    }
+  };
+
+  const handleShareInvite = async () => {
+    if (!session?.user.referralCode) return;
+    try {
+      await Share.share({
+        message: `Save up to 60% on fresh bakery & food batches near you with Dezzlr! Use my invite code ${session.user.referralCode} before your first order.`,
+      });
+    } catch {
+      // Cancelled share sheet
+    }
+  };
+
+  const confirmDelete = () => {
     Alert.alert(
       t(locale, 'deleteAccountConfirmTitle'),
       t(locale, 'deleteAccountConfirmBody'),
@@ -136,277 +298,990 @@ export default function AccountScreen() {
         {
           text: t(locale, 'deleteAccountConfirmAction'),
           style: 'destructive',
-          onPress: () => {
-            void (async () => {
-              setDeleting(true);
-              try {
-                await deleteAccount();
+          onPress: async () => {
+            setDeleting(true);
+            try {
+              await deleteAccount();
+              setActiveModal(null);
+              Alert.alert(
+                t(locale, 'deleteAccountSuccessTitle'),
+                t(locale, 'deleteAccountSuccessBody'),
+              );
+            } catch (err) {
+              if (err instanceof MobileApiError && err.status === 409) {
                 Alert.alert(
-                  t(locale, 'deleteAccountSuccessTitle'),
-                  t(locale, 'deleteAccountSuccessBody'),
+                  t(locale, 'deleteAccountBlockedTitle'),
+                  t(locale, 'deleteAccountBlocked409'),
                 );
-              } catch (err) {
-                if (err instanceof MobileApiError && err.status === 409) {
-                  Alert.alert(
-                    t(locale, 'deleteAccountBlockedTitle'),
-                    t(locale, 'deleteAccountBlocked409'),
-                  );
-                } else {
-                  Alert.alert(
-                    t(locale, 'deleteAccountBlockedTitle'),
-                    err instanceof MobileApiError
-                      ? err.message
-                      : 'Unable to delete account right now',
-                  );
-                }
-              } finally {
-                setDeleting(false);
+              } else {
+                Alert.alert(
+                  'Error',
+                  err instanceof MobileApiError ? err.message : 'Failed to delete account',
+                );
               }
-            })();
+            } finally {
+              setDeleting(false);
+            }
           },
         },
       ],
     );
   };
 
-  return (
-    <ScrollView
-      style={styles.container}
-      contentContainerStyle={[
-        styles.content,
-        { paddingBottom: Math.max(36, insets.bottom + 20) },
-      ]}
-    >
-      {/* Language Switcher */}
-      <View style={styles.card}>
-        <Text style={styles.title}>{t(locale, 'language')}</Text>
-        <View style={styles.row}>
-          <Pressable
-            onPress={() => void setLocale('en')}
-            style={[styles.toggleBtn, locale === 'en' && styles.toggleActive]}
-          >
-            <Text style={styles.toggleText}>English</Text>
-          </Pressable>
-          <Pressable
-            onPress={() => void setLocale('hi')}
-            style={[styles.toggleBtn, locale === 'hi' && styles.toggleActive]}
-          >
-            <Text style={styles.toggleText}>हिन्दी</Text>
-          </Pressable>
-        </View>
-      </View>
+  if (!session) {
+    return (
+      <SafeAreaView style={styles.safe} edges={['top']}>
+        <ScrollView
+          contentContainerStyle={{
+            padding: 18,
+            maxWidth: Math.min(maxWidth, 560),
+            width: '100%',
+            alignSelf: 'center',
+            gap: 16,
+          }}
+        >
+          <View style={styles.signedOutBanner}>
+            <Text style={styles.bannerKicker}>DEZZLR ACCOUNT</Text>
+            <Text style={styles.bannerTitle}>Fresh surplus food, transparently tagged</Text>
+            <Text style={styles.bannerSub}>
+              Exact Veg (Eggless), Contains Egg & Non-Veg badges. No surprise bags.
+            </Text>
+          </View>
 
-      {session ? (
-        <>
           <View style={styles.card}>
-            <Text style={styles.title}>{session.user.fullName}</Text>
-            <Text style={styles.sub}>{session.user.email}</Text>
-            <Text style={styles.sub}>
-              Session protected in native SecureStore · Phone:{' '}
-              {session.user.phoneVerified ? `Verified (${session.user.phone})` : 'Unverified'}
-            </Text>
-          </View>
-
-          {!session.user.phoneVerified ? (
-            <View style={styles.card}>
-              <Text style={styles.title}>{t(locale, 'phoneVerification')}</Text>
-              <TextInput
-                value={phoneInput}
-                onChangeText={setPhoneInput}
-                placeholder="+9198XXXXXXXX"
-                keyboardType="phone-pad"
-                style={styles.input}
-              />
-              <Pressable onPress={() => void handleRequestOtp()} style={styles.btn}>
-                <Text style={styles.btnText}>Send OTP</Text>
+            <View style={styles.segRow}>
+              <Pressable
+                onPress={() => setMode('login')}
+                style={[styles.segBtn, mode === 'login' && styles.segBtnActive]}
+              >
+                <Text
+                  style={[styles.segText, mode === 'login' && styles.segTextActive]}
+                >
+                  {t(locale, 'signIn')}
+                </Text>
               </Pressable>
-              {otpRequested ? (
-                <>
-                  <TextInput
-                    value={otpInput}
-                    onChangeText={setOtpInput}
-                    placeholder="6-digit OTP"
-                    keyboardType="number-pad"
-                    style={styles.input}
-                  />
-                  <Pressable onPress={() => void handleVerifyOtp()} style={styles.btn}>
-                    <Text style={styles.btnText}>Verify OTP</Text>
-                  </Pressable>
-                </>
-              ) : null}
+              <Pressable
+                onPress={() => setMode('register')}
+                style={[styles.segBtn, mode === 'register' && styles.segBtnActive]}
+              >
+                <Text
+                  style={[styles.segText, mode === 'register' && styles.segTextActive]}
+                >
+                  {t(locale, 'register')}
+                </Text>
+              </Pressable>
             </View>
-          ) : null}
 
-          <Pressable onPress={() => void logout()} style={styles.logoutBtn}>
-            <Text style={styles.logoutText}>{t(locale, 'signOut')}</Text>
-          </Pressable>
+            {mode === 'register' ? (
+              <>
+                <TextInput
+                  value={fullName}
+                  onChangeText={setFullName}
+                  placeholder="Full name"
+                  style={styles.input}
+                />
+                <TextInput
+                  value={phone}
+                  onChangeText={setPhone}
+                  placeholder="Mobile number (+91...)"
+                  keyboardType="phone-pad"
+                  style={styles.input}
+                />
+              </>
+            ) : null}
 
-          <Pressable
-            disabled={deleting}
-            onPress={handleDeleteAccount}
-            style={[styles.deleteBtn, deleting && { opacity: 0.5 }]}
-          >
-            <Text style={styles.deleteText}>
-              {deleting ? t(locale, 'deletingAccount') : t(locale, 'deleteMyAccount')}
-            </Text>
-          </Pressable>
-        </>
-      ) : (
-        <View style={styles.card}>
-          <View style={styles.row}>
+            <TextInput
+              value={email}
+              onChangeText={setEmail}
+              placeholder="Email"
+              autoCapitalize="none"
+              keyboardType="email-address"
+              style={styles.input}
+            />
+            <TextInput
+              value={password}
+              onChangeText={setPassword}
+              placeholder="Password (min 8 chars)"
+              secureTextEntry
+              style={styles.input}
+            />
+
             <Pressable
-              onPress={() => setMode('login')}
-              style={[styles.toggleBtn, mode === 'login' && styles.toggleActive]}
+              onPress={() => void handleAuth()}
+              disabled={submitting}
+              style={styles.primaryBtn}
             >
-              <Text style={styles.toggleText}>{t(locale, 'signIn')}</Text>
+              {submitting ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Text style={styles.primaryBtnText}>
+                  {mode === 'login' ? t(locale, 'signIn') : t(locale, 'register')}
+                </Text>
+              )}
             </Pressable>
-            <Pressable
-              onPress={() => setMode('register')}
-              style={[styles.toggleBtn, mode === 'register' && styles.toggleActive]}
-            >
-              <Text style={styles.toggleText}>{t(locale, 'register')}</Text>
-            </Pressable>
+
+            {publicConfig?.googleAuth?.enabled ? (
+              <>
+                <View style={styles.orRow}>
+                  <View style={styles.orLine} />
+                  <Text style={styles.orText}>OR</Text>
+                  <View style={styles.orLine} />
+                </View>
+                <Pressable
+                  onPress={() => void handleGooglePress()}
+                  disabled={googleBusy}
+                  style={styles.googleBtn}
+                >
+                  <Ionicons name="logo-google" size={16} color="#0B5D3B" />
+                  <Text style={styles.googleBtnText}>
+                    {googleBusy ? 'Connecting...' : 'Continue with Google'}
+                  </Text>
+                </Pressable>
+              </>
+            ) : null}
+
+            {__DEV__ && mode === 'login' ? (
+              <View style={styles.devFillWrap}>
+                <Text style={styles.devFillLabel}>DEV DEMO FILL</Text>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <Pressable
+                    onPress={() => {
+                      setEmail('customer@dezzlr.local');
+                      setPassword('CustomerPass123!');
+                    }}
+                    style={styles.devBtn}
+                  >
+                    <Text style={styles.devBtnText}>Diya</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      setEmail('rahul@dezzlr.local');
+                      setPassword('CustomerPass123!');
+                    }}
+                    style={styles.devBtn}
+                  >
+                    <Text style={styles.devBtnText}>Rahul</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
           </View>
+        </ScrollView>
 
-          {mode === 'register' ? (
-            <>
-              <Controller
-                control={control}
-                name="fullName"
-                render={({ field: { onChange, value } }) => (
-                  <TextInput
-                    value={value}
-                    onChangeText={onChange}
-                    placeholder="Full Name"
-                    style={styles.input}
-                  />
-                )}
-              />
-              <Controller
-                control={control}
-                name="phone"
-                render={({ field: { onChange, value } }) => (
-                  <TextInput
-                    value={value}
-                    onChangeText={onChange}
-                    placeholder="Phone (+91...)"
-                    keyboardType="phone-pad"
-                    style={styles.input}
-                  />
-                )}
-              />
-            </>
-          ) : null}
-
-          <Controller
-            control={control}
-            name="email"
-            render={({ field: { onChange, value } }) => (
+        <Modal
+          visible={googleSheetOpen}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setGoogleSheetOpen(false)}
+        >
+          <View style={styles.modalBackdrop}>
+            <View style={styles.modalCard}>
+              <Text style={styles.modalTitle}>Google Account (Dev Mode)</Text>
+              <Pressable
+                onPress={() => void submitDevGoogle('diya.google@gmail.com', 'Diya Verma')}
+                style={styles.optRow}
+              >
+                <Text style={styles.optText}>Diya Verma · diya.google@gmail.com</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => void submitDevGoogle('nayaab.dev@gmail.com', 'Nayaab Zameer')}
+                style={styles.optRow}
+              >
+                <Text style={styles.optText}>Nayaab Zameer · nayaab.dev@gmail.com</Text>
+              </Pressable>
               <TextInput
-                value={value}
-                onChangeText={onChange}
-                placeholder="Email"
-                keyboardType="email-address"
+                value={googleEmailInput}
+                onChangeText={setGoogleEmailInput}
+                placeholder="Custom Gmail"
                 autoCapitalize="none"
                 style={styles.input}
               />
-            )}
-          />
-          {errors.email ? <Text style={styles.err}>{errors.email.message}</Text> : null}
-
-          <Controller
-            control={control}
-            name="password"
-            render={({ field: { onChange, value } }) => (
               <TextInput
-                value={value}
-                onChangeText={onChange}
-                placeholder="Password"
-                secureTextEntry
+                value={googleNameInput}
+                onChangeText={setGoogleNameInput}
+                placeholder="Full name"
                 style={styles.input}
               />
-            )}
-          />
-          {errors.password ? <Text style={styles.err}>{errors.password.message}</Text> : null}
+              <Pressable
+                onPress={() => void submitDevGoogle(googleEmailInput, googleNameInput)}
+                disabled={googleBusy}
+                style={styles.primaryBtn}
+              >
+                <Text style={styles.primaryBtnText}>Continue</Text>
+              </Pressable>
+              <Pressable onPress={() => setGoogleSheetOpen(false)} style={styles.secBtn}>
+                <Text style={styles.secBtnText}>{t(locale, 'cancel')}</Text>
+              </Pressable>
+            </View>
+          </View>
+        </Modal>
+      </SafeAreaView>
+    );
+  }
 
+  const user = session.user;
+  const initials = user.fullName.trim().slice(0, 1).toUpperCase() || 'D';
+  const memberSince = user.createdAt
+    ? new Date(user.createdAt).toLocaleDateString([], {
+        day: 'numeric',
+        month: 'long',
+      })
+    : 'recently';
+  const currentDiet: UserDietPreference = user.dietPreference ?? 'ALL';
+  const dietLabel = t(locale, `dietPref_${currentDiet}`);
+  const notificationsOn = user.notificationsEnabled ?? true;
+
+  return (
+    <SafeAreaView style={styles.safe} edges={['top']}>
+      <ScrollView contentContainerStyle={{ paddingBottom: 32 }}>
+        {/* Header */}
+        <View style={styles.headerBanner}>
+          <View style={[styles.rowBetween, { maxWidth, width: '100%', alignSelf: 'center' }]}>
+            <Text style={styles.headerTitle}>{t(locale, 'navYou')}</Text>
+            <Pressable
+              onPress={() => void setLocale(locale === 'en' ? 'hi' : 'en')}
+              style={styles.langPill}
+            >
+              <Text style={styles.langPillText}>
+                {locale === 'en' ? 'हिन्दी' : 'English'}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+
+        <View
+          style={{
+            paddingHorizontal: 16,
+            paddingTop: 14,
+            gap: 14,
+            maxWidth,
+            width: '100%',
+            alignSelf: 'center',
+          }}
+        >
+          {/* Dark Emerald Profile Hero Card (Screenshot 6 style) */}
           <Pressable
-            disabled={isSubmitting}
-            onPress={() => void handleSubmit(onSubmit)()}
-            style={styles.btn}
+            onPress={() => setActiveModal('NAME_EMAIL')}
+            style={styles.heroProfileCard}
           >
-            <Text style={styles.btnText}>
-              {isSubmitting ? 'Please wait...' : mode === 'login' ? t(locale, 'signIn') : t(locale, 'register')}
-            </Text>
+            <View style={styles.heroAvatar}>
+              <Text style={styles.heroAvatarText}>{initials}</Text>
+            </View>
+            <View style={{ flex: 1 }}>
+              <View style={styles.rowBetween}>
+                <Text style={styles.heroName} numberOfLines={1}>
+                  {user.fullName}
+                </Text>
+                <Ionicons name="chevron-forward" size={16} color="#A7F3D0" />
+              </View>
+              <Text style={styles.heroMeta} numberOfLines={1}>
+                {user.phone ? `${user.phone} · ` : ''}
+                {user.email}
+              </Text>
+              <Text style={styles.heroStats}>
+                {user.stats?.collectedOrders ?? 0} orders · since {memberSince}
+                {(user.stats?.moneySavedPaise ?? 0) > 0
+                  ? ` · Saved ${formatInr(user.stats?.moneySavedPaise ?? 0)}`
+                  : ''}
+              </Text>
+            </View>
+          </Pressable>
+
+          {/* INVITE / BRING CARD — INSIDE PROFILE ONLY */}
+          <View style={styles.card}>
+            <View style={styles.rowGap}>
+              <View style={[styles.rowIcon, { backgroundColor: '#FEF3D6' }]}>
+                <Ionicons name="gift-outline" size={20} color="#9A6300" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowTitle}>{t(locale, 'inviteCardTitle')}</Text>
+                <Text style={styles.rowSub}>{t(locale, 'inviteCardSubtitle')}</Text>
+              </View>
+            </View>
+
+            {user.referralCode ? (
+              <View style={styles.referralCodeBox}>
+                <View>
+                  <Text style={styles.refTiny}>
+                    YOUR CODE ({user.referralCount ?? 0} JOINED)
+                  </Text>
+                  <Text style={styles.refCode}>{user.referralCode}</Text>
+                </View>
+                <Pressable onPress={() => void handleShareInvite()} style={styles.shareBtn}>
+                  <Ionicons name="share-outline" size={14} color="#FFFFFF" />
+                  <Text style={styles.shareBtnText}>Share</Text>
+                </Pressable>
+              </View>
+            ) : null}
+
+            <View style={styles.divider} />
+
+            {user.hasRedeemedReferral ? (
+              <View style={styles.redeemedBanner}>
+                <Ionicons name="checkmark-circle" size={16} color="#0B5D3B" />
+                <Text style={styles.redeemedText}>
+                  Invited by {user.referredByFirstName ?? 'a friend'}
+                </Text>
+              </View>
+            ) : (
+              <View style={{ gap: 8 }}>
+                <Text style={styles.rowTitle}>{t(locale, 'redeemInviteTitle')}</Text>
+                <Text style={styles.rowSub}>{t(locale, 'redeemInviteSubtitle')}</Text>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TextInput
+                    value={inviteCode}
+                    onChangeText={(val) => setInviteCode(val.toUpperCase())}
+                    placeholder="e.g. DZ000003"
+                    autoCapitalize="characters"
+                    style={[styles.input, { flex: 1 }]}
+                  />
+                  <Pressable
+                    onPress={() => void handleRedeemInvite()}
+                    disabled={redeemingInvite || inviteCode.trim().length < 4}
+                    style={styles.applyBtn}
+                  >
+                    <Text style={styles.applyBtnText}>
+                      {t(locale, 'applyInviteCode')}
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            )}
+          </View>
+
+          {/* Menu Card 1: Name/Email, Phone OTP, City/Area, Notifications, Usuals, Diet */}
+          <View style={styles.menuGroup}>
+            <Pressable
+              onPress={() => setActiveModal('NAME_EMAIL')}
+              style={styles.menuRow}
+            >
+              <View style={[styles.rowIcon, { backgroundColor: '#E3F2EA' }]}>
+                <Ionicons name="person-outline" size={18} color="#0B5D3B" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowTitle}>{t(locale, 'nameAndEmailTitle')}</Text>
+                <Text style={styles.rowSub}>{t(locale, 'nameAndEmailSubtitle')}</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color="#6E7A72" />
+            </Pressable>
+
+            <Pressable onPress={() => setActiveModal('PHONE')} style={styles.menuRow}>
+              <View style={[styles.rowIcon, { backgroundColor: '#E3F2EA' }]}>
+                <Ionicons name="call-outline" size={18} color="#0B5D3B" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowTitle}>{t(locale, 'phoneVerification')}</Text>
+                <Text style={styles.rowSub}>
+                  {user.phone ?? 'No phone added'}
+                </Text>
+              </View>
+              <View
+                style={[
+                  styles.statusBadge,
+                  { backgroundColor: user.phoneVerified ? '#E3F2EA' : '#FEF3D6' },
+                ]}
+              >
+                <Text
+                  style={{
+                    fontSize: 11,
+                    fontWeight: '800',
+                    color: user.phoneVerified ? '#0B5D3B' : '#8A5A00',
+                  }}
+                >
+                  {user.phoneVerified ? 'Verified' : 'Verify'}
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color="#6E7A72" />
+            </Pressable>
+
+            <Pressable
+              onPress={() => setActiveModal('CITY_AREA')}
+              style={styles.menuRow}
+            >
+              <View style={[styles.rowIcon, { backgroundColor: '#E3F2EA' }]}>
+                <Ionicons name="location-outline" size={18} color="#0B5D3B" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowTitle}>{t(locale, 'cityAndAreaTitle')}</Text>
+                <Text style={styles.rowSub}>
+                  {locale === 'hi' ? locality.labelHi : locality.labelEn}
+                </Text>
+              </View>
+              <Text style={styles.rowValue}>{user.preferredCity ?? locality.city}</Text>
+              <Ionicons name="chevron-forward" size={16} color="#6E7A72" />
+            </Pressable>
+
+            <View style={styles.menuRow}>
+              <View style={[styles.rowIcon, { backgroundColor: '#FEF3D6' }]}>
+                <Ionicons name="notifications-outline" size={18} color="#9A6300" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowTitle}>{t(locale, 'notificationsTitle')}</Text>
+                <Text style={styles.rowSub}>
+                  {notificationsOn
+                    ? t(locale, 'notificationsOnSubtitle')
+                    : t(locale, 'notificationsOffSubtitle')}
+                </Text>
+              </View>
+              <Switch
+                value={notificationsOn}
+                onValueChange={(v) => void handleToggleNotifications(v)}
+                trackColor={{ false: '#D5CCB9', true: '#0B5D3B' }}
+                thumbColor="#FFFFFF"
+              />
+            </View>
+
+            <Pressable onPress={() => setActiveModal('USUALS')} style={styles.menuRow}>
+              <View style={[styles.rowIcon, { backgroundColor: '#E3F2EA' }]}>
+                <Ionicons name="notifications" size={18} color="#0B5D3B" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowTitle}>{t(locale, 'yourUsualsTitle')}</Text>
+                <Text style={styles.rowSub}>{t(locale, 'yourUsualsSubtitle')}</Text>
+              </View>
+              {favorites.length > 0 ? (
+                <View style={styles.countPill}>
+                  <Text style={styles.countPillText}>{favorites.length}</Text>
+                </View>
+              ) : null}
+              <Ionicons name="chevron-forward" size={16} color="#6E7A72" />
+            </Pressable>
+
+            <Pressable
+              onPress={() => setActiveModal('DIET')}
+              style={[styles.menuRow, { borderBottomWidth: 0 }]}
+            >
+              <View style={[styles.rowIcon, { backgroundColor: '#FCEBE6' }]}>
+                <Ionicons name="restaurant-outline" size={18} color="#C85A32" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowTitle}>{t(locale, 'dietPrefLabel')}</Text>
+                <Text style={styles.rowSub}>
+                  Eggless veg, contains egg, or non-veg priority
+                </Text>
+              </View>
+              <Text style={styles.rowValue}>{dietLabel}</Text>
+              <Ionicons name="chevron-forward" size={16} color="#6E7A72" />
+            </Pressable>
+          </View>
+
+          {/* Menu Card 2: Terms & Settings (Help is in main tab bar!) */}
+          <View style={styles.menuGroup}>
+            <Pressable onPress={() => setActiveModal('TERMS')} style={styles.menuRow}>
+              <View style={[styles.rowIcon, { backgroundColor: '#F4EFE4' }]}>
+                <Ionicons name="document-text-outline" size={18} color="#4F5B54" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowTitle}>{t(locale, 'termsPrivacyRefunds')}</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color="#6E7A72" />
+            </Pressable>
+
+            <Pressable
+              onPress={() => setActiveModal('SETTINGS')}
+              style={[styles.menuRow, { borderBottomWidth: 0 }]}
+            >
+              <View style={[styles.rowIcon, { backgroundColor: '#F4EFE4' }]}>
+                <Ionicons name="settings-outline" size={18} color="#4F5B54" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowTitle}>{t(locale, 'settingsTitle')}</Text>
+                <Text style={styles.rowSub}>{t(locale, 'settingsSubtitle')}</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color="#6E7A72" />
+            </Pressable>
+          </View>
+
+          {/* Sign Out */}
+          <Pressable onPress={() => void logout()} style={styles.signOutCard}>
+            <View style={[styles.rowIcon, { backgroundColor: '#FCEBE6' }]}>
+              <Ionicons name="log-out-outline" size={18} color="#C85A32" />
+            </View>
+            <Text style={styles.signOutText}>{t(locale, 'signOut')}</Text>
           </Pressable>
         </View>
-      )}
+      </ScrollView>
 
-      {publicConfig?.grievanceOfficer ? (
-        <View style={styles.card}>
-          <Text style={styles.grievanceTitle}>Grievance Redressal</Text>
-          <Text style={styles.sub}>{publicConfig.grievanceOfficer.name}</Text>
-          <Text style={styles.sub}>
-            {publicConfig.grievanceOfficer.email} · {publicConfig.grievanceOfficer.phone}
-          </Text>
+      {/* Modals */}
+      <Modal
+        visible={activeModal === 'NAME_EMAIL'}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setActiveModal(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>{t(locale, 'nameAndEmailTitle')}</Text>
+            <TextInput
+              value={editName}
+              onChangeText={setEditName}
+              placeholder="Full name"
+              style={styles.input}
+            />
+            <TextInput
+              value={editEmail}
+              onChangeText={setEditEmail}
+              placeholder="Email"
+              autoCapitalize="none"
+              style={styles.input}
+            />
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <Pressable
+                onPress={() => setActiveModal(null)}
+                style={[styles.secBtn, { flex: 1 }]}
+              >
+                <Text style={styles.secBtnText}>{t(locale, 'cancel')}</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => void handleSaveNameEmail()}
+                disabled={savingProfile}
+                style={[styles.primaryBtn, { flex: 1 }]}
+              >
+                <Text style={styles.primaryBtnText}>
+                  {savingProfile ? 'Saving...' : 'Save'}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
         </View>
-      ) : null}
-    </ScrollView>
+      </Modal>
+
+      <Modal
+        visible={activeModal === 'PHONE'}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setActiveModal(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <PhoneVerificationGate
+              initialPhone={user.phone}
+              locale={locale}
+              onCancel={() => setActiveModal(null)}
+              onVerified={async () => {
+                await refreshProfile();
+                setActiveModal(null);
+              }}
+            />
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={activeModal === 'CITY_AREA'}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setActiveModal(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>{t(locale, 'cityAndAreaTitle')}</Text>
+            {LAKHIMPUR_LOCALITIES.map((loc) => (
+              <Pressable
+                key={loc.id}
+                onPress={() => void handleSelectLocality(loc.id)}
+                style={[
+                  styles.optRow,
+                  locality.labelEn === loc.labelEn && styles.optRowActive,
+                ]}
+              >
+                <Text style={styles.optText}>
+                  {locale === 'hi' ? loc.labelHi : loc.labelEn} · {loc.city}
+                </Text>
+              </Pressable>
+            ))}
+            <Pressable
+              onPress={() => setActiveModal(null)}
+              style={styles.secBtn}
+            >
+              <Text style={styles.secBtnText}>{t(locale, 'close')}</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={activeModal === 'USUALS'}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setActiveModal(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>{t(locale, 'yourUsualsTitle')}</Text>
+            {favorites.length === 0 ? (
+              <View style={{ gap: 10 }}>
+                <Text style={styles.rowSub}>
+                  Tap the bell on any bakery or kitchen in Tonight to hear when they list.
+                </Text>
+                <Pressable
+                  onPress={() => {
+                    setActiveModal(null);
+                    router.push('/(tabs)');
+                  }}
+                  style={styles.primaryBtn}
+                >
+                  <Text style={styles.primaryBtnText}>Browse Tonight</Text>
+                </Pressable>
+              </View>
+            ) : (
+              favorites.map((fav) => (
+                <View key={fav.locationId} style={styles.usualRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.rowTitle}>{fav.businessName}</Text>
+                    <Text style={styles.rowSub}>
+                      {fav.neighborhood} · {fav.activeListingCount} active tonight
+                    </Text>
+                  </View>
+                  <Pressable onPress={() => void toggleFavorite(fav.locationId)}>
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: '#C85A32' }}>
+                      Unfollow
+                    </Text>
+                  </Pressable>
+                </View>
+              ))
+            )}
+            <Pressable onPress={() => setActiveModal(null)} style={styles.secBtn}>
+              <Text style={styles.secBtnText}>{t(locale, 'close')}</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={activeModal === 'DIET'}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setActiveModal(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>{t(locale, 'dietPrefLabel')}</Text>
+            <Text style={styles.rowSub}>{t(locale, 'dietPrefHelper')}</Text>
+            {USER_DIET_PREFERENCES.map((opt) => (
+              <Pressable
+                key={opt}
+                onPress={() => void handleSelectDiet(opt)}
+                style={[styles.optRow, currentDiet === opt && styles.optRowActive]}
+              >
+                <Text style={styles.optText}>{t(locale, `dietPref_${opt}`)}</Text>
+                <Text style={styles.rowSub}>
+                  {opt === 'VEG' && 'Eggless vegetarian items only'}
+                  {opt === 'EGG' && 'Eggless veg + contains egg bakery items'}
+                  {opt === 'NON_VEG' && 'Non-veg, egg & vegetarian items'}
+                  {opt === 'ALL' && 'All verified kitchens & bakeries'}
+                </Text>
+              </Pressable>
+            ))}
+            <Pressable onPress={() => setActiveModal(null)} style={styles.secBtn}>
+              <Text style={styles.secBtnText}>{t(locale, 'close')}</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={activeModal === 'TERMS'}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setActiveModal(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>{t(locale, 'termsPrivacyRefunds')}</Text>
+            <Text style={styles.rowTitle}>Cancellation Policy</Text>
+            <Text style={styles.rowSub}>
+              {publicConfig?.policies?.cancellationPolicyText ??
+                'Cancel before cutoff for an automated refund.'}
+            </Text>
+            <Text style={styles.rowTitle}>Missed Pickup (No-Show)</Text>
+            <Text style={styles.rowSub}>
+              {publicConfig?.policies?.noShowPolicyText ??
+                'Stores decide whether to refund food price on missed pickups; platform fee is retained.'}
+            </Text>
+            <Pressable onPress={() => setActiveModal(null)} style={styles.primaryBtn}>
+              <Text style={styles.primaryBtnText}>{t(locale, 'close')}</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={activeModal === 'SETTINGS'}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setActiveModal(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>{t(locale, 'settingsTitle')}</Text>
+            <Text style={styles.rowTitle}>{t(locale, 'language')}</Text>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              {(['en', 'hi'] as const).map((lang) => (
+                <Pressable
+                  key={lang}
+                  onPress={() => void setLocale(lang)}
+                  style={[
+                    styles.optRow,
+                    { flex: 1, alignItems: 'center' },
+                    locale === lang && styles.optRowActive,
+                  ]}
+                >
+                  <Text style={styles.optText}>
+                    {lang === 'en' ? 'English' : 'हिन्दी'}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <Pressable
+              onPress={confirmDelete}
+              disabled={deleting}
+              style={styles.deleteBtn}
+            >
+              <Text style={styles.deleteBtnText}>
+                {deleting ? t(locale, 'deletingAccount') : t(locale, 'deleteMyAccount')}
+              </Text>
+            </Pressable>
+
+            <Pressable onPress={() => setActiveModal(null)} style={styles.secBtn}>
+              <Text style={styles.secBtnText}>{t(locale, 'close')}</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#f5f5f4' },
-  content: { padding: 16, gap: 12, paddingBottom: 36 },
-  card: {
-    backgroundColor: '#ffffff',
-    borderRadius: 16,
-    padding: 16,
+  safe: { flex: 1, backgroundColor: '#F6F1E7' },
+  headerBanner: {
+    backgroundColor: '#0B5D3B',
+    paddingHorizontal: 18,
+    paddingTop: 14,
+    paddingBottom: 20,
+    borderBottomLeftRadius: 24,
+    borderBottomRightRadius: 24,
+  },
+  headerTitle: { color: '#FFFFFF', fontSize: 24, fontWeight: '900' },
+  langPill: {
+    borderRadius: 999,
     borderWidth: 1,
-    borderColor: '#e7e5e4',
+    borderColor: 'rgba(255,255,255,0.25)',
+    backgroundColor: 'rgba(255,255,255,0.1)',
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+  },
+  langPillText: { color: '#F3C64F', fontSize: 12, fontWeight: '800' },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  rowGap: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  heroProfileCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    backgroundColor: '#0F2F20',
+    borderRadius: 22,
+    padding: 16,
+  },
+  heroAvatar: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: '#A8D5BA',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroAvatarText: { color: '#0F2F20', fontSize: 20, fontWeight: '900' },
+  heroName: { color: '#FFFFFF', fontSize: 17, fontWeight: '900', flex: 1 },
+  heroMeta: { color: '#D1FAE5', fontSize: 12, marginTop: 2 },
+  heroStats: { color: '#A8D5BA', fontSize: 12, fontWeight: '800', marginTop: 6 },
+  card: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: '#E6DFD1',
+    padding: 16,
     gap: 10,
   },
-  title: { fontSize: 16, fontWeight: '800', color: '#1c1917' },
-  sub: { fontSize: 12, color: '#57534e' },
-  row: { flexDirection: 'row', gap: 8 },
-  toggleBtn: {
-    flex: 1,
-    backgroundColor: '#f5f5f4',
-    paddingVertical: 10,
-    borderRadius: 10,
+  referralCodeBox: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'center',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#EFE8DA',
+    backgroundColor: '#FBF9F4',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
   },
-  toggleActive: { backgroundColor: '#a7f3d0' },
-  toggleText: { fontSize: 13, fontWeight: '700', color: '#064e3b' },
+  refTiny: { fontSize: 10, fontWeight: '800', color: '#5E6B63' },
+  refCode: { fontSize: 17, fontWeight: '900', color: '#0B5D3B', letterSpacing: 2 },
+  shareBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#0B5D3B',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  shareBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
+  divider: { height: 1, backgroundColor: '#EFE8DA' },
+  redeemedBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderRadius: 12,
+    backgroundColor: '#EFF7F1',
+    padding: 10,
+  },
+  redeemedText: { fontSize: 12, fontWeight: '800', color: '#0B5D3B' },
+  applyBtn: {
+    backgroundColor: '#0B5D3B',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    justifyContent: 'center',
+  },
+  applyBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
+  menuGroup: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: '#E6DFD1',
+    overflow: 'hidden',
+  },
+  menuRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    borderBottomWidth: 1,
+    borderBottomColor: '#EFE8DA',
+  },
+  rowIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rowTitle: { fontSize: 14, fontWeight: '800', color: '#18221D' },
+  rowSub: { fontSize: 11, color: '#5E6B63', marginTop: 1 },
+  rowValue: { fontSize: 12, fontWeight: '800', color: '#3D4B43' },
+  statusBadge: { borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 },
+  countPill: { borderRadius: 999, backgroundColor: '#E3F2EA', paddingHorizontal: 8, paddingVertical: 2 },
+  countPillText: { fontSize: 11, fontWeight: '900', color: '#0B5D3B' },
+  signOutCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: '#E6DFD1',
+    padding: 14,
+  },
+  signOutText: { fontSize: 14, fontWeight: '900', color: '#C85A32' },
+  signedOutBanner: { backgroundColor: '#0B5D3B', borderRadius: 22, padding: 20, gap: 6 },
+  bannerKicker: { color: '#F3C64F', fontSize: 11, fontWeight: '900', letterSpacing: 0.7 },
+  bannerTitle: { color: '#FFFFFF', fontSize: 20, fontWeight: '900' },
+  bannerSub: { color: '#D1FAE5', fontSize: 12, lineHeight: 17 },
+  segRow: { flexDirection: 'row', backgroundColor: '#F6F1E7', borderRadius: 14, padding: 4, gap: 4 },
+  segBtn: { flex: 1, paddingVertical: 9, borderRadius: 10, alignItems: 'center' },
+  segBtnActive: { backgroundColor: '#0B5D3B' },
+  segText: { fontSize: 12, fontWeight: '800', color: '#5E6B63' },
+  segTextActive: { color: '#FFFFFF' },
   input: {
     borderWidth: 1,
-    borderColor: '#d6d3d1',
-    borderRadius: 10,
-    padding: 12,
-    fontSize: 14,
-  },
-  err: { fontSize: 11, color: '#dc2626' },
-  btn: {
-    backgroundColor: '#064e3b',
+    borderColor: '#DDD4C4',
+    backgroundColor: '#FBF9F4',
     borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13,
+    color: '#18221D',
+  },
+  primaryBtn: {
+    backgroundColor: '#0B5D3B',
+    borderRadius: 14,
     paddingVertical: 13,
     alignItems: 'center',
   },
-  btnText: { color: '#ffffff', fontWeight: '800', fontSize: 14 },
-  logoutBtn: {
-    backgroundColor: '#fee2e2',
-    borderRadius: 12,
-    paddingVertical: 13,
-    alignItems: 'center',
-  },
-  logoutText: { color: '#b91c1c', fontWeight: '800', fontSize: 14 },
-  deleteBtn: {
-    backgroundColor: '#ffffff',
+  primaryBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
+  secBtn: {
+    borderRadius: 14,
     borderWidth: 1,
-    borderColor: '#fca5a5',
-    borderRadius: 12,
-    paddingVertical: 13,
+    borderColor: '#DDD4C4',
+    paddingVertical: 11,
     alignItems: 'center',
   },
-  deleteText: { color: '#991b1b', fontWeight: '800', fontSize: 14 },
-  grievanceTitle: { fontSize: 13, fontWeight: '800', color: '#1c1917' },
+  secBtnText: { fontSize: 13, fontWeight: '800', color: '#4F5B54' },
+  devFillWrap: { borderRadius: 14, backgroundColor: '#FBF9F4', padding: 12, gap: 8 },
+  devFillLabel: { fontSize: 10, fontWeight: '900', color: '#0B5D3B' },
+  devBtn: {
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#CBE2D2',
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+  },
+  devBtnText: { fontSize: 12, fontWeight: '800', color: '#0B5D3B' },
+  orRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginVertical: 4 },
+  orLine: { flex: 1, height: 1, backgroundColor: '#EFE8DA' },
+  orText: { fontSize: 11, fontWeight: '800', color: '#6E7A72' },
+  googleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#DDD4C4',
+    backgroundColor: '#FFFFFF',
+    paddingVertical: 12,
+  },
+  googleBtnText: { fontSize: 14, fontWeight: '800', color: '#18221D' },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'flex-end',
+  },
+  modalCard: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 20,
+    gap: 10,
+  },
+  modalTitle: { fontSize: 17, fontWeight: '900', color: '#18221D' },
+  optRow: {
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#E6DFD1',
+    backgroundColor: '#FBF9F4',
+    padding: 12,
+  },
+  optRowActive: { borderColor: '#0B5D3B', backgroundColor: '#EFF7F1' },
+  optText: { fontSize: 13, fontWeight: '800', color: '#18221D' },
+  usualRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#EFE8DA',
+    backgroundColor: '#FBF9F4',
+    padding: 12,
+  },
+  deleteBtn: {
+    borderRadius: 14,
+    backgroundColor: '#FEE2E2',
+    paddingVertical: 12,
+    alignItems: 'center',
+    marginTop: 6,
+  },
+  deleteBtnText: { color: '#991B1B', fontSize: 13, fontWeight: '900' },
 });

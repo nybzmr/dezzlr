@@ -1,16 +1,85 @@
-import { DisputeKind, ReservationFeeConfig } from '@dezzlr/shared';
+import {
+  createWebSessionCoordinator,
+  DietaryType,
+  DisputeKind,
+  ReservationFeeConfig,
+  UserDietPreference,
+} from '@dezzlr/shared';
+
+export interface StoredUserProfile {
+  id: string;
+  email: string;
+  fullName: string;
+  phone: string | null;
+  phoneVerified: boolean;
+  preferredLocale: 'en' | 'hi';
+  dietPreference?: UserDietPreference;
+  preferredCity?: string | null;
+  preferredLocalityId?: string | null;
+  notificationsEnabled?: boolean;
+  referralCode?: string | null;
+  hasRedeemedReferral?: boolean;
+  referredByFirstName?: string | null;
+  referralCount?: number;
+  stats?: {
+    totalOrders: number;
+    collectedOrders: number;
+    rescuedUnits: number;
+    moneySavedPaise: number;
+    foodSavedKg: number;
+    co2AvoidedKg: number;
+  };
+  role: string;
+  createdAt?: string;
+}
 
 export interface StoredSession {
   accessToken: string;
-  user: {
-    id: string;
-    email: string;
-    fullName: string;
-    phone: string | null;
-    phoneVerified: boolean;
-    preferredLocale: 'en' | 'hi';
-    role: string;
+  user: StoredUserProfile;
+}
+
+export interface FavoriteCounter {
+  locationId: string;
+  merchantId: string;
+  businessName: string;
+  businessType: string;
+  locationName: string;
+  neighborhood: string;
+  city: string;
+  addressLine1: string;
+  avgRating: number;
+  reviewCount: number;
+  activeListingCount: number;
+  minPricePaise: number | null;
+  favoritedAt: string;
+}
+
+export interface CustomerImpactSummary {
+  totalOrdersCount: number;
+  activeOrdersCount: number;
+  collectedOrdersCount: number;
+  totalItemsRescued: number;
+  totalOriginalValuePaise: number;
+  totalPaidFoodPaise: number;
+  totalMoneySavedPaise: number;
+  estimatedFoodSavedKg: number;
+  estimatedCo2AvoidedKg: number;
+  communityStats: {
+    totalOrdersCollected: number;
+    totalItemsRescued: number;
+    estimatedFoodSavedKg: number;
+    estimatedCo2AvoidedKg: number;
   };
+  recentRescues: Array<{
+    orderId: string;
+    orderNumber: string;
+    businessName: string;
+    locationName: string;
+    itemsCount: number;
+    savedPaise: number;
+    foodSavedKg: number;
+    collectedAt: string;
+  }>;
 }
 
 export interface PublicPolicies {
@@ -35,6 +104,13 @@ export interface PublicConfigResponse {
   };
   paymentProvider?: 'simulated_razorpay' | 'razorpay';
   providerMode?: 'simulated' | 'razorpay';
+  googleAuth?: {
+    enabled: boolean;
+    mode: 'google' | 'simulated' | 'disabled';
+    clientId: string | null;
+    iosClientId: string | null;
+    androidClientId: string | null;
+  };
 }
 
 export interface InitiatePaymentResponse {
@@ -116,6 +192,9 @@ export interface CustomerOrder {
   items: Array<{
     id: string;
     title: string;
+    dietaryType?: DietaryType | string;
+    listingType?: string;
+    portionLabel?: string | null;
     quantity: number;
     lineTotalPaise: number;
     pickupStart: string;
@@ -123,21 +202,22 @@ export interface CustomerOrder {
   }>;
 }
 
-// Access tokens live strictly in memory (XSS-safe); refresh tokens use HttpOnly cookies.
-let memorySession: StoredSession | null = null;
-let sessionListener: ((s: StoredSession | null) => void) | null = null;
+// Access tokens live strictly in memory (XSS-safe); refresh tokens use surface-scoped HttpOnly cookies.
+const sessionCoordinator = createWebSessionCoordinator<StoredSession>({
+  surface: 'customer',
+  allowedRoles: ['CUSTOMER'],
+});
 
 export function bindSessionListener(cb: (s: StoredSession | null) => void) {
-  sessionListener = cb;
+  sessionCoordinator.bindListener(cb);
 }
 
 export function getMemorySession(): StoredSession | null {
-  return memorySession;
+  return sessionCoordinator.getSession();
 }
 
 export function setMemorySession(session: StoredSession | null): void {
-  memorySession = session;
-  sessionListener?.(session);
+  sessionCoordinator.setSession(session);
 }
 
 export class ApiError extends Error {
@@ -151,24 +231,10 @@ export class ApiError extends Error {
   }
 }
 
-export async function refreshViaCookie(): Promise<StoredSession | null> {
-  try {
-    const res = await fetch('/api/v1/auth/refresh', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-    });
-    if (!res.ok) {
-      setMemorySession(null);
-      return null;
-    }
-    const data = (await res.json()) as StoredSession;
-    setMemorySession(data);
-    return data;
-  } catch {
-    return null;
-  }
+export async function refreshViaCookie(
+  failedAccessToken?: string,
+): Promise<StoredSession | null> {
+  return sessionCoordinator.refresh(failedAccessToken);
 }
 
 export async function apiFetch<T>(
@@ -176,7 +242,8 @@ export async function apiFetch<T>(
   options: RequestInit & { auth?: boolean } = {},
 ): Promise<T> {
   const { auth = true, headers, ...rest } = options;
-  let session = auth ? memorySession : null;
+  let session = auth ? sessionCoordinator.getSession() : null;
+  const usedAccessToken = session?.accessToken;
 
   const exec = async (token?: string) =>
     fetch(`/api/v1${path}`, {
@@ -184,15 +251,16 @@ export async function apiFetch<T>(
       credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
+        'X-Client-Surface': 'customer',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...headers,
       },
     });
 
-  let res = await exec(session?.accessToken);
+  let res = await exec(usedAccessToken);
 
   if (res.status === 401 && auth) {
-    const refreshed = await refreshViaCookie();
+    const refreshed = await refreshViaCookie(usedAccessToken);
     if (refreshed) {
       session = refreshed;
       res = await exec(refreshed.accessToken);

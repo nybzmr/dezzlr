@@ -17,9 +17,11 @@ import { useLocalSearchParams } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import QRCode from 'react-native-qrcode-svg';
-import { DisputeKind, formatInr } from '@dezzlr/shared';
+import { DisputeKind, formatInr, LISTING_TYPE_LABELS, ListingType } from '@dezzlr/shared';
+import { DietaryBadge } from '../../src/components/DietaryBadge';
 import { DisputeModal } from '../../src/components/DisputeModal';
 import { OrderStatusBadge } from '../../src/components/OrderStatusBadge';
+import { PickupSlotBanner } from '../../src/components/PickupSlotBanner';
 import { PolicyNotice } from '../../src/components/PolicyNotice';
 import { PricingBreakdownCard } from '../../src/components/PricingBreakdownCard';
 import { useMobile } from '../../src/context/MobileContext';
@@ -390,6 +392,15 @@ export default function OrderDetailScreen() {
           {order.locationName} · {order.addressLine1}, {order.neighborhood}
         </Text>
 
+        <View style={{ marginTop: 4 }}>
+          <PickupSlotBanner
+            pickupStart={order.pickupSlotStart ?? order.items[0]?.pickupStart}
+            pickupEnd={order.pickupSlotEnd ?? order.items[0]?.pickupEnd}
+            locale={locale}
+            variant="detail"
+          />
+        </View>
+
         <View style={styles.actionLinks}>
           <Pressable onPress={openMaps} style={styles.linkBtn}>
             <Text style={styles.linkBtnText}>Open Directions</Text>
@@ -428,9 +439,24 @@ export default function OrderDetailScreen() {
         <Text style={styles.sectionTitle}>Reserved Items</Text>
         {order.items.map((item) => (
           <View key={item.id} style={styles.rowBetween}>
-            <Text style={styles.itemText}>
-              {item.quantity} × {item.title}
-            </Text>
+            <View style={{ flex: 1, gap: 4 }}>
+              <Text style={styles.itemText}>
+                {item.quantity} × {item.title}
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                {item.dietaryType ? (
+                  <DietaryBadge dietaryType={item.dietaryType} locale={locale} compact />
+                ) : null}
+                {item.listingType ? (
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#5E6B63' }}>
+                    {LISTING_TYPE_LABELS[item.listingType as ListingType] ?? item.listingType}
+                  </Text>
+                ) : null}
+                {item.portionLabel ? (
+                  <Text style={{ fontSize: 11, color: '#5E6B63' }}>· {item.portionLabel}</Text>
+                ) : null}
+              </View>
+            </View>
             <Text style={styles.itemText}>{formatInr(item.lineTotalPaise)}</Text>
           </View>
         ))}

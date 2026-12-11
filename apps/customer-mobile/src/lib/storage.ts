@@ -1,17 +1,36 @@
 import * as SecureStore from 'expo-secure-store';
 
+export interface MobileAuthUser {
+  id: string;
+  email: string;
+  fullName: string;
+  phone: string | null;
+  phoneVerified: boolean;
+  preferredLocale: 'en' | 'hi';
+  dietPreference?: 'ALL' | 'VEG' | 'EGG' | 'NON_VEG';
+  preferredCity?: string | null;
+  preferredLocalityId?: string | null;
+  notificationsEnabled?: boolean;
+  referralCode?: string | null;
+  hasRedeemedReferral?: boolean;
+  referredByFirstName?: string | null;
+  referralCount?: number;
+  stats?: {
+    totalOrders: number;
+    collectedOrders: number;
+    rescuedUnits: number;
+    moneySavedPaise: number;
+    foodSavedKg: number;
+    co2AvoidedKg: number;
+  };
+  role: string;
+  createdAt?: string;
+}
+
 export interface MobileAuthSession {
   accessToken: string;
   refreshToken: string;
-  user: {
-    id: string;
-    email: string;
-    fullName: string;
-    phone: string | null;
-    phoneVerified: boolean;
-    preferredLocale: 'en' | 'hi';
-    role: string;
-  };
+  user: MobileAuthUser;
 }
 
 const SESSION_KEY = 'dezzlr_mobile_auth_session_v1';

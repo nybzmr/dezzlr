@@ -38,6 +38,13 @@ export interface PublicConfigResponse {
   };
   paymentProvider?: 'simulated_razorpay' | 'razorpay';
   providerMode?: 'simulated' | 'razorpay';
+  googleAuth?: {
+    enabled: boolean;
+    mode: 'google' | 'simulated' | 'disabled';
+    clientId: string | null;
+    iosClientId: string | null;
+    androidClientId: string | null;
+  };
 }
 
 export interface InitiatePaymentResponse {
@@ -73,6 +80,50 @@ export interface CustomerOrderDispute {
   adminNote: string | null;
   createdAt: string | null;
   resolvedAt: string | null;
+}
+
+export interface FavoriteCounter {
+  locationId: string;
+  merchantId: string;
+  businessName: string;
+  businessType: string;
+  locationName: string;
+  neighborhood: string;
+  city: string;
+  addressLine1: string;
+  avgRating: number;
+  reviewCount: number;
+  activeListingCount: number;
+  minPricePaise: number | null;
+  favoritedAt: string;
+}
+
+export interface CustomerImpactSummary {
+  totalOrdersCount: number;
+  activeOrdersCount: number;
+  collectedOrdersCount: number;
+  totalItemsRescued: number;
+  totalOriginalValuePaise: number;
+  totalPaidFoodPaise: number;
+  totalMoneySavedPaise: number;
+  estimatedFoodSavedKg: number;
+  estimatedCo2AvoidedKg: number;
+  communityStats: {
+    totalOrdersCollected: number;
+    totalItemsRescued: number;
+    estimatedFoodSavedKg: number;
+    estimatedCo2AvoidedKg: number;
+  };
+  recentRescues: Array<{
+    orderId: string;
+    orderNumber: string;
+    businessName: string;
+    locationName: string;
+    itemsCount: number;
+    savedPaise: number;
+    foodSavedKg: number;
+    collectedAt: string;
+  }>;
 }
 
 export interface MobileOrderDetail {
@@ -126,6 +177,9 @@ export interface MobileOrderDetail {
     id: string;
     listingId: string;
     title: string;
+    dietaryType?: string;
+    listingType?: string;
+    portionLabel?: string | null;
     quantity: number;
     lineTotalPaise: number;
     pickupStart: string;
@@ -155,7 +209,17 @@ export function bindSessionChangeListener(
 
 async function refreshSession(
   refreshToken: string,
+  failedAccessToken?: string,
 ): Promise<MobileAuthSession | null> {
+  const current = await loadSecureSession();
+  if (
+    failedAccessToken &&
+    current?.accessToken &&
+    current.accessToken !== failedAccessToken
+  ) {
+    return current;
+  }
+
   if (!inFlightRefresh) {
     inFlightRefresh = (async () => {
       try {
@@ -167,15 +231,20 @@ async function refreshSession(
           },
           body: JSON.stringify({ refreshToken }),
         });
-        if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
           await saveSecureSession(null);
           onSessionChanged?.(null);
           return null;
+        }
+        if (!res.ok) {
+          return current;
         }
         const next = (await res.json()) as MobileAuthSession;
         await saveSecureSession(next);
         onSessionChanged?.(next);
         return next;
+      } catch {
+        return current;
       } finally {
         inFlightRefresh = null;
       }
@@ -190,6 +259,7 @@ export async function mobileFetch<T>(
 ): Promise<T> {
   const { auth = true, headers, ...rest } = options;
   let session = auth ? await loadSecureSession() : null;
+  const usedToken = session?.accessToken;
 
   const exec = async (token?: string) =>
     fetch(`${API_BASE_URL}${path}`, {
@@ -202,10 +272,10 @@ export async function mobileFetch<T>(
       },
     });
 
-  let res = await exec(session?.accessToken);
+  let res = await exec(usedToken);
 
   if (res.status === 401 && auth && session?.refreshToken) {
-    const refreshed = await refreshSession(session.refreshToken);
+    const refreshed = await refreshSession(session.refreshToken, usedToken);
     if (refreshed) {
       session = refreshed;
       res = await exec(refreshed.accessToken);

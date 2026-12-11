@@ -1,4 +1,10 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+} from 'react';
 import { Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
@@ -7,9 +13,11 @@ import {
   DEFAULT_RESERVATION_FEE_CONFIG,
   LAKHIMPUR_LOCALITIES,
   SupportedLocale,
+  UserDietPreference,
 } from '@dezzlr/shared';
 import {
   bindSessionChangeListener,
+  FavoriteCounter,
   mobileFetch,
   PublicConfigResponse,
 } from '../lib/api';
@@ -17,6 +25,7 @@ import {
   loadSecureSession,
   loadStoredPushToken,
   MobileAuthSession,
+  MobileAuthUser,
   saveSecureSession,
   saveStoredPushToken,
 } from '../lib/storage';
@@ -32,6 +41,7 @@ Notifications.setNotificationHandler({
 });
 
 export interface ActiveLocation {
+  id?: string;
   labelEn: string;
   labelHi: string;
   city: string;
@@ -44,6 +54,16 @@ interface MobileContextValue {
   ready: boolean;
   session: MobileAuthSession | null;
   setSession: (s: MobileAuthSession | null) => Promise<void>;
+  refreshProfile: () => Promise<MobileAuthUser | null>;
+  updateProfile: (patch: {
+    fullName?: string;
+    email?: string;
+    preferredLocale?: SupportedLocale;
+    dietPreference?: UserDietPreference;
+    preferredCity?: string | null;
+    preferredLocalityId?: string | null;
+    notificationsEnabled?: boolean;
+  }) => Promise<MobileAuthUser | null>;
   logout: () => Promise<void>;
   deleteAccount: () => Promise<void>;
   locale: SupportedLocale;
@@ -52,6 +72,12 @@ interface MobileContextValue {
   setLocality: (loc: ActiveLocation) => void;
   radiusKm: number;
   setRadiusKm: (r: number) => void;
+  favorites: FavoriteCounter[];
+  isFavorited: (locationId: string) => boolean;
+  toggleFavorite: (locationId: string) => Promise<void>;
+  refreshFavorites: () => Promise<void>;
+  unreadNotificationsCount: number;
+  refreshUnreadCount: () => Promise<void>;
   publicConfig: PublicConfigResponse | null;
   isSimulatedCheckoutAllowed: boolean;
 }
@@ -99,6 +125,7 @@ export function MobileProvider({ children }: { children: React.ReactNode }) {
   const [locale, setLocaleState] = useState<SupportedLocale>('en');
   const [locality, setLocality] = useState<ActiveLocation>(
     LAKHIMPUR_LOCALITIES[0] ?? {
+      id: 'lakhimpur-sadar',
       labelEn: DEFAULT_LAUNCH_CITY.city,
       labelHi: 'लखीमपुर',
       city: DEFAULT_LAUNCH_CITY.city,
@@ -110,15 +137,124 @@ export function MobileProvider({ children }: { children: React.ReactNode }) {
   const [publicConfig, setPublicConfig] = useState<PublicConfigResponse | null>(
     null,
   );
+  const [favorites, setFavorites] = useState<FavoriteCounter[]>([]);
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
+
+  const syncUserPrefsToState = useCallback((user?: MobileAuthUser | null) => {
+    if (!user) return;
+    if (user.preferredLocale) {
+      setLocaleState(user.preferredLocale);
+    }
+    if (user.preferredLocalityId) {
+      const preset = LAKHIMPUR_LOCALITIES.find(
+        (l) => l.id === user.preferredLocalityId,
+      );
+      if (preset) {
+        setLocality(preset);
+      }
+    }
+  }, []);
+
+  const refreshProfile = useCallback(async (): Promise<MobileAuthUser | null> => {
+    if (!session) return null;
+    try {
+      const profile = await mobileFetch<MobileAuthUser>('/auth/me');
+      const next: MobileAuthSession = {
+        ...session,
+        user: profile,
+      };
+      await saveSecureSession(next);
+      setSessionState(next);
+      syncUserPrefsToState(profile);
+      return profile;
+    } catch {
+      return null;
+    }
+  }, [session, syncUserPrefsToState]);
+
+  const updateProfile = useCallback(
+    async (patch: {
+      fullName?: string;
+      email?: string;
+      preferredLocale?: SupportedLocale;
+      dietPreference?: UserDietPreference;
+      preferredCity?: string | null;
+      preferredLocalityId?: string | null;
+      notificationsEnabled?: boolean;
+    }): Promise<MobileAuthUser | null> => {
+      const updated = await mobileFetch<MobileAuthUser>('/auth/me', {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      if (session) {
+        const next: MobileAuthSession = {
+          ...session,
+          user: { ...session.user, ...updated },
+        };
+        await saveSecureSession(next);
+        setSessionState(next);
+      }
+      syncUserPrefsToState(updated);
+      return updated;
+    },
+    [session, syncUserPrefsToState],
+  );
+
+  const refreshFavorites = useCallback(async () => {
+    if (!session) {
+      setFavorites([]);
+      return;
+    }
+    try {
+      const rows = await mobileFetch<FavoriteCounter[]>('/favorites');
+      setFavorites(Array.isArray(rows) ? rows : []);
+    } catch {
+      // Ignore transient error
+    }
+  }, [session]);
+
+  const refreshUnreadCount = useCallback(async () => {
+    if (!session) {
+      setUnreadNotificationsCount(0);
+      return;
+    }
+    try {
+      const rows = await mobileFetch<Array<{ isRead: boolean }>>('/notifications');
+      const unread = Array.isArray(rows) ? rows.filter((n) => !n.isRead).length : 0;
+      setUnreadNotificationsCount(unread);
+    } catch {
+      // Ignore transient error
+    }
+  }, [session]);
+
+  const toggleFavorite = useCallback(
+    async (locationId: string) => {
+      if (!session) return;
+      const exists = favorites.some((f) => f.locationId === locationId);
+      if (exists) {
+        await mobileFetch(`/favorites/${locationId}`, { method: 'DELETE' });
+      } else {
+        await mobileFetch(`/favorites/${locationId}`, {
+          method: 'POST',
+          body: '{}',
+        });
+      }
+      await refreshFavorites();
+    },
+    [session, favorites, refreshFavorites],
+  );
+
+  const isFavorited = useCallback(
+    (locationId: string) => favorites.some((f) => f.locationId === locationId),
+    [favorites],
+  );
 
   useEffect(() => {
     bindSessionChangeListener(setSessionState);
     loadSecureSession()
       .then((s) => {
         setSessionState(s);
-        if (s?.user.preferredLocale) {
-          setLocaleState(s.user.preferredLocale);
-        }
+        syncUserPrefsToState(s?.user);
       })
       .finally(() => setReady(true));
 
@@ -134,11 +270,16 @@ export function MobileProvider({ children }: { children: React.ReactNode }) {
           feeRule: DEFAULT_RESERVATION_FEE_CONFIG,
         });
       });
-  }, []);
+  }, [syncUserPrefsToState]);
 
   useEffect(() => {
-    if (session) {
+    if (session?.user.id) {
       void registerDevicePushTokenIfPossible();
+      void refreshFavorites();
+      void refreshUnreadCount();
+    } else {
+      setFavorites([]);
+      setUnreadNotificationsCount(0);
     }
   }, [session?.user.id]);
 
@@ -153,19 +294,14 @@ export function MobileProvider({ children }: { children: React.ReactNode }) {
   const setSession = async (next: MobileAuthSession | null) => {
     await saveSecureSession(next);
     setSessionState(next);
-    if (next?.user.preferredLocale) {
-      setLocaleState(next.user.preferredLocale);
-    }
+    syncUserPrefsToState(next?.user);
   };
 
   const setLocale = async (loc: SupportedLocale) => {
     setLocaleState(loc);
     if (session) {
       try {
-        await mobileFetch('/auth/preferences', {
-          method: 'PATCH',
-          body: JSON.stringify({ preferredLocale: loc }),
-        });
+        await updateProfile({ preferredLocale: loc });
       } catch {
         // Non-blocking preference sync
       }
@@ -213,6 +349,8 @@ export function MobileProvider({ children }: { children: React.ReactNode }) {
         ready,
         session,
         setSession,
+        refreshProfile,
+        updateProfile,
         logout,
         deleteAccount,
         locale,
@@ -221,6 +359,12 @@ export function MobileProvider({ children }: { children: React.ReactNode }) {
         setLocality,
         radiusKm,
         setRadiusKm,
+        favorites,
+        isFavorited,
+        toggleFavorite,
+        refreshFavorites,
+        unreadNotificationsCount,
+        refreshUnreadCount,
         publicConfig,
         isSimulatedCheckoutAllowed,
       }}

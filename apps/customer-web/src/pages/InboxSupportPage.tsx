@@ -1,187 +1,481 @@
-import { useEffect, useState } from 'react';
-import { Bell, LifeBuoy } from 'lucide-react';
-import { TICKET_CATEGORIES } from '@dezzlr/shared';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  Bell,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  HelpCircle,
+  LifeBuoy,
+  Mail,
+  MessageSquare,
+  Phone,
+  ShieldCheck,
+} from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { TICKET_CATEGORIES, TicketCategory } from '@dezzlr/shared';
 import { useAuthCart } from '../context/AuthCartContext';
-import { apiFetch } from '../lib/api';
+import { ApiError, apiFetch, CustomerOrder } from '../lib/api';
 
-interface NotificationItem {
+interface InboxNotification {
   id: string;
-  type: string;
   title: string;
   body: string;
   isRead: boolean;
   createdAt: string;
 }
 
-interface TicketItem {
+interface SupportTicket {
   id: string;
-  orderNumber: string | null;
+  orderId: string | null;
+  orderNumber?: string | null;
   category: string;
   subject: string;
   description: string;
   status: string;
-  resolutionNotes: string | null;
+  resolutionNotes?: string | null;
   createdAt: string;
 }
 
+const CATEGORY_LABELS: Record<TicketCategory, string> = {
+  ORDER_ISSUE: 'Order & Pickup Issue',
+  QUALITY_COMPLAINT: 'Food Quality / Veg-Egg Concern',
+  REFUND_REQUEST: 'Refund or Settlement Question',
+  ACCOUNT_HELP: 'Account & Phone OTP Help',
+};
+
 export function InboxSupportPage() {
-  const { session } = useAuthCart();
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [tickets, setTickets] = useState<TicketItem[]>([]);
-  const [category, setCategory] = useState<string>('ORDER_ISSUE');
+  const { session, publicConfig, refreshUnreadCount } = useAuthCart();
+
+  const [notifications, setNotifications] = useState<InboxNotification[]>([]);
+  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [recentOrders, setRecentOrders] = useState<CustomerOrder[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [successMessage, setSuccessMessage] = useState('');
+
+  const [orderId, setOrderId] = useState('');
+  const [category, setCategory] = useState<TicketCategory>('ORDER_ISSUE');
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
-  const [statusMsg, setStatusMsg] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [openFaq, setOpenFaq] = useState<number>(0);
 
-  const loadAll = async () => {
+  const faqs = [
+    {
+      q: 'Are items Veg, Egg, or Non-Veg? Do you sell surprise bags?',
+      a: 'No surprise bags. Every bakery item, meal box, or combo shows its exact name, portion label, and an explicit Veg (Eggless), Contains Egg, or Non-Veg badge before you pay.',
+    },
+    {
+      q: 'Where do I see my pickup slot and code?',
+      a: 'Every listing and order clearly displays its pickup slot window (e.g. Today, 7:00 PM – 10:00 PM). Once payment is confirmed, your single-use QR ticket and 6-character code stay ready in Orders.',
+    },
+    {
+      q: 'What happens if I cancel early or miss my pickup window?',
+      a:
+        publicConfig?.policies?.cancellationPolicyText ??
+        'Cancel before the store cutoff window for a refund. For missed pickups (No-Show), the store decides whether to refund the food amount while the platform fee is retained.',
+    },
+    {
+      q: 'How are bakery freshness and food safety checked?',
+      a: 'Every listed counter is verified with an active FSSAI registration and declares preparation time, best-before time, storage instructions, and allergens on each batch.',
+    },
+  ];
+
+  const loadData = useCallback(async () => {
     if (!session) return;
-    const [n, t] = await Promise.all([
-      apiFetch<NotificationItem[]>('/notifications'),
-      apiFetch<TicketItem[]>('/support/tickets/my'),
-    ]);
-    setNotifications(n);
-    setTickets(t);
-  };
+    setLoading(true);
+    setError('');
+    try {
+      const [notifRes, ticketRes, ordersRes] = await Promise.all([
+        apiFetch<InboxNotification[]>('/notifications'),
+        apiFetch<SupportTicket[]>('/support/tickets/my'),
+        apiFetch<CustomerOrder[]>('/orders/my'),
+      ]);
+      setNotifications(Array.isArray(notifRes) ? notifRes : []);
+      setTickets(Array.isArray(ticketRes) ? ticketRes : []);
+      setRecentOrders(Array.isArray(ordersRes) ? ordersRes.slice(0, 25) : []);
+      await refreshUnreadCount();
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'Failed to load help & notifications',
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [session, refreshUnreadCount]);
 
   useEffect(() => {
-    void loadAll();
-  }, [session]);
+    void loadData();
+  }, [loadData]);
 
-  if (!session) {
-    return (
-      <div className="rounded-2xl border border-stone-200 bg-white p-6 text-center">
-        <p className="text-sm text-stone-600">Sign in to view notifications & support.</p>
-        <Link
-          to="/account"
-          className="mt-3 inline-block rounded-xl bg-emerald-800 px-4 py-2 text-xs font-bold text-white"
-        >
-          Sign In
-        </Link>
-      </div>
-    );
-  }
-
-  const handleMarkRead = async (id: string) => {
-    await apiFetch(`/notifications/${id}/read`, { method: 'PATCH' });
-    setNotifications((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, isRead: true } : n)),
-    );
+  const markNotificationRead = async (id: string) => {
+    try {
+      await apiFetch(`/notifications/${id}/read`, { method: 'PATCH', body: '{}' });
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === id ? { ...n, isRead: true } : n)),
+      );
+      await refreshUnreadCount();
+    } catch {
+      // Ignore transient mark-read failure
+    }
   };
 
-  const handleCreateTicket = async (e: React.FormEvent) => {
+  const handleSubmitTicket = async (e: React.FormEvent) => {
     e.preventDefault();
-    await apiFetch('/support/tickets', {
-      method: 'POST',
-      body: JSON.stringify({ category, subject, description }),
-    });
-    setSubject('');
-    setDescription('');
-    setStatusMsg('Support ticket submitted. Our admin team will respond shortly.');
-    await loadAll();
+    setSubmitting(true);
+    setError('');
+    setSuccessMessage('');
+    try {
+      await apiFetch('/support/tickets', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(orderId ? { orderId } : {}),
+          category,
+          subject: subject.trim(),
+          description: description.trim(),
+        }),
+      });
+      setOrderId('');
+      setSubject('');
+      setDescription('');
+      setSuccessMessage('Support ticket submitted! We will update you here shortly.');
+      await loadData();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not submit ticket');
+    } finally {
+      setSubmitting(false);
+    }
   };
+
+  const unreadCount = notifications.filter((n) => !n.isRead).length;
 
   return (
-    <div className="space-y-6 pb-20">
-      <section className="space-y-2">
-        <div className="flex items-center gap-2 text-base font-extrabold text-stone-900">
-          <Bell className="h-4 w-4 text-emerald-700" />
-          Notifications
-        </div>
-        {notifications.length === 0 ? (
-          <p className="rounded-xl bg-white p-4 text-xs text-stone-500">
-            No notifications yet.
-          </p>
-        ) : (
-          notifications.map((n) => (
-            <div
-              key={n.id}
-              onClick={() => !n.isRead && void handleMarkRead(n.id)}
-              className={`cursor-pointer rounded-xl border p-3 ${
-                n.isRead
-                  ? 'border-stone-200 bg-white'
-                  : 'border-emerald-300 bg-emerald-50/60'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-stone-900">{n.title}</span>
-                {!n.isRead && (
-                  <span className="h-2 w-2 rounded-full bg-emerald-600" />
-                )}
-              </div>
-              <p className="mt-1 text-xs text-stone-600">{n.body}</p>
+    <div className="space-y-6">
+      {/* Header Banner */}
+      <section className="bg-[#0B5D3B] px-4 pt-5 pb-6 text-white md:rounded-3xl md:px-7 md:py-7">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#F3C64F] text-[#0B5D3B]">
+              <LifeBuoy className="h-6 w-6" />
             </div>
-          ))
-        )}
+            <div>
+              <h1 className="text-2xl font-extrabold tracking-tight md:text-3xl">
+                Help & Support
+              </h1>
+              <p className="mt-0.5 text-xs text-emerald-100 md:text-sm">
+                Quick answers, live pickup updates, and direct support for every order.
+              </p>
+            </div>
+          </div>
+          {session && (
+            <div className="flex items-center gap-2 rounded-full bg-white/10 px-3.5 py-1.5 text-xs font-bold">
+              <Bell className="h-3.5 w-3.5 text-[#F3C64F]" />
+              <span>{unreadCount} unread updates</span>
+            </div>
+          )}
+        </div>
       </section>
 
-      <section className="space-y-3 rounded-2xl border border-stone-200 bg-white p-4">
-        <div className="flex items-center gap-2 text-base font-extrabold text-stone-900">
-          <LifeBuoy className="h-4 w-4 text-amber-600" />
-          Help & Support
+      {error && (
+        <div className="mx-4 flex items-start gap-2 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700 md:mx-0">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{error}</span>
         </div>
-        {statusMsg && (
-          <div className="rounded-lg bg-emerald-50 p-2 text-xs text-emerald-800">
-            {statusMsg}
-          </div>
-        )}
-        <form onSubmit={handleCreateTicket} className="space-y-2.5 text-xs">
-          <select
-            value={category}
-            onChange={(e) => setCategory(e.target.value)}
-            className="w-full rounded-xl border border-stone-300 p-2"
-          >
-            {TICKET_CATEGORIES.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-          <input
-            required
-            minLength={4}
-            value={subject}
-            onChange={(e) => setSubject(e.target.value)}
-            placeholder="Subject"
-            className="w-full rounded-xl border border-stone-300 p-2"
-          />
-          <textarea
-            required
-            minLength={10}
-            rows={3}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Describe your order or quality issue..."
-            className="w-full rounded-xl border border-stone-300 p-2"
-          />
-          <button
-            type="submit"
-            className="w-full rounded-xl bg-emerald-800 py-2 font-bold text-white"
-          >
-            Submit Support Ticket
-          </button>
-        </form>
+      )}
 
-        {tickets.length > 0 && (
-          <div className="space-y-2 border-t border-stone-100 pt-3">
-            <div className="text-xs font-bold text-stone-600">Your Tickets</div>
-            {tickets.map((t) => (
-              <div key={t.id} className="rounded-xl bg-stone-50 p-2.5 text-xs">
-                <div className="flex justify-between font-bold">
-                  <span>{t.subject}</span>
-                  <span className="text-emerald-800">{t.status}</span>
+      {successMessage && (
+        <div className="mx-4 flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-[#0B5D3B] md:mx-0">
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
+          <span>{successMessage}</span>
+        </div>
+      )}
+
+      <div className="grid gap-6 px-4 md:px-0 lg:grid-cols-12">
+        {/* Left Column: Quick Answers + Contact + New Ticket */}
+        <div className="space-y-5 lg:col-span-5">
+          {/* FAQs */}
+          <div className="rounded-3xl border border-[#E6DFD1] bg-white p-5 shadow-xs">
+            <div className="mb-3 flex items-center gap-2">
+              <HelpCircle className="h-4 w-4 text-[#0B5D3B]" />
+              <h2 className="text-sm font-extrabold uppercase tracking-wider text-[#0B5D3B]">
+                Frequently Asked Questions
+              </h2>
+            </div>
+            <div className="divide-y divide-[#EFE8DA]">
+              {faqs.map((item, idx) => {
+                const isOpen = openFaq === idx;
+                return (
+                  <div key={item.q} className="py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setOpenFaq(isOpen ? -1 : idx)}
+                      className="flex w-full items-center justify-between gap-2 text-left text-xs font-extrabold text-[#18221D]"
+                    >
+                      <span>{item.q}</span>
+                      {isOpen ? (
+                        <ChevronUp className="h-4 w-4 shrink-0 text-[#5E6B63]" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4 shrink-0 text-[#5E6B63]" />
+                      )}
+                    </button>
+                    {isOpen && (
+                      <p className="mt-1.5 text-xs leading-relaxed text-[#5E6B63]">
+                        {item.a}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Grievance Officer */}
+          <div className="rounded-3xl border border-[#CBE2D2] bg-[#EFF7F1] p-5">
+            <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-[#0B5D3B]">
+              <ShieldCheck className="h-4 w-4" />
+              <span>Grievance & Compliance Desk</span>
+            </div>
+            <div className="mt-2.5 space-y-1 text-xs text-[#223A2E]">
+              <div className="font-extrabold">
+                {publicConfig?.grievanceOfficer?.name ?? 'Dezzlr Grievance Officer'}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Mail className="h-3.5 w-3.5 text-[#0B5D3B]" />
+                <span>
+                  {publicConfig?.grievanceOfficer?.email ?? 'grievance@dezzlr.in'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Phone className="h-3.5 w-3.5 text-[#0B5D3B]" />
+                <span>
+                  {publicConfig?.grievanceOfficer?.phone ?? '+91-80000-00000'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Submit Support Ticket */}
+          {session ? (
+            <form
+              onSubmit={(e) => void handleSubmitTicket(e)}
+              className="space-y-3.5 rounded-3xl border border-[#E6DFD1] bg-white p-5 shadow-xs"
+            >
+              <div className="flex items-center gap-2">
+                <MessageSquare className="h-4 w-4 text-[#0B5D3B]" />
+                <h2 className="text-base font-extrabold text-[#18221D]">
+                  Open a Support Ticket
+                </h2>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
+                  Related Order (optional)
+                </label>
+                <select
+                  value={orderId}
+                  onChange={(e) => setOrderId(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2 text-xs font-semibold text-[#18221D]"
+                >
+                  <option value="">General question (no specific order)</option>
+                  {recentOrders.map((ord) => (
+                    <option key={ord.id} value={ord.id}>
+                      {ord.orderNumber} · {ord.businessName} ({ord.status})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
+                  Category
+                </label>
+                <select
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value as TicketCategory)}
+                  className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2 text-xs font-semibold text-[#18221D]"
+                >
+                  {TICKET_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {CATEGORY_LABELS[cat]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
+                  Subject
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={4}
+                  maxLength={160}
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value)}
+                  placeholder="Short summary (at least 4 characters)"
+                  className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2 text-xs font-semibold text-[#18221D]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
+                  Details
+                </label>
+                <textarea
+                  rows={4}
+                  required
+                  minLength={10}
+                  maxLength={2000}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="Tell us what happened (minimum 10 characters)..."
+                  className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2 text-xs text-[#18221D]"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full rounded-2xl bg-[#0B5D3B] px-5 py-3 text-xs font-extrabold text-white transition hover:bg-[#094C30] disabled:opacity-50"
+              >
+                {submitting ? 'Submitting ticket...' : 'Send Support Request'}
+              </button>
+            </form>
+          ) : (
+            <div className="rounded-3xl border border-[#E6DFD1] bg-white p-6 text-center shadow-xs">
+              <p className="text-xs font-semibold text-[#5E6B63]">
+                Sign in to contact support about a specific order or read counter alerts.
+              </p>
+              <Link
+                to="/account"
+                className="mt-3 inline-flex rounded-2xl bg-[#0B5D3B] px-5 py-2.5 text-xs font-extrabold text-white hover:bg-[#094C30]"
+              >
+                Sign In / Register
+              </Link>
+            </div>
+          )}
+        </div>
+
+        {/* Right Column: Notifications + Tickets History */}
+        <div className="space-y-5 lg:col-span-7">
+          {session && (
+            <>
+              {/* Notifications */}
+              <div className="rounded-3xl border border-[#E6DFD1] bg-white p-5 shadow-xs">
+                <div className="mb-3 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Bell className="h-4 w-4 text-[#0B5D3B]" />
+                    <h2 className="text-base font-extrabold text-[#18221D]">
+                      Updates & Counter Alerts
+                    </h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadData()}
+                    disabled={loading}
+                    className="rounded-full bg-[#FBF9F4] px-3 py-1 text-[11px] font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
+                  >
+                    Refresh
+                  </button>
                 </div>
-                <p className="mt-1 text-stone-600">{t.description}</p>
-                {t.resolutionNotes && (
-                  <p className="mt-1 font-medium text-emerald-900">
-                    Resolution: {t.resolutionNotes}
+
+                {notifications.length === 0 ? (
+                  <p className="rounded-2xl bg-[#FBF9F4] p-4 text-xs text-[#5E6B63]">
+                    No notifications yet. Follow a bakery with the bell icon on Tonight to
+                    hear when fresh batches go live!
                   </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {notifications.map((notif) => (
+                      <div
+                        key={notif.id}
+                        className={`flex items-start justify-between gap-3 rounded-2xl border p-3.5 ${
+                          notif.isRead
+                            ? 'border-[#EFE8DA] bg-[#FBF9F4]'
+                            : 'border-[#B9DEC5] bg-[#EFF7F1]'
+                        }`}
+                      >
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-extrabold text-[#18221D]">
+                              {notif.title}
+                            </span>
+                            {!notif.isRead && (
+                              <span className="rounded-full bg-[#C85A32] px-2 py-0.5 text-[10px] font-extrabold text-white">
+                                New
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-[#4F5B54]">{notif.body}</p>
+                          <div className="text-[10px] text-[#6E7A72]">
+                            {new Date(notif.createdAt).toLocaleString()}
+                          </div>
+                        </div>
+                        {!notif.isRead && (
+                          <button
+                            type="button"
+                            onClick={() => void markNotificationRead(notif.id)}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[#CBE2D2] bg-white px-2.5 py-1 text-[11px] font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
+                          >
+                            <Check className="h-3 w-3" /> Read
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
-            ))}
-          </div>
-        )}
-      </section>
+
+              {/* Support Tickets List */}
+              <div className="rounded-3xl border border-[#E6DFD1] bg-white p-5 shadow-xs">
+                <h2 className="mb-3 text-base font-extrabold text-[#18221D]">
+                  Your Support Tickets ({tickets.length})
+                </h2>
+                {tickets.length === 0 ? (
+                  <p className="rounded-2xl bg-[#FBF9F4] p-4 text-xs text-[#5E6B63]">
+                    No support tickets filed yet.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {tickets.map((ticket) => (
+                      <div
+                        key={ticket.id}
+                        className="space-y-1.5 rounded-2xl border border-[#EFE8DA] bg-[#FBF9F4] p-3.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold text-[#18221D]">
+                            {ticket.subject}
+                          </span>
+                          <span className="rounded-full bg-[#E3F2EA] px-2.5 py-0.5 text-[10px] font-extrabold text-[#0B5D3B]">
+                            {ticket.status}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold text-[#5E6B63]">
+                          <span>
+                            {CATEGORY_LABELS[ticket.category as TicketCategory] ??
+                              ticket.category}
+                          </span>
+                          <span>·</span>
+                          <span>{new Date(ticket.createdAt).toLocaleDateString()}</span>
+                        </div>
+                        <p className="text-xs text-[#3D4B43]">{ticket.description}</p>
+                        {ticket.resolutionNotes && (
+                          <div className="rounded-xl bg-[#EFF7F1] p-2 text-[11px] font-semibold text-[#0B5D3B]">
+                            Team reply: {ticket.resolutionNotes}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
