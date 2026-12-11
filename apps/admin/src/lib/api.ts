@@ -1,3 +1,5 @@
+import { createWebSessionCoordinator } from '@dezzlr/shared';
+
 export interface AdminSession {
   accessToken: string;
   user: {
@@ -8,20 +10,21 @@ export interface AdminSession {
   };
 }
 
-let memorySession: AdminSession | null = null;
-let sessionListener: ((s: AdminSession | null) => void) | null = null;
+const sessionCoordinator = createWebSessionCoordinator<AdminSession>({
+  surface: 'admin',
+  allowedRoles: ['ADMIN'],
+});
 
 export function bindAdminSessionListener(cb: (s: AdminSession | null) => void) {
-  sessionListener = cb;
+  sessionCoordinator.bindListener(cb);
 }
 
 export function getAdminSession(): AdminSession | null {
-  return memorySession;
+  return sessionCoordinator.getSession();
 }
 
 export function setAdminSession(s: AdminSession | null): void {
-  memorySession = s;
-  sessionListener?.(s);
+  sessionCoordinator.setSession(s);
 }
 
 export class ApiError extends Error {
@@ -34,28 +37,10 @@ export class ApiError extends Error {
   }
 }
 
-export async function refreshAdminCookie(): Promise<AdminSession | null> {
-  try {
-    const res = await fetch('/api/v1/auth/refresh', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-    });
-    if (!res.ok) {
-      setAdminSession(null);
-      return null;
-    }
-    const data = (await res.json()) as AdminSession;
-    if (data.user.role !== 'ADMIN') {
-      setAdminSession(null);
-      return null;
-    }
-    setAdminSession(data);
-    return data;
-  } catch {
-    return null;
-  }
+export async function refreshAdminCookie(
+  failedAccessToken?: string,
+): Promise<AdminSession | null> {
+  return sessionCoordinator.refresh(failedAccessToken);
 }
 
 export async function logoutAdminSession(): Promise<void> {
@@ -63,7 +48,10 @@ export async function logoutAdminSession(): Promise<void> {
     await fetch('/api/v1/auth/logout', {
       method: 'POST',
       credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Client-Surface': 'admin',
+      },
       body: JSON.stringify({}),
     });
   } catch {
@@ -77,7 +65,8 @@ export async function apiFetch<T>(
   options: RequestInit & { auth?: boolean } = {},
 ): Promise<T> {
   const { auth = true, headers, ...rest } = options;
-  let session = auth ? memorySession : null;
+  let session = auth ? getAdminSession() : null;
+  const usedToken = session?.accessToken;
 
   const exec = async (token?: string) =>
     fetch(`/api/v1${path}`, {
@@ -85,14 +74,15 @@ export async function apiFetch<T>(
       credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
+        'X-Client-Surface': 'admin',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...headers,
       },
     });
 
-  let res = await exec(session?.accessToken);
+  let res = await exec(usedToken);
   if (res.status === 401 && auth) {
-    const refreshed = await refreshAdminCookie();
+    const refreshed = await refreshAdminCookie(usedToken);
     if (refreshed) {
       session = refreshed;
       res = await exec(refreshed.accessToken);
@@ -112,17 +102,21 @@ export async function apiFetch<T>(
 }
 
 export async function fetchProtectedBlob(path: string): Promise<Blob> {
-  let session = memorySession;
+  let session = getAdminSession();
+  const usedToken = session?.accessToken;
   const exec = (token?: string) =>
     fetch(`/api/v1${path}`, {
       method: 'GET',
       credentials: 'include',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: {
+        'X-Client-Surface': 'admin',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
     });
 
-  let res = await exec(session?.accessToken);
+  let res = await exec(usedToken);
   if (res.status === 401) {
-    const refreshed = await refreshAdminCookie();
+    const refreshed = await refreshAdminCookie(usedToken);
     if (refreshed) {
       session = refreshed;
       res = await exec(refreshed.accessToken);

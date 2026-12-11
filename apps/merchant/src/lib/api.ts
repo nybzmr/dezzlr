@@ -1,3 +1,5 @@
+import { createWebSessionCoordinator } from '@dezzlr/shared';
+
 export interface MerchantSession {
   accessToken: string;
   user: {
@@ -10,22 +12,23 @@ export interface MerchantSession {
   };
 }
 
-let memorySession: MerchantSession | null = null;
-let sessionListener: ((s: MerchantSession | null) => void) | null = null;
+const sessionCoordinator = createWebSessionCoordinator<MerchantSession>({
+  surface: 'merchant',
+  allowedRoles: ['MERCHANT_OWNER', 'MERCHANT_STAFF'],
+});
 
 export function bindMerchantSessionListener(
   cb: (s: MerchantSession | null) => void,
 ) {
-  sessionListener = cb;
+  sessionCoordinator.bindListener(cb);
 }
 
 export function getMerchantSession(): MerchantSession | null {
-  return memorySession;
+  return sessionCoordinator.getSession();
 }
 
 export function setMerchantSession(s: MerchantSession | null): void {
-  memorySession = s;
-  sessionListener?.(s);
+  sessionCoordinator.setSession(s);
 }
 
 export class ApiError extends Error {
@@ -38,28 +41,10 @@ export class ApiError extends Error {
   }
 }
 
-export async function refreshMerchantCookie(): Promise<MerchantSession | null> {
-  try {
-    const res = await fetch('/api/v1/auth/refresh', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-    });
-    if (!res.ok) {
-      setMerchantSession(null);
-      return null;
-    }
-    const data = (await res.json()) as MerchantSession;
-    if (!['MERCHANT_OWNER', 'MERCHANT_STAFF'].includes(data.user.role)) {
-      setMerchantSession(null);
-      return null;
-    }
-    setMerchantSession(data);
-    return data;
-  } catch {
-    return null;
-  }
+export async function refreshMerchantCookie(
+  failedAccessToken?: string,
+): Promise<MerchantSession | null> {
+  return sessionCoordinator.refresh(failedAccessToken);
 }
 
 export async function logoutMerchantSession(): Promise<void> {
@@ -67,7 +52,10 @@ export async function logoutMerchantSession(): Promise<void> {
     await fetch('/api/v1/auth/logout', {
       method: 'POST',
       credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Client-Surface': 'merchant',
+      },
       body: JSON.stringify({}),
     });
   } catch {
@@ -81,7 +69,8 @@ export async function apiFetch<T>(
   options: RequestInit & { auth?: boolean } = {},
 ): Promise<T> {
   const { auth = true, headers, ...rest } = options;
-  let session = auth ? memorySession : null;
+  let session = auth ? getMerchantSession() : null;
+  const usedToken = session?.accessToken;
 
   const exec = async (token?: string) =>
     fetch(`/api/v1${path}`, {
@@ -89,14 +78,15 @@ export async function apiFetch<T>(
       credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
+        'X-Client-Surface': 'merchant',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...headers,
       },
     });
 
-  let res = await exec(session?.accessToken);
+  let res = await exec(usedToken);
   if (res.status === 401 && auth) {
-    const refreshed = await refreshMerchantCookie();
+    const refreshed = await refreshMerchantCookie(usedToken);
     if (refreshed) {
       session = refreshed;
       res = await exec(refreshed.accessToken);
@@ -119,18 +109,22 @@ export async function apiUploadFormData<T>(
   path: string,
   formData: FormData,
 ): Promise<T> {
-  let session = memorySession;
+  let session = getMerchantSession();
+  const usedToken = session?.accessToken;
   const exec = (token?: string) =>
     fetch(`/api/v1${path}`, {
       method: 'POST',
       credentials: 'include',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: {
+        'X-Client-Surface': 'merchant',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
       body: formData,
     });
 
-  let res = await exec(session?.accessToken);
+  let res = await exec(usedToken);
   if (res.status === 401) {
-    const refreshed = await refreshMerchantCookie();
+    const refreshed = await refreshMerchantCookie(usedToken);
     if (refreshed) {
       session = refreshed;
       res = await exec(refreshed.accessToken);
@@ -150,17 +144,21 @@ export async function apiUploadFormData<T>(
 }
 
 export async function fetchProtectedBlob(path: string): Promise<Blob> {
-  let session = memorySession;
+  let session = getMerchantSession();
+  const usedToken = session?.accessToken;
   const exec = (token?: string) =>
     fetch(`/api/v1${path}`, {
       method: 'GET',
       credentials: 'include',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: {
+        'X-Client-Surface': 'merchant',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
     });
 
-  let res = await exec(session?.accessToken);
+  let res = await exec(usedToken);
   if (res.status === 401) {
-    const refreshed = await refreshMerchantCookie();
+    const refreshed = await refreshMerchantCookie(usedToken);
     if (refreshed) {
       session = refreshed;
       res = await exec(refreshed.accessToken);

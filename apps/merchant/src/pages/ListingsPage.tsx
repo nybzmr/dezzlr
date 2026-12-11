@@ -3,9 +3,13 @@ import { Pause, Play, Plus, Trash2, X } from 'lucide-react';
 import {
   ALLERGENS,
   DIETARY_TAGS,
+  DIETARY_TYPES,
+  DietaryType,
   formatInr,
   LISTING_CATEGORIES,
+  LISTING_TYPE_LABELS,
   LISTING_TYPES,
+  ListingType,
 } from '@dezzlr/shared';
 import { ApiError, apiFetch } from '../lib/api';
 
@@ -17,6 +21,8 @@ interface MerchantListing {
   description: string;
   category: string;
   listingType: string;
+  dietaryType?: DietaryType;
+  portionLabel?: string | null;
   imageUrl: string;
   originalPricePaise: number;
   discountedPricePaise: number;
@@ -56,7 +62,9 @@ export function ListingsPage({
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState('BAKERY');
-  const [listingType, setListingType] = useState('ITEM');
+  const [listingType, setListingType] = useState<ListingType>('PASTRY');
+  const [dietaryType, setDietaryType] = useState<DietaryType>('VEG');
+  const [portionLabel, setPortionLabel] = useState('');
   const [imageUrl, setImageUrl] = useState('/assets/food-bakery.svg');
   const [originalRupees, setOriginalRupees] = useState(320);
   const [discountedRupees, setDiscountedRupees] = useState(149);
@@ -102,6 +110,35 @@ export function ListingsPage({
     );
   };
 
+  const handleDietaryTypeSelect = (next: DietaryType) => {
+    setDietaryType(next);
+    if (next === 'VEG') {
+      setAllergens((prev) => prev.filter((a) => a !== 'EGGS'));
+      setDietaryTags((prev) => {
+        const cleaned = prev.filter((t) => t !== 'EGG' && t !== 'NON_VEG');
+        return cleaned.length > 0 ? cleaned : ['VEG'];
+      });
+    } else if (next === 'EGG') {
+      setAllergens((prev) => {
+        const cleaned = prev.filter((a) => a !== 'NONE');
+        return cleaned.includes('EGGS') ? cleaned : [...cleaned, 'EGGS'];
+      });
+      setDietaryTags((prev) => {
+        const cleaned = prev.filter(
+          (t) => t !== 'VEG' && t !== 'VEGAN' && t !== 'JAIN' && t !== 'NON_VEG',
+        );
+        return cleaned.includes('EGG') ? cleaned : ['EGG', ...cleaned];
+      });
+    } else {
+      setDietaryTags((prev) => {
+        const cleaned = prev.filter(
+          (t) => t !== 'VEG' && t !== 'VEGAN' && t !== 'JAIN' && t !== 'EGG',
+        );
+        return cleaned.includes('NON_VEG') ? cleaned : ['NON_VEG', ...cleaned];
+      });
+    }
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -116,6 +153,8 @@ export function ListingsPage({
           description,
           category,
           listingType,
+          dietaryType,
+          portionLabel: portionLabel.trim() || undefined,
           imageUrl,
           originalPricePaise: Math.round(originalRupees * 100),
           discountedPricePaise: Math.round(discountedRupees * 100),
@@ -180,10 +219,10 @@ export function ListingsPage({
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-lg font-extrabold text-stone-900">
-            Surplus Food Listings
+            Itemized Surplus Listings
           </h2>
           <p className="text-xs text-stone-500">
-            Publish exact products or surprise bags with food safety & allergen tags.
+            Specify exact pastries, cakes, breads, or meals with mandatory Veg / Egg / Non-Veg clarity. No surprise bags.
           </p>
         </div>
         <button
@@ -206,7 +245,7 @@ export function ListingsPage({
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
         {listings.map((item) => (
           <div
             key={item.id}
@@ -216,13 +255,37 @@ export function ListingsPage({
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <span className="text-[11px] font-bold text-emerald-800">
-                    {item.locationName} · {item.category} · {item.listingType}
+                    {item.locationName} · {item.category} ·{' '}
+                    {LISTING_TYPE_LABELS[item.listingType as ListingType] ??
+                      item.listingType}
                   </span>
                   <h3 className="text-base font-bold text-stone-900">{item.title}</h3>
+                  {item.portionLabel && (
+                    <div className="text-[11px] font-medium text-stone-500">
+                      {item.portionLabel}
+                    </div>
+                  )}
                 </div>
-                <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-[11px] font-bold">
-                  {item.status}
-                </span>
+                <div className="flex flex-col items-end gap-1">
+                  <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-[11px] font-bold">
+                    {item.status}
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                      item.dietaryType === 'EGG'
+                        ? 'bg-amber-100 text-amber-900'
+                        : item.dietaryType === 'NON_VEG'
+                          ? 'bg-red-100 text-red-800'
+                          : 'bg-emerald-100 text-emerald-900'
+                    }`}
+                  >
+                    {item.dietaryType === 'EGG'
+                      ? 'Contains Egg'
+                      : item.dietaryType === 'NON_VEG'
+                        ? 'Non-Veg'
+                        : 'Veg (Eggless)'}
+                  </span>
+                </div>
               </div>
 
               <div className="mt-2 flex items-center gap-3 text-sm">
@@ -352,16 +415,56 @@ export function ListingsPage({
                 </select>
                 <select
                   value={listingType}
-                  onChange={(e) => setListingType(e.target.value)}
+                  onChange={(e) => setListingType(e.target.value as ListingType)}
                   className="rounded-xl border border-stone-300 p-2"
                 >
                   {LISTING_TYPES.map((t) => (
                     <option key={t} value={t}>
-                      {t}
+                      {LISTING_TYPE_LABELS[t] ?? t}
                     </option>
                   ))}
                 </select>
               </div>
+
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3">
+                <div className="font-extrabold text-emerald-950">
+                  Veg / Egg / Non-Veg Classification (Mandatory for Bakeries)
+                </div>
+                <div className="mt-2 grid grid-cols-3 gap-2">
+                  {DIETARY_TYPES.map((dt) => {
+                    const active = dietaryType === dt;
+                    return (
+                      <button
+                        key={dt}
+                        type="button"
+                        onClick={() => handleDietaryTypeSelect(dt)}
+                        className={`rounded-xl border px-3 py-2 text-xs font-extrabold transition ${
+                          active
+                            ? dt === 'EGG'
+                              ? 'border-amber-600 bg-amber-100 text-amber-950'
+                              : dt === 'NON_VEG'
+                                ? 'border-red-700 bg-red-100 text-red-900'
+                                : 'border-emerald-700 bg-emerald-700 text-white'
+                            : 'border-stone-300 bg-white text-stone-700'
+                        }`}
+                      >
+                        {dt === 'VEG'
+                          ? 'Veg (Eggless)'
+                          : dt === 'EGG'
+                            ? 'Contains Egg'
+                            : 'Non-Veg'}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <input
+                value={portionLabel}
+                onChange={(e) => setPortionLabel(e.target.value)}
+                placeholder="Exact portion label (e.g. Box of 2 pastries · ~250g)"
+                className="w-full rounded-xl border border-stone-300 p-2.5 text-xs"
+              />
 
               <input
                 required

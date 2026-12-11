@@ -15,7 +15,13 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
-import { formatInr, NoShowDefaultOutcome, TaxMode } from '@dezzlr/shared';
+import {
+  formatInr,
+  LISTING_TYPE_LABELS,
+  ListingType,
+  NoShowDefaultOutcome,
+  TaxMode,
+} from '@dezzlr/shared';
 import {
   AdminSession,
   ApiError,
@@ -320,50 +326,127 @@ export function App() {
     </button>
   );
 
+  const sideNavBtn = (
+    key: TabKey,
+    label: string,
+    Icon: typeof Activity,
+    badgeCount?: number,
+  ) => (
+    <button
+      key={key}
+      type="button"
+      onClick={() => {
+        setMsg('');
+        setErr('');
+        setTab(key);
+      }}
+      className={`flex w-full items-center justify-between gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+        tab === key
+          ? 'bg-[#F6F1E7] text-[#0B5D3B] shadow-xs'
+          : 'text-emerald-100 hover:bg-white/10 hover:text-white'
+      }`}
+    >
+      <span className="inline-flex items-center gap-2">
+        <Icon className="h-4 w-4" />
+        <span>{label}</span>
+      </span>
+      {badgeCount !== undefined && badgeCount > 0 && (
+        <span className="rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-extrabold leading-none text-white">
+          {badgeCount}
+        </span>
+      )}
+    </button>
+  );
+
   return (
-    <div className="min-h-screen bg-stone-50">
-      <header className="border-b border-stone-200 bg-white">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-stone-900 text-amber-400">
+    <div className="min-h-screen bg-[#F6F1E7] lg:flex">
+      {/* Landscape-First Admin Left Sidebar Rail */}
+      <aside className="hidden w-64 shrink-0 flex-col justify-between border-r border-[#082417] bg-[#0F2F20] text-white lg:flex">
+        <div className="space-y-4 p-4">
+          <div className="flex items-center gap-2.5 rounded-2xl bg-white/10 p-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#F3C64F] text-[#0F2F20]">
               <Shield className="h-5 w-5" />
             </div>
-            <div>
-              <div className="text-sm font-extrabold text-stone-900">
-                Dezzlr Admin
-              </div>
-              <div className="text-[11px] text-stone-500">
-                {session.user.email} · Prepaid Marketplace & Payout Governance
+            <div className="min-w-0">
+              <div className="truncate text-sm font-extrabold">Dezzlr Admin</div>
+              <div className="truncate text-[11px] text-emerald-100/80">
+                {session.user.email}
               </div>
             </div>
           </div>
 
-          <nav className="flex flex-wrap items-center gap-1">
-            {navBtn('overview', 'Analytics', Activity)}
-            {navBtn('payouts', 'Payouts', IndianRupee)}
-            {navBtn('disputes', 'Disputes', Scale, openDisputesCount)}
-            {navBtn('merchants', 'Merchants', Store)}
-            {navBtn('finance', 'Finance', Wallet)}
-            {navBtn('jobs', 'Jobs', AlertOctagon, deadLetterCount)}
-            {navBtn('listings', 'Moderation', Package)}
-            {navBtn('orders', 'Orders & Refunds', ClipboardList)}
-            {navBtn('incidents', 'Food Safety', ShieldAlert)}
-            {navBtn('tickets', 'Support Desk', Ticket)}
-            {navBtn('users', 'Users', Users)}
-            {navBtn('settings', 'Settings', Sliders)}
-            {navBtn('audit', 'Audit Logs', Shield)}
-            <button
-              type="button"
-              onClick={() => void logoutAdminSession()}
-              className="ml-2 inline-flex items-center gap-1 rounded-xl border border-stone-200 px-3 py-2 text-xs font-semibold text-stone-600"
-            >
-              <LogOut className="h-3.5 w-3.5" /> Logout
-            </button>
+          <nav className="space-y-1">
+            {sideNavBtn('overview', 'Analytics', Activity)}
+            {sideNavBtn('payouts', 'Payouts', IndianRupee)}
+            {sideNavBtn('disputes', 'Disputes', Scale, openDisputesCount)}
+            {sideNavBtn('merchants', 'Merchants', Store)}
+            {sideNavBtn('finance', 'Finance', Wallet)}
+            {sideNavBtn('jobs', 'Jobs', AlertOctagon, deadLetterCount)}
+            {sideNavBtn('listings', 'Moderation', Package)}
+            {sideNavBtn('orders', 'Orders & Refunds', ClipboardList)}
+            {sideNavBtn('incidents', 'Food Safety', ShieldAlert)}
+            {sideNavBtn('tickets', 'Support Desk', Ticket)}
+            {sideNavBtn('users', 'Users', Users)}
+            {sideNavBtn('settings', 'Settings', Sliders)}
+            {sideNavBtn('audit', 'Audit Logs', Shield)}
           </nav>
         </div>
-      </header>
 
-      <main className="mx-auto max-w-7xl space-y-5 p-4">
+        <div className="border-t border-white/10 p-4">
+          <button
+            type="button"
+            onClick={() => void logoutAdminSession()}
+            className="flex w-full items-center gap-2 rounded-xl border border-white/15 px-3 py-2 text-xs font-semibold text-emerald-50 hover:bg-white/10"
+          >
+            <LogOut className="h-3.5 w-3.5" /> Logout
+          </button>
+        </div>
+      </aside>
+
+      <div className="min-w-0 flex-1">
+        {/* Compact Fallback Header for Smaller Screens */}
+        <header className="border-b border-stone-200 bg-white lg:hidden">
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-stone-900 text-amber-400">
+                <Shield className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="text-sm font-extrabold text-stone-900">
+                  Dezzlr Admin
+                </div>
+                <div className="text-[11px] text-stone-500">
+                  {session.user.email} · Prepaid Marketplace & Payout Governance
+                </div>
+              </div>
+            </div>
+
+            <nav className="flex flex-wrap items-center gap-1">
+              {navBtn('overview', 'Analytics', Activity)}
+              {navBtn('payouts', 'Payouts', IndianRupee)}
+              {navBtn('disputes', 'Disputes', Scale, openDisputesCount)}
+              {navBtn('merchants', 'Merchants', Store)}
+              {navBtn('finance', 'Finance', Wallet)}
+              {navBtn('jobs', 'Jobs', AlertOctagon, deadLetterCount)}
+              {navBtn('listings', 'Moderation', Package)}
+              {navBtn('orders', 'Orders & Refunds', ClipboardList)}
+              {navBtn('incidents', 'Food Safety', ShieldAlert)}
+              {navBtn('tickets', 'Support Desk', Ticket)}
+              {navBtn('users', 'Users', Users)}
+              {navBtn('settings', 'Settings', Sliders)}
+              {navBtn('audit', 'Audit Logs', Shield)}
+              <button
+                type="button"
+                onClick={() => void logoutAdminSession()}
+                className="ml-2 inline-flex items-center gap-1 rounded-xl border border-stone-200 px-3 py-2 text-xs font-semibold text-stone-600"
+              >
+                <LogOut className="h-3.5 w-3.5" /> Logout
+              </button>
+            </nav>
+          </div>
+        </header>
+
+        <main className="mx-auto max-w-[1480px] space-y-5 p-4 lg:px-8 lg:py-6">
         {msg && (
           <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-900">
             {msg}
@@ -516,6 +599,7 @@ export function App() {
               <thead className="border-b border-stone-200 text-stone-500">
                 <tr>
                   <th className="py-2 pr-3">Listing</th>
+                  <th className="py-2 pr-3">Type & Diet</th>
                   <th className="py-2 pr-3">Merchant</th>
                   <th className="py-2 pr-3">Food Price</th>
                   <th className="py-2 pr-3">Avail/Res/Coll</th>
@@ -527,6 +611,28 @@ export function App() {
                 {listings.map((l) => (
                   <tr key={l.id}>
                     <td className="py-2.5 pr-3 font-semibold">{l.title}</td>
+                    <td className="py-2.5 pr-3">
+                      <span className="font-semibold">
+                        {LISTING_TYPE_LABELS[l.listingType as ListingType] ??
+                          l.listingType ??
+                          'Item'}
+                      </span>{' '}
+                      <span
+                        className={`ml-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                          l.dietaryType === 'EGG'
+                            ? 'bg-amber-100 text-amber-900'
+                            : l.dietaryType === 'NON_VEG'
+                              ? 'bg-red-100 text-red-800'
+                              : 'bg-emerald-100 text-emerald-900'
+                        }`}
+                      >
+                        {l.dietaryType === 'EGG'
+                          ? 'Egg'
+                          : l.dietaryType === 'NON_VEG'
+                            ? 'Non-Veg'
+                            : 'Veg'}
+                      </span>
+                    </td>
                     <td className="py-2.5 pr-3">
                       {l.businessName} ({l.neighborhood})
                     </td>
@@ -823,6 +929,7 @@ export function App() {
           </div>
         )}
       </main>
+      </div>
     </div>
   );
 }

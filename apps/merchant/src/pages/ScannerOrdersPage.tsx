@@ -270,7 +270,8 @@ export function ScannerOrdersPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+      <div className="xl:col-span-5">
       <div className="rounded-2xl border border-emerald-200 bg-white p-5 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -454,9 +455,11 @@ export function ScannerOrdersPage() {
           </div>
         )}
       </div>
+      </div>
 
       {/* Bookings Table */}
-      <div className="rounded-2xl border border-stone-200 bg-white p-5">
+      <div className="xl:col-span-7">
+      <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-base font-extrabold text-stone-900">
             {t('storeBookingsTitle')}
@@ -562,6 +565,7 @@ export function ScannerOrdersPage() {
             </tbody>
           </table>
         </div>
+      </div>
       </div>
     </div>
   );
