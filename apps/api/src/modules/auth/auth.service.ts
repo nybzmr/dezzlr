@@ -8,6 +8,8 @@ import {
   RegisterCustomerInput,
   RegisterMerchantInput,
   SupportedLocale,
+  UpdateProfileInput,
+  UserDietPreference,
   UserRole,
 } from '@dezzlr/shared';
 import {
@@ -27,7 +29,9 @@ import {
   SqlExecutor,
 } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { ObservabilityService } from '../observability/observability.service';
+import { GoogleTokenVerifier } from './google-token.verifier';
 import { JwtAccessClaims, JwtRefreshClaims } from './auth.types';
 
 export interface AuthTokenResponse {
@@ -41,9 +45,15 @@ export interface AuthTokenResponse {
     phone: string | null;
     phoneVerified: boolean;
     preferredLocale: SupportedLocale;
+    dietPreference: UserDietPreference;
+    preferredCity: string | null;
+    preferredLocalityId: string | null;
+    notificationsEnabled: boolean;
+    referralCode: string | null;
     role: UserRole;
     merchantId: string | null;
     merchantVerificationStatus: string | null;
+    createdAt?: string | Date;
   };
 }
 
@@ -55,7 +65,46 @@ export class AuthService {
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(SMS_PROVIDER) private readonly smsProvider: SmsProvider,
     @Optional() @Inject(ObservabilityService) private readonly obs?: ObservabilityService,
+    @Optional() @Inject(NotificationsService) private readonly notifications?: NotificationsService,
+    @Optional() @Inject(GoogleTokenVerifier) private readonly googleVerifier?: GoogleTokenVerifier,
   ) {}
+
+  private generateReferralCode(userId: string): string {
+    return `DZ${crypto.createHash('sha256').update(userId).digest('hex').slice(0, 8).toUpperCase()}`;
+  }
+
+  private mapSessionUser(row: RowDataPacket): AuthTokenResponse['user'] {
+    return {
+      id: String(row.id),
+      email: String(row.email),
+      fullName: String(row.full_name),
+      phone: row.verified_phone
+        ? String(row.verified_phone)
+        : row.phone
+          ? String(row.phone)
+          : null,
+      phoneVerified: row.verified_phone !== null || row.phone_verified_at !== null,
+      preferredLocale: (row.preferred_locale as SupportedLocale) || 'en',
+      dietPreference: (row.diet_preference as UserDietPreference) || 'ALL',
+      preferredCity: row.preferred_city ? String(row.preferred_city) : null,
+      preferredLocalityId: row.preferred_locality_id
+        ? String(row.preferred_locality_id)
+        : null,
+      notificationsEnabled:
+        row.notifications_enabled === undefined
+          ? true
+          : Boolean(Number(row.notifications_enabled)),
+      referralCode: row.referral_code
+        ? String(row.referral_code)
+        : this.generateReferralCode(String(row.id)),
+      role: row.role as UserRole,
+      merchantId: row.merchant_id ? String(row.merchant_id) : null,
+      merchantVerificationStatus: row.verification_status
+        ? String(row.verification_status)
+        : null,
+      createdAt: row.created_at,
+    };
+  }
 
   private normalizeCustomerPhoneOrThrow(phone: string): string {
     try {
@@ -86,6 +135,7 @@ export class AuthService {
     }
 
     const userId = crypto.randomUUID();
+    const referralCode = this.generateReferralCode(userId);
     const passwordHash = hashPassword(input.password);
     const preferredLocale: SupportedLocale = input.preferredLocale ?? 'en';
     const normalizedPhone = input.phone
@@ -94,9 +144,18 @@ export class AuthService {
 
     return this.db.withTransaction(async (conn) => {
       await conn.execute(
-        `INSERT INTO users (id, email, phone, password_hash, full_name, role, status, preferred_locale)
-         VALUES (?, ?, ?, ?, ?, 'CUSTOMER', 'ACTIVE', ?)`,
-        [userId, email, normalizedPhone, passwordHash, input.fullName, preferredLocale],
+        `INSERT INTO users (id, email, phone, password_hash, full_name, role, status, preferred_locale, diet_preference, preferred_city, preferred_locality_id, notifications_enabled, referral_code)
+         VALUES (?, ?, ?, ?, ?, 'CUSTOMER', 'ACTIVE', ?, 'ALL', ?, 'lakhimpur-sadar', 1, ?)`,
+        [
+          userId,
+          email,
+          normalizedPhone,
+          passwordHash,
+          input.fullName,
+          preferredLocale,
+          this.config.DEFAULT_CITY,
+          referralCode,
+        ],
       );
 
       await this.audit.record(
@@ -120,9 +179,15 @@ export class AuthService {
         phone: normalizedPhone,
         phoneVerified: false,
         preferredLocale,
+        dietPreference: 'ALL',
+        preferredCity: this.config.DEFAULT_CITY,
+        preferredLocalityId: 'lakhimpur-sadar',
+        notificationsEnabled: true,
+        referralCode,
         role: 'CUSTOMER',
         merchantId: null,
         merchantVerificationStatus: null,
+        createdAt: new Date().toISOString(),
       });
     });
   }
@@ -221,9 +286,15 @@ export class AuthService {
         phone: input.phone,
         phoneVerified: false,
         preferredLocale: 'en',
+        dietPreference: 'ALL',
+        preferredCity: input.location.city,
+        preferredLocalityId: null,
+        notificationsEnabled: true,
+        referralCode: this.generateReferralCode(userId),
         role: 'MERCHANT_OWNER',
         merchantId,
         merchantVerificationStatus: 'PENDING',
+        createdAt: new Date().toISOString(),
       });
     });
   }
@@ -231,7 +302,9 @@ export class AuthService {
   async login(input: LoginInput): Promise<AuthTokenResponse> {
     const email = input.email.toLowerCase().trim();
     const rows = await this.db.query<RowDataPacket[]>(
-      `SELECT u.id, u.email, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale, u.password_hash, u.full_name, u.role, u.status,
+      `SELECT u.id, u.email, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale,
+              u.diet_preference, u.preferred_city, u.preferred_locality_id, u.notifications_enabled, u.referral_code,
+              u.password_hash, u.full_name, u.role, u.status, u.created_at,
               COALESCE(m.id, ms.merchant_id) AS merchant_id,
               COALESCE(m.verification_status, m2.verification_status) AS verification_status
        FROM users u
@@ -252,23 +325,7 @@ export class AuthService {
     }
 
     return this.db.withTransaction((conn) =>
-      this.issueTokenPair(conn, {
-        id: String(row.id),
-        email: String(row.email),
-        fullName: String(row.full_name),
-        phone: row.verified_phone
-          ? String(row.verified_phone)
-          : row.phone
-            ? String(row.phone)
-            : null,
-        phoneVerified: row.verified_phone !== null || row.phone_verified_at !== null,
-        preferredLocale: (row.preferred_locale as SupportedLocale) || 'en',
-        role: row.role as UserRole,
-        merchantId: row.merchant_id ? String(row.merchant_id) : null,
-        merchantVerificationStatus: row.verification_status
-          ? String(row.verification_status)
-          : null,
-      }),
+      this.issueTokenPair(conn, this.mapSessionUser(row)),
     );
   }
 
@@ -316,7 +373,9 @@ export class AuthService {
       }
 
       const [userRows] = await conn.query<RowDataPacket[]>(
-        `SELECT u.id, u.email, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale, u.full_name, u.role, u.status,
+        `SELECT u.id, u.email, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale,
+                u.diet_preference, u.preferred_city, u.preferred_locality_id, u.notifications_enabled, u.referral_code,
+                u.full_name, u.role, u.status, u.created_at,
                 COALESCE(m.id, ms.merchant_id) AS merchant_id,
                 COALESCE(m.verification_status, m2.verification_status) AS verification_status
          FROM users u
@@ -334,23 +393,7 @@ export class AuthService {
 
       const nextPair = await this.issueTokenPair(
         conn,
-        {
-          id: String(user.id),
-          email: String(user.email),
-          fullName: String(user.full_name),
-          phone: user.verified_phone
-            ? String(user.verified_phone)
-            : user.phone
-              ? String(user.phone)
-              : null,
-          phoneVerified: user.verified_phone !== null || user.phone_verified_at !== null,
-          preferredLocale: (user.preferred_locale as SupportedLocale) || 'en',
-          role: user.role as UserRole,
-          merchantId: user.merchant_id ? String(user.merchant_id) : null,
-          merchantVerificationStatus: user.verification_status
-            ? String(user.verification_status)
-            : null,
-        },
+        this.mapSessionUser(user),
         String(tokenRow.token_family_id),
       );
 
@@ -611,15 +654,21 @@ export class AuthService {
         `UPDATE users
          SET full_name = 'Deleted user',
              email = ?,
+             google_sub = NULL,
+             avatar_url = NULL,
              phone = NULL,
              verified_phone = NULL,
              phone_verified_at = NULL,
+             preferred_city = NULL,
+             preferred_locality_id = NULL,
+             notifications_enabled = 0,
              password_hash = '!DELETED_ACCOUNT',
              status = 'SUSPENDED'
          WHERE id = ?`,
         [anonymizedEmail, userId],
       );
 
+      await conn.execute('DELETE FROM user_favorites WHERE user_id = ?', [userId]);
       await conn.execute('DELETE FROM push_tokens WHERE user_id = ?', [userId]);
       await conn.execute(
         'DELETE FROM phone_verification_otps WHERE user_id = ?',
@@ -647,13 +696,222 @@ export class AuthService {
     });
   }
 
+  async updateProfile(
+    userId: string,
+    input: UpdateProfileInput,
+    meta?: { ip?: string; requestId?: string },
+  ) {
+    await this.db.withTransaction(async (conn) => {
+      const [rows] = await conn.query<RowDataPacket[]>(
+        'SELECT id, email, full_name, preferred_locale, diet_preference, preferred_city, preferred_locality_id, notifications_enabled FROM users WHERE id = ? LIMIT 1 FOR UPDATE',
+        [userId],
+      );
+      const current = rows[0];
+      if (!current) {
+        throw Errors.notFound('USER_NOT_FOUND', 'User not found');
+      }
+
+      const nextEmail =
+        input.email !== undefined
+          ? input.email.toLowerCase().trim()
+          : String(current.email);
+      if (nextEmail !== String(current.email)) {
+        const [dup] = await conn.query<RowDataPacket[]>(
+          'SELECT id FROM users WHERE email = ? AND id <> ? LIMIT 1 FOR UPDATE',
+          [nextEmail, userId],
+        );
+        if (dup.length > 0) {
+          throw Errors.conflict('EMAIL_EXISTS', 'An account with this email already exists');
+        }
+      }
+
+      const nextFullName =
+        input.fullName !== undefined ? input.fullName.trim() : String(current.full_name);
+      const nextLocale =
+        input.preferredLocale !== undefined
+          ? input.preferredLocale
+          : String(current.preferred_locale || 'en');
+      const nextDiet =
+        input.dietPreference !== undefined
+          ? input.dietPreference
+          : String(current.diet_preference || 'ALL');
+      const nextCity =
+        input.preferredCity !== undefined
+          ? input.preferredCity
+          : current.preferred_city
+            ? String(current.preferred_city)
+            : null;
+      const nextLocalityId =
+        input.preferredLocalityId !== undefined
+          ? input.preferredLocalityId
+          : current.preferred_locality_id
+            ? String(current.preferred_locality_id)
+            : null;
+      const nextNotifications =
+        input.notificationsEnabled !== undefined
+          ? input.notificationsEnabled
+            ? 1
+            : 0
+          : Number(current.notifications_enabled ?? 1);
+
+      await conn.execute(
+        `UPDATE users
+         SET full_name = ?,
+             email = ?,
+             preferred_locale = ?,
+             diet_preference = ?,
+             preferred_city = ?,
+             preferred_locality_id = ?,
+             notifications_enabled = ?
+         WHERE id = ?`,
+        [
+          nextFullName,
+          nextEmail,
+          nextLocale,
+          nextDiet,
+          nextCity,
+          nextLocalityId,
+          nextNotifications,
+          userId,
+        ],
+      );
+
+      await this.audit.record(
+        {
+          actorUserId: userId,
+          actorRole: 'CUSTOMER',
+          action: 'USER_PROFILE_UPDATED',
+          entityType: 'user',
+          entityId: userId,
+          after: {
+            fullName: nextFullName,
+            email: nextEmail,
+            preferredLocale: nextLocale,
+            dietPreference: nextDiet,
+            preferredCity: nextCity,
+            preferredLocalityId: nextLocalityId,
+            notificationsEnabled: Boolean(nextNotifications),
+          },
+          ipAddress: meta?.ip,
+          requestId: meta?.requestId,
+        },
+        conn,
+      );
+    });
+
+    return this.getProfile(userId);
+  }
+
+  async redeemReferralCode(
+    userId: string,
+    code: string,
+    meta?: { ip?: string; requestId?: string },
+  ) {
+    const cleanCode = code.trim().toUpperCase();
+    return this.db.withTransaction(async (conn) => {
+      const [userRows] = await conn.query<RowDataPacket[]>(
+        'SELECT id, full_name, referred_by_user_id FROM users WHERE id = ? LIMIT 1 FOR UPDATE',
+        [userId],
+      );
+      const user = userRows[0];
+      if (!user) {
+        throw Errors.notFound('USER_NOT_FOUND', 'User not found');
+      }
+      if (user.referred_by_user_id) {
+        throw Errors.conflict(
+          'REFERRAL_ALREADY_APPLIED',
+          'You have already applied an invite code to your account',
+        );
+      }
+
+      const [orderRows] = await conn.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS cnt
+         FROM orders
+         WHERE customer_id = ?
+           AND status IN ('CONFIRMED', 'COLLECTED', 'NO_SHOW', 'NO_SHOW_FORFEITED')`,
+        [userId],
+      );
+      if (Number(orderRows[0]?.cnt ?? 0) > 0) {
+        throw Errors.conflict(
+          'REFERRAL_BEFORE_FIRST_ORDER_ONLY',
+          'Invite codes can only be added before your first confirmed order',
+        );
+      }
+
+      const [referrerRows] = await conn.query<RowDataPacket[]>(
+        `SELECT id, full_name, status
+         FROM users
+         WHERE UPPER(referral_code) = ?
+         LIMIT 1`,
+        [cleanCode],
+      );
+      const referrer = referrerRows[0];
+      if (!referrer || referrer.status !== 'ACTIVE') {
+        throw Errors.notFound('REFERRAL_NOT_FOUND', 'Invite code not found');
+      }
+      if (String(referrer.id) === userId) {
+        throw Errors.badRequest(
+          'SELF_REFERRAL_FORBIDDEN',
+          'You cannot redeem your own invite code',
+        );
+      }
+
+      const now = new Date();
+      await conn.execute(
+        'UPDATE users SET referred_by_user_id = ?, referred_at = ? WHERE id = ?',
+        [referrer.id, now, userId],
+      );
+
+      const userFirstName = String(user.full_name).trim().split(/\s+/)[0] || 'A friend';
+      const referrerFirstName =
+        String(referrer.full_name).trim().split(/\s+/)[0] || 'Friend';
+
+      await this.notifications?.create(
+        {
+          userId: String(referrer.id),
+          type: 'REFERRAL_ACCEPTED',
+          title: `${userFirstName} accepted your Dezzlr invite`,
+          body: `${userFirstName} joined Dezzlr using your invite code ${cleanCode}.`,
+          metadata: { referredUserId: userId },
+        },
+        conn,
+      );
+
+      await this.audit.record(
+        {
+          actorUserId: userId,
+          actorRole: 'CUSTOMER',
+          action: 'REFERRAL_REDEEMED',
+          entityType: 'user',
+          entityId: userId,
+          after: { code: cleanCode, referrerUserId: referrer.id },
+          ipAddress: meta?.ip,
+          requestId: meta?.requestId,
+        },
+        conn,
+      );
+
+      return {
+        redeemed: true as const,
+        code: cleanCode,
+        referrerFirstName,
+        referredAt: now.toISOString(),
+      };
+    });
+  }
+
   async getProfile(userId: string) {
     const rows = await this.db.query<RowDataPacket[]>(
-      `SELECT u.id, u.email, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale, u.full_name, u.role, u.status, u.created_at,
+      `SELECT u.id, u.email, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale,
+              u.diet_preference, u.preferred_city, u.preferred_locality_id, u.notifications_enabled,
+              u.referral_code, u.referred_by_user_id, u.referred_at,
+              u.full_name, u.role, u.status, u.created_at,
+              ref_u.full_name AS referred_by_name,
               COALESCE(m.id, ms.merchant_id) AS merchant_id,
               COALESCE(m.business_name, m2.business_name) AS business_name,
               COALESCE(m.verification_status, m2.verification_status) AS merchant_verification_status
        FROM users u
+       LEFT JOIN users ref_u ON ref_u.id = u.referred_by_user_id
        LEFT JOIN merchants m ON m.owner_user_id = u.id
        LEFT JOIN merchant_staff ms ON ms.user_id = u.id AND ms.is_active = 1
        LEFT JOIN merchants m2 ON m2.id = ms.merchant_id
@@ -663,21 +921,205 @@ export class AuthService {
     );
     const r = rows[0];
     if (!r) throw Errors.notFound('USER_NOT_FOUND', 'User not found');
+
+    let referralCode = r.referral_code ? String(r.referral_code) : null;
+    if (!referralCode) {
+      referralCode = this.generateReferralCode(userId);
+      await this.db.execute(
+        'UPDATE users SET referral_code = ? WHERE id = ? AND referral_code IS NULL',
+        [referralCode, userId],
+      );
+    }
+
+    const [referralCountRows, orderStatRows, itemStatRows] = await Promise.all([
+      this.db.query<RowDataPacket[]>(
+        'SELECT COUNT(*) AS cnt FROM users WHERE referred_by_user_id = ?',
+        [userId],
+      ),
+      this.db.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS total_orders,
+                SUM(CASE WHEN status = 'COLLECTED' THEN 1 ELSE 0 END) AS collected_orders
+         FROM orders
+         WHERE customer_id = ?`,
+        [userId],
+      ),
+      this.db.query<RowDataPacket[]>(
+        `SELECT COALESCE(SUM(oi.quantity), 0) AS rescued_units,
+                COALESCE(SUM(GREATEST(0, (oi.unit_original_price_paise * oi.quantity) - oi.line_total_paise)), 0) AS saved_paise
+         FROM order_items oi
+         JOIN orders o ON o.id = oi.order_id
+         WHERE o.customer_id = ? AND o.status = 'COLLECTED'`,
+        [userId],
+      ),
+    ]);
+
+    const rescuedUnits = Number(itemStatRows[0]?.rescued_units ?? 0);
+
     return {
-      id: r.id,
-      email: r.email,
+      id: String(r.id),
+      email: String(r.email),
       phone: r.verified_phone ?? r.phone,
       verifiedPhone: r.verified_phone ?? null,
       phoneVerified: r.verified_phone !== null || r.phone_verified_at !== null,
       preferredLocale: (r.preferred_locale as SupportedLocale) || 'en',
-      fullName: r.full_name,
-      role: r.role,
-      status: r.status,
+      dietPreference: (r.diet_preference as UserDietPreference) || 'ALL',
+      preferredCity: r.preferred_city ? String(r.preferred_city) : null,
+      preferredLocalityId: r.preferred_locality_id
+        ? String(r.preferred_locality_id)
+        : null,
+      notificationsEnabled:
+        r.notifications_enabled === undefined
+          ? true
+          : Boolean(Number(r.notifications_enabled)),
+      referralCode,
+      hasRedeemedReferral: Boolean(r.referred_by_user_id),
+      referredByFirstName: r.referred_by_name
+        ? String(r.referred_by_name).trim().split(/\s+/)[0] || null
+        : null,
+      referralCount: Number(referralCountRows[0]?.cnt ?? 0),
+      stats: {
+        totalOrders: Number(orderStatRows[0]?.total_orders ?? 0),
+        collectedOrders: Number(orderStatRows[0]?.collected_orders ?? 0),
+        rescuedUnits,
+        moneySavedPaise: Number(itemStatRows[0]?.saved_paise ?? 0),
+        foodSavedKg: Number((rescuedUnits * 0.65).toFixed(1)),
+        co2AvoidedKg: Number((rescuedUnits * 1.6).toFixed(1)),
+      },
+      fullName: String(r.full_name),
+      role: String(r.role),
+      status: String(r.status),
       merchantId: r.merchant_id ?? null,
       businessName: r.business_name ?? null,
       merchantVerificationStatus: r.merchant_verification_status ?? null,
       createdAt: r.created_at,
     };
+  }
+
+  async signInWithGoogle(
+    idToken: string,
+    meta?: { ip?: string; requestId?: string },
+  ): Promise<AuthTokenResponse> {
+    const verifier =
+      this.googleVerifier ?? new GoogleTokenVerifier(this.config);
+    const identity = await verifier.verifyIdToken(idToken);
+
+    return this.db.withTransaction(async (conn) => {
+      const [rows] = await conn.query<RowDataPacket[]>(
+        `SELECT u.id, u.email, u.google_sub, u.avatar_url, u.phone, u.verified_phone, u.phone_verified_at,
+                u.preferred_locale, u.diet_preference, u.preferred_city, u.preferred_locality_id,
+                u.notifications_enabled, u.referral_code, u.full_name, u.role, u.status, u.created_at,
+                COALESCE(m.id, ms.merchant_id) AS merchant_id,
+                COALESCE(m.verification_status, m2.verification_status) AS verification_status
+         FROM users u
+         LEFT JOIN merchants m ON m.owner_user_id = u.id
+         LEFT JOIN merchant_staff ms ON ms.user_id = u.id AND ms.is_active = 1
+         LEFT JOIN merchants m2 ON m2.id = ms.merchant_id
+         WHERE u.google_sub = ? OR LOWER(u.email) = ?
+         ORDER BY CASE WHEN u.google_sub = ? THEN 0 ELSE 1 END
+         LIMIT 1
+         FOR UPDATE`,
+        [identity.sub, identity.email, identity.sub],
+      );
+
+      const existing = rows[0];
+      if (existing) {
+        if (String(existing.status) !== 'ACTIVE') {
+          throw Errors.forbidden(
+            'ACCOUNT_INACTIVE',
+            'Account is suspended or inactive',
+          );
+        }
+        if (String(existing.role) !== 'CUSTOMER') {
+          throw Errors.conflict(
+            'ACCOUNT_ROLE_MISMATCH',
+            'This email is registered as a Merchant or Admin account. Please sign in with your portal password.',
+          );
+        }
+
+        const userId = String(existing.id);
+        const referralCode = existing.referral_code
+          ? String(existing.referral_code)
+          : this.generateReferralCode(userId);
+        await conn.execute(
+          `UPDATE users
+           SET google_sub = COALESCE(google_sub, ?),
+               avatar_url = COALESCE(?, avatar_url),
+               referral_code = COALESCE(referral_code, ?)
+           WHERE id = ?`,
+          [identity.sub, identity.avatarUrl, referralCode, userId],
+        );
+
+        await this.audit.record(
+          {
+            actorUserId: userId,
+            actorRole: 'CUSTOMER',
+            action: 'USER_GOOGLE_LOGIN',
+            entityType: 'user',
+            entityId: userId,
+            after: { email: identity.email },
+            ipAddress: meta?.ip,
+            requestId: meta?.requestId,
+          },
+          conn,
+        );
+
+        const sessionUser = this.mapSessionUser(existing);
+        sessionUser.referralCode = referralCode;
+        return this.issueTokenPair(conn, sessionUser);
+      }
+
+      const userId = crypto.randomUUID();
+      const referralCode = this.generateReferralCode(userId);
+      const unguessableHash = hashPassword(crypto.randomBytes(32).toString('hex'));
+
+      await conn.execute(
+        `INSERT INTO users
+          (id, email, google_sub, avatar_url, password_hash, full_name, role, status, preferred_locale, diet_preference, preferred_city, preferred_locality_id, notifications_enabled, referral_code)
+         VALUES (?, ?, ?, ?, ?, ?, 'CUSTOMER', 'ACTIVE', 'en', 'ALL', ?, 'lakhimpur-sadar', 1, ?)`,
+        [
+          userId,
+          identity.email,
+          identity.sub,
+          identity.avatarUrl,
+          unguessableHash,
+          identity.fullName,
+          this.config.DEFAULT_CITY,
+          referralCode,
+        ],
+      );
+
+      await this.audit.record(
+        {
+          actorUserId: userId,
+          actorRole: 'CUSTOMER',
+          action: 'USER_GOOGLE_REGISTERED',
+          entityType: 'user',
+          entityId: userId,
+          after: { email: identity.email, role: 'CUSTOMER' },
+          ipAddress: meta?.ip,
+          requestId: meta?.requestId,
+        },
+        conn,
+      );
+
+      return this.issueTokenPair(conn, {
+        id: userId,
+        email: identity.email,
+        fullName: identity.fullName,
+        phone: null,
+        phoneVerified: false,
+        preferredLocale: 'en',
+        dietPreference: 'ALL',
+        preferredCity: this.config.DEFAULT_CITY,
+        preferredLocalityId: 'lakhimpur-sadar',
+        notificationsEnabled: true,
+        referralCode,
+        role: 'CUSTOMER',
+        merchantId: null,
+        merchantVerificationStatus: null,
+        createdAt: new Date().toISOString(),
+      });
+    });
   }
 
   private async issueTokenPair(

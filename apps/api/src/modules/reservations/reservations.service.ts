@@ -243,6 +243,9 @@ export class ReservationsService {
                 typeof listing.dietary_tags_json === 'string'
                   ? JSON.parse(listing.dietary_tags_json)
                   : listing.dietary_tags_json,
+              dietaryType: String(listing.dietary_type || 'VEG'),
+              listingType: String(listing.listing_type || 'ITEM'),
+              portionLabel: listing.portion_label ? String(listing.portion_label) : null,
               storageInstructions: listing.storage_instructions,
               collectionInstructions: listing.collection_instructions,
               batchCode: listing.batch_code ?? null,
@@ -861,7 +864,7 @@ export class ReservationsService {
     const orderIds = orders.map((o) => String(o.id));
     const placeholders = orderIds.map(() => '?').join(',');
     const itemRows = await this.db.query<RowDataPacket[]>(
-      `SELECT oi.*, fl.pickup_start, fl.pickup_end, fl.image_url
+      `SELECT oi.*, fl.pickup_start, fl.pickup_end, fl.image_url, fl.dietary_type, fl.portion_label, fl.listing_type
        FROM order_items oi
        JOIN food_listings fl ON fl.id = oi.listing_id
        WHERE oi.order_id IN (${placeholders})`,
@@ -905,7 +908,7 @@ export class ReservationsService {
 
     const [items, events] = await Promise.all([
       this.db.query<RowDataPacket[]>(
-        `SELECT oi.*, fl.pickup_start, fl.pickup_end, fl.image_url
+        `SELECT oi.*, fl.pickup_start, fl.pickup_end, fl.image_url, fl.dietary_type, fl.portion_label, fl.listing_type
          FROM order_items oi
          JOIN food_listings fl ON fl.id = oi.listing_id
          WHERE oi.order_id = ?`,
@@ -995,7 +998,7 @@ export class ReservationsService {
     const orderIds = orders.map((o) => String(o.id));
     const placeholders = orderIds.map(() => '?').join(',');
     const itemRows = await this.db.query<RowDataPacket[]>(
-      `SELECT oi.*, fl.pickup_start, fl.pickup_end, fl.image_url
+      `SELECT oi.*, fl.pickup_start, fl.pickup_end, fl.image_url, fl.dietary_type, fl.portion_label, fl.listing_type
        FROM order_items oi
        JOIN food_listings fl ON fl.id = oi.listing_id
        WHERE oi.order_id IN (${placeholders})`,
@@ -1168,8 +1171,16 @@ export class ReservationsService {
         : null,
       currency: String(o.currency),
       reservationExpiresAt: o.reservation_expires_at,
-      pickupSlotStart: o.pickup_slot_start ?? null,
-      pickupSlotEnd: o.pickup_slot_end ?? null,
+      pickupSlotStart:
+        o.pickup_slot_start ??
+        (items.length > 0
+          ? new Date(Math.min(...items.map((i) => new Date(i.pickup_start).getTime()))).toISOString()
+          : null),
+      pickupSlotEnd:
+        o.pickup_slot_end ??
+        (items.length > 0
+          ? new Date(Math.max(...items.map((i) => new Date(i.pickup_end).getTime()))).toISOString()
+          : null),
       confirmedAt: o.confirmed_at,
       collectedAt: o.collected_at,
       cancelledAt: o.cancelled_at,
@@ -1184,22 +1195,111 @@ export class ReservationsService {
       qrToken,
       hasReview: Boolean(Number(o.has_review ?? 0)),
       createdAt: o.created_at,
-      items: items.map((i) => ({
-        id: String(i.id),
-        listingId: String(i.listing_id),
-        title: String(i.title_snapshot),
-        imageUrl: i.image_url ? String(i.image_url) : null,
-        unitOriginalPricePaise: Number(i.unit_original_price_paise),
-        unitDiscountedPricePaise: Number(i.unit_discounted_price_paise),
-        quantity: Number(i.quantity),
-        lineTotalPaise: Number(i.line_total_paise),
-        pickupStart: i.pickup_start,
-        pickupEnd: i.pickup_end,
-        foodSafety:
+      items: items.map((i) => {
+        const foodSafety =
           typeof i.food_safety_snapshot_json === 'string'
             ? JSON.parse(i.food_safety_snapshot_json)
-            : i.food_safety_snapshot_json,
-      })),
+            : i.food_safety_snapshot_json;
+        return {
+          id: String(i.id),
+          listingId: String(i.listing_id),
+          title: String(i.title_snapshot),
+          imageUrl: i.image_url ? String(i.image_url) : null,
+          dietaryType: String(foodSafety?.dietaryType ?? i.dietary_type ?? 'VEG'),
+          listingType: String(foodSafety?.listingType ?? i.listing_type ?? 'ITEM'),
+          portionLabel: (foodSafety?.portionLabel ?? i.portion_label ?? null) as string | null,
+          unitOriginalPricePaise: Number(i.unit_original_price_paise),
+          unitDiscountedPricePaise: Number(i.unit_discounted_price_paise),
+          quantity: Number(i.quantity),
+          lineTotalPaise: Number(i.line_total_paise),
+          pickupStart: i.pickup_start,
+          pickupEnd: i.pickup_end,
+          foodSafety,
+        };
+      }),
+    };
+  }
+
+  async getCustomerImpact(customerId: string) {
+    const [orderCounts, itemAgg, recentRows, communityRows] = await Promise.all([
+      this.db.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS total_orders,
+                SUM(CASE WHEN status = 'COLLECTED' THEN 1 ELSE 0 END) AS collected_orders,
+                SUM(CASE WHEN status IN ('FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING', 'CONFIRMED', 'NO_SHOW', 'REFUND_REQUIRED') THEN 1 ELSE 0 END) AS active_orders
+         FROM orders
+         WHERE customer_id = ?`,
+        [customerId],
+      ),
+      this.db.query<RowDataPacket[]>(
+        `SELECT COALESCE(SUM(oi.quantity), 0) AS total_items_rescued,
+                COALESCE(SUM(oi.unit_original_price_paise * oi.quantity), 0) AS total_original_paise,
+                COALESCE(SUM(oi.line_total_paise), 0) AS total_paid_food_paise
+         FROM order_items oi
+         JOIN orders o ON o.id = oi.order_id
+         WHERE o.customer_id = ? AND o.status = 'COLLECTED'`,
+        [customerId],
+      ),
+      this.db.query<RowDataPacket[]>(
+        `SELECT o.id, o.order_number, o.collected_at, o.food_subtotal_paise,
+                m.business_name, ml.name AS location_name,
+                COALESCE(SUM(oi.quantity), 0) AS items_count,
+                COALESCE(SUM(oi.unit_original_price_paise * oi.quantity), 0) AS orig_paise
+         FROM orders o
+         JOIN merchants m ON m.id = o.merchant_id
+         JOIN merchant_locations ml ON ml.id = o.location_id
+         JOIN order_items oi ON oi.order_id = o.id
+         WHERE o.customer_id = ? AND o.status = 'COLLECTED'
+         GROUP BY o.id
+         ORDER BY o.collected_at DESC
+         LIMIT 10`,
+        [customerId],
+      ),
+      this.db.query<RowDataPacket[]>(
+        `SELECT COALESCE(SUM(oi.quantity), 0) AS community_units,
+                COUNT(DISTINCT o.id) AS community_orders
+         FROM order_items oi
+         JOIN orders o ON o.id = oi.order_id
+         WHERE o.status = 'COLLECTED'`,
+      ),
+    ]);
+
+    const totalItemsRescued = Number(itemAgg[0]?.total_items_rescued ?? 0);
+    const totalOriginalValuePaise = Number(itemAgg[0]?.total_original_paise ?? 0);
+    const totalPaidFoodPaise = Number(itemAgg[0]?.total_paid_food_paise ?? 0);
+    const totalMoneySavedPaise = Math.max(0, totalOriginalValuePaise - totalPaidFoodPaise);
+    const communityUnits = Number(communityRows[0]?.community_units ?? 0);
+
+    return {
+      totalOrdersCount: Number(orderCounts[0]?.total_orders ?? 0),
+      activeOrdersCount: Number(orderCounts[0]?.active_orders ?? 0),
+      collectedOrdersCount: Number(orderCounts[0]?.collected_orders ?? 0),
+      totalItemsRescued,
+      totalOriginalValuePaise,
+      totalPaidFoodPaise,
+      totalMoneySavedPaise,
+      estimatedFoodSavedKg: Number((totalItemsRescued * 0.65).toFixed(1)),
+      estimatedCo2AvoidedKg: Number((totalItemsRescued * 1.6).toFixed(1)),
+      communityStats: {
+        totalOrdersCollected: Number(communityRows[0]?.community_orders ?? 0),
+        totalItemsRescued: communityUnits,
+        estimatedFoodSavedKg: Number((communityUnits * 0.65).toFixed(1)),
+        estimatedCo2AvoidedKg: Number((communityUnits * 1.6).toFixed(1)),
+      },
+      recentRescues: recentRows.map((r) => {
+        const itemsCount = Number(r.items_count ?? 0);
+        const origPaise = Number(r.orig_paise ?? 0);
+        const paidPaise = Number(r.food_subtotal_paise ?? 0);
+        return {
+          orderId: String(r.id),
+          orderNumber: String(r.order_number),
+          businessName: String(r.business_name),
+          locationName: String(r.location_name),
+          itemsCount,
+          savedPaise: Math.max(0, origPaise - paidPaise),
+          foodSavedKg: Number((itemsCount * 0.65).toFixed(1)),
+          collectedAt: r.collected_at,
+        };
+      }),
     };
   }
 }

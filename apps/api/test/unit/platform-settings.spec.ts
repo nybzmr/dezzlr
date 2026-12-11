@@ -36,7 +36,11 @@ describe('PlatformSettingsService prepay/no-show fields', () => {
     const db = { query, execute } as unknown as DatabaseService;
     const audit = { record: jest.fn().mockResolvedValue(undefined) } as unknown as AuditService;
 
-    const svc = new PlatformSettingsService(db, getAppConfig(true), audit);
+    const cfg = {
+      ...getAppConfig(true),
+      PAYMENT_PROVIDER: 'simulated_razorpay' as const,
+    };
+    const svc = new PlatformSettingsService(db, cfg, audit);
 
     const settings = await svc.getSettings();
     expect(settings.refundFeeOnEarlyCancel).toBe(false);

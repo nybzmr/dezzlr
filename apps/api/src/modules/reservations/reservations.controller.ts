@@ -46,6 +46,12 @@ export class ReservationsController {
   }
 
   @Roles('CUSTOMER')
+  @Get('orders/impact')
+  getCustomerImpact(@CurrentUser() user: AuthUser) {
+    return this.reservations.getCustomerImpact(user.id);
+  }
+
+  @Roles('CUSTOMER')
   @Get('orders/:id')
   getCustomerOrder(
     @CurrentUser() user: AuthUser,

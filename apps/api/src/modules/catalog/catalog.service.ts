@@ -3,46 +3,84 @@ import { Inject, Injectable } from '@nestjs/common';
 import { RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
 import {
+  Allergen,
   ALLERGENS,
   CreateListingInput,
   DIETARY_TAGS,
+  DIETARY_TYPES,
+  DietaryTag,
+  DietaryType,
   LISTING_CATEGORIES,
   LISTING_TYPES,
+  resolveListingDietary,
 } from '@dezzlr/shared';
 import { Errors } from '../../common/errors';
 import { DatabaseService } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../auth/auth.types';
 import { MerchantsService } from '../merchants/merchants.service';
+import { NotificationsService } from '../notifications/notifications.service';
 
-export const updateListingSchema = z.object({
-  title: z.string().trim().min(3).max(140).optional(),
-  description: z.string().trim().min(10).max(1000).optional(),
-  category: z.enum(LISTING_CATEGORIES).optional(),
-  listingType: z.enum(LISTING_TYPES).optional(),
-  imageUrl: z
-    .string()
-    .trim()
-    .min(5)
-    .max(500)
-    .refine((v) => v.startsWith('/assets/') || /^https?:\/\//.test(v), {
-      message: 'imageUrl must be an http(s) URL or /assets/ path',
-    })
-    .optional(),
-  originalPricePaise: z.number().int().positive().max(100_000_00).optional(),
-  discountedPricePaise: z.number().int().positive().max(100_000_00).optional(),
-  totalQty: z.number().int().min(1).max(1000).optional(),
-  maxPerOrder: z.number().int().min(1).max(20).optional(),
-  pickupStart: z.string().datetime().optional(),
-  pickupEnd: z.string().datetime().optional(),
-  preparedAt: z.string().datetime().optional(),
-  bestBefore: z.string().datetime().optional(),
-  allergens: z.array(z.enum(ALLERGENS)).min(1).optional(),
-  dietaryTags: z.array(z.enum(DIETARY_TAGS)).min(1).optional(),
-  storageInstructions: z.string().trim().min(5).max(300).optional(),
-  collectionInstructions: z.string().trim().min(5).max(300).optional(),
-  batchCode: z.string().trim().max(80).optional(),
-});
+export const updateListingSchema = z
+  .object({
+    title: z.string().trim().min(3).max(140).optional(),
+    description: z.string().trim().min(10).max(1000).optional(),
+    category: z.enum(LISTING_CATEGORIES).optional(),
+    listingType: z.enum(LISTING_TYPES).optional(),
+    dietaryType: z.enum(DIETARY_TYPES).optional(),
+    portionLabel: z.string().trim().min(2).max(100).nullable().optional(),
+    imageUrl: z
+      .string()
+      .trim()
+      .min(5)
+      .max(500)
+      .refine((v) => v.startsWith('/assets/') || /^https?:\/\//.test(v), {
+        message: 'imageUrl must be an http(s) URL or /assets/ path',
+      })
+      .optional(),
+    originalPricePaise: z.number().int().positive().max(100_000_00).optional(),
+    discountedPricePaise: z.number().int().positive().max(100_000_00).optional(),
+    totalQty: z.number().int().min(1).max(1000).optional(),
+    maxPerOrder: z.number().int().min(1).max(20).optional(),
+    pickupStart: z.string().datetime().optional(),
+    pickupEnd: z.string().datetime().optional(),
+    preparedAt: z.string().datetime().optional(),
+    bestBefore: z.string().datetime().optional(),
+    allergens: z.array(z.enum(ALLERGENS)).min(1).optional(),
+    dietaryTags: z.array(z.enum(DIETARY_TAGS)).min(1).optional(),
+    storageInstructions: z.string().trim().min(5).max(300).optional(),
+    collectionInstructions: z.string().trim().min(5).max(300).optional(),
+    batchCode: z.string().trim().max(80).optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.allergens?.includes('NONE') && val.allergens.length > 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['allergens'],
+        message: 'NONE cannot be combined with specific allergens',
+      });
+    }
+    if (val.dietaryType === 'VEG' && val.allergens?.includes('EGGS')) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['dietaryType'],
+        message:
+          'Pure Veg (Eggless) items cannot include EGGS allergen; select EGG instead',
+      });
+    }
+    if (
+      val.dietaryType === 'EGG' &&
+      (val.dietaryTags?.includes('VEGAN') ||
+        val.dietaryTags?.includes('JAIN') ||
+        val.dietaryTags?.includes('NON_VEG'))
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['dietaryType'],
+        message: 'Contains Egg items cannot carry VEGAN, JAIN, or NON_VEG tags',
+      });
+    }
+  });
 
 function parseJsonArray(val: unknown): string[] {
   if (Array.isArray(val)) return val.map(String);
@@ -82,9 +120,11 @@ export function mapListingRow(row: RowDataPacket) {
     bestBefore: row.best_before,
     allergens: parseJsonArray(row.allergens_json),
     dietaryTags: parseJsonArray(row.dietary_tags_json),
+    dietaryType: String(row.dietary_type || 'VEG') as DietaryType,
     storageInstructions: String(row.storage_instructions),
     collectionInstructions: String(row.collection_instructions),
     batchCode: row.batch_code ? String(row.batch_code) : null,
+    portionLabel: row.portion_label ? String(row.portion_label) : null,
     status: String(row.status),
     moderationReason: row.moderation_reason ? String(row.moderation_reason) : null,
     createdAt: row.created_at,
@@ -98,7 +138,52 @@ export class CatalogService {
     @Inject(DatabaseService) private readonly db: DatabaseService,
     @Inject(MerchantsService) private readonly merchants: MerchantsService,
     @Inject(AuditService) private readonly audit: AuditService,
+    @Inject(NotificationsService) private readonly notifications: NotificationsService,
   ) {}
+
+  private async notifyUsualSubscribers(
+    listingId: string,
+    locationId: string,
+    listingTitle: string,
+  ): Promise<void> {
+    try {
+      const subscribers = await this.db.query<RowDataPacket[]>(
+        `SELECT uf.user_id, m.business_name, ml.name AS location_name
+         FROM user_favorites uf
+         JOIN users u ON u.id = uf.user_id
+         JOIN merchant_locations ml ON ml.id = uf.location_id
+         JOIN merchants m ON m.id = ml.merchant_id
+         WHERE uf.location_id = ?
+           AND u.status = 'ACTIVE'
+           AND u.notifications_enabled = 1`,
+        [locationId],
+      );
+      if (subscribers.length === 0) return;
+      const storeName = String(subscribers[0]!.business_name);
+      const locName = String(subscribers[0]!.location_name);
+      const batchTag = crypto.randomBytes(3).toString('hex');
+      for (const sub of subscribers) {
+        const userId = String(sub.user_id);
+        await this.notifications.create({
+          userId,
+          type: 'FAVORITE_COUNTER_LISTED',
+          title: `${storeName} just listed tonight`,
+          body: `${listingTitle} is now live at ${locName}. Tap Tonight to reserve before it sells out.`,
+          metadata: { listingId, locationId },
+        });
+        await this.notifications.enqueueNotifyUserJob({
+          userId,
+          type: 'FAVORITE_COUNTER_LISTED',
+          title: `${storeName} just listed tonight`,
+          body: `${listingTitle} is now available at ${locName}.`,
+          metadata: { listingId, locationId },
+          dedupeKey: `notify:fav:${listingId}:${userId}:${batchTag}`,
+        });
+      }
+    } catch {
+      // Non-blocking fan-out so listing publication never fails on push lookup
+    }
+  }
 
   async listMerchantListings(user: AuthUser) {
     const merchantId = await this.merchants.resolveMerchantIdForUser(user);
@@ -160,14 +245,19 @@ export class CatalogService {
 
     const listingId = crypto.randomUUID();
     const status = input.publishImmediately ? 'ACTIVE' : 'DRAFT';
+    const resolvedDiet = resolveListingDietary({
+      dietaryType: input.dietaryType,
+      allergens: input.allergens,
+      dietaryTags: input.dietaryTags,
+    });
 
     await this.db.execute(
       `INSERT INTO food_listings
         (id, merchant_id, location_id, title, description, category, listing_type, image_url,
          original_price_paise, discounted_price_paise, total_qty, available_qty, reserved_qty, collected_qty,
          max_per_order, pickup_start, pickup_end, prepared_at, best_before,
-         allergens_json, dietary_tags_json, storage_instructions, collection_instructions, batch_code, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         allergens_json, dietary_tags_json, dietary_type, storage_instructions, collection_instructions, batch_code, portion_label, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         listingId,
         merchantId,
@@ -186,14 +276,20 @@ export class CatalogService {
         new Date(input.pickupEnd),
         new Date(input.preparedAt),
         new Date(input.bestBefore),
-        JSON.stringify(input.allergens),
-        JSON.stringify(input.dietaryTags),
+        JSON.stringify(resolvedDiet.allergens),
+        JSON.stringify(resolvedDiet.dietaryTags),
+        resolvedDiet.dietaryType,
         input.storageInstructions,
         input.collectionInstructions,
         input.batchCode ?? null,
+        input.portionLabel ?? null,
         status,
       ],
     );
+
+    if (status === 'ACTIVE') {
+      await this.notifyUsualSubscribers(listingId, input.locationId, input.title);
+    }
 
     await this.audit.record({
       actorUserId: user.id,
@@ -277,6 +373,25 @@ export class CatalogService {
       const collectedQty = Number(existing.collected_qty);
       const totalQty = input.totalQty ?? Number(existing.total_qty);
 
+      const resolvedDiet = resolveListingDietary({
+        dietaryType:
+          input.dietaryType ??
+          (existing.dietary_type
+            ? (String(existing.dietary_type) as DietaryType)
+            : undefined),
+        allergens: (input.allergens ??
+          parseJsonArray(existing.allergens_json)) as Allergen[],
+        dietaryTags: (input.dietaryTags ??
+          parseJsonArray(existing.dietary_tags_json)) as DietaryTag[],
+      });
+
+      if (resolvedDiet.dietaryType === 'VEG' && resolvedDiet.allergens.includes('EGGS')) {
+        throw Errors.badRequest(
+          'DIETARY_EGG_MISMATCH',
+          'Pure Veg (Eggless) items cannot contain EGGS allergen; update dietaryType to EGG',
+        );
+      }
+
       const [paidOrderRows] = await conn.query<RowDataPacket[]>(
         `SELECT COUNT(*) AS cnt
          FROM order_items oi
@@ -296,10 +411,11 @@ export class CatalogService {
         };
         const allergensChanged =
           input.allergens !== undefined &&
-          !normalizedEq(input.allergens, parseJsonArray(existing.allergens_json));
+          !normalizedEq(resolvedDiet.allergens, parseJsonArray(existing.allergens_json));
         const dietaryTagsChanged =
-          input.dietaryTags !== undefined &&
-          !normalizedEq(input.dietaryTags, parseJsonArray(existing.dietary_tags_json));
+          (input.dietaryTags !== undefined || input.dietaryType !== undefined) &&
+          (!normalizedEq(resolvedDiet.dietaryTags, parseJsonArray(existing.dietary_tags_json)) ||
+            resolvedDiet.dietaryType !== String(existing.dietary_type || 'VEG'));
 
         if (
           pickupEnd.getTime() < existingPickupEndMs ||
@@ -334,8 +450,8 @@ export class CatalogService {
              original_price_paise = ?, discounted_price_paise = ?,
              total_qty = ?, available_qty = ?, max_per_order = ?,
              pickup_start = ?, pickup_end = ?, prepared_at = ?, best_before = ?,
-             allergens_json = ?, dietary_tags_json = ?,
-             storage_instructions = ?, collection_instructions = ?, batch_code = ?,
+             allergens_json = ?, dietary_tags_json = ?, dietary_type = ?,
+             storage_instructions = ?, collection_instructions = ?, batch_code = ?, portion_label = ?,
              status = ?, version = version + 1
          WHERE id = ?`,
         [
@@ -353,11 +469,13 @@ export class CatalogService {
           pickupEnd,
           input.preparedAt ? new Date(input.preparedAt) : new Date(existing.prepared_at),
           bestBefore,
-          input.allergens ? JSON.stringify(input.allergens) : existing.allergens_json,
-          input.dietaryTags ? JSON.stringify(input.dietaryTags) : existing.dietary_tags_json,
+          JSON.stringify(resolvedDiet.allergens),
+          JSON.stringify(resolvedDiet.dietaryTags),
+          resolvedDiet.dietaryType,
           input.storageInstructions ?? existing.storage_instructions,
           input.collectionInstructions ?? existing.collection_instructions,
           input.batchCode ?? existing.batch_code,
+          input.portionLabel !== undefined ? input.portionLabel : existing.portion_label,
           nextStatus,
           listingId,
         ],
@@ -396,7 +514,7 @@ export class CatalogService {
     meta?: { ip?: string; requestId?: string },
   ) {
     const merchantId = await this.merchants.resolveMerchantIdForUser(user);
-    return this.db.withTransaction(async (conn) => {
+    const result = await this.db.withTransaction(async (conn) => {
       const [rows] = await conn.query<RowDataPacket[]>(
         `SELECT fl.*, m.verification_status, m.fssai_status, m.fssai_valid_until
          FROM food_listings fl
@@ -458,7 +576,19 @@ export class CatalogService {
         conn,
       );
 
-      return { id: listingId, status: finalStatus };
+      return {
+        id: listingId,
+        status: finalStatus,
+        wasInactive: String(existing.status) !== 'ACTIVE',
+        locationId: String(existing.location_id),
+        title: String(existing.title),
+      };
     });
+
+    if (result.status === 'ACTIVE' && result.wasInactive) {
+      await this.notifyUsualSubscribers(result.id, result.locationId, result.title);
+    }
+
+    return { id: result.id, status: result.status };
   }
 }

@@ -1,8 +1,12 @@
 import { z } from 'zod';
 import {
+  Allergen,
   ALLERGENS,
   BUSINESS_TYPES,
   DIETARY_TAGS,
+  DIETARY_TYPES,
+  DietaryTag,
+  DietaryType,
   DISPUTE_KINDS,
   DISPUTE_RESOLUTIONS,
   DOCUMENT_TYPES,
@@ -15,6 +19,7 @@ import {
   SUPPORTED_LOCALES,
   TAX_MODES,
   TICKET_CATEGORIES,
+  USER_DIET_PREFERENCES,
 } from './constants';
 import { normalizeIndianPhone } from './phone';
 
@@ -76,6 +81,11 @@ export const loginSchema = z.object({
   password: z.string().min(1),
 });
 
+export const googleSignInSchema = z.object({
+  idToken: z.string().trim().min(8).max(4096),
+});
+export type GoogleSignInInput = z.infer<typeof googleSignInSchema>;
+
 export const requestPhoneOtpSchema = z.object({
   phone: indianPhoneSchema,
 });
@@ -108,6 +118,69 @@ export const createLocationSchema = z.object({
   pickupInstructions: z.string().trim().min(5).max(300),
 });
 
+export function resolveListingDietary(input: {
+  dietaryType?: DietaryType;
+  allergens: Allergen[];
+  dietaryTags: DietaryTag[];
+}): {
+  dietaryType: DietaryType;
+  allergens: Allergen[];
+  dietaryTags: DietaryTag[];
+} {
+  const dietaryType: DietaryType =
+    input.dietaryType ??
+    (input.dietaryTags.includes('NON_VEG')
+      ? 'NON_VEG'
+      : input.dietaryTags.includes('EGG') || input.allergens.includes('EGGS')
+        ? 'EGG'
+        : 'VEG');
+
+  let allergens = [...new Set(input.allergens)];
+  let dietaryTags = [...new Set(input.dietaryTags)];
+
+  if (dietaryType === 'EGG') {
+    allergens = allergens.filter((a) => a !== 'NONE');
+    if (!allergens.includes('EGGS')) allergens.push('EGGS');
+    dietaryTags = dietaryTags.filter((t) => t !== 'VEG' && t !== 'VEGAN' && t !== 'JAIN');
+    if (!dietaryTags.includes('EGG')) dietaryTags.unshift('EGG');
+  } else if (dietaryType === 'NON_VEG') {
+    dietaryTags = dietaryTags.filter(
+      (t) => t !== 'VEG' && t !== 'VEGAN' && t !== 'JAIN' && t !== 'EGG',
+    );
+    if (!dietaryTags.includes('NON_VEG')) dietaryTags.unshift('NON_VEG');
+  } else {
+    dietaryTags = dietaryTags.filter((t) => t !== 'EGG' && t !== 'NON_VEG');
+    if (
+      !dietaryTags.includes('VEG') &&
+      !dietaryTags.includes('VEGAN') &&
+      !dietaryTags.includes('JAIN')
+    ) {
+      dietaryTags.unshift('VEG');
+    }
+  }
+
+  return { dietaryType, allergens, dietaryTags };
+}
+
+export const updateProfileSchema = z.object({
+  fullName: z.string().trim().min(2).max(120).optional(),
+  email: z.string().email().max(190).optional(),
+  preferredLocale: z.enum(SUPPORTED_LOCALES).optional(),
+  dietPreference: z.enum(USER_DIET_PREFERENCES).optional(),
+  preferredCity: z.string().trim().min(2).max(80).nullable().optional(),
+  preferredLocalityId: z.string().trim().min(2).max(64).nullable().optional(),
+  notificationsEnabled: z.boolean().optional(),
+});
+
+export const redeemReferralSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .min(4)
+    .max(24)
+    .transform((s) => s.toUpperCase()),
+});
+
 export const createListingSchema = z
   .object({
     locationId: z.string().uuid(),
@@ -115,6 +188,8 @@ export const createListingSchema = z
     description: z.string().trim().min(10).max(1000),
     category: z.enum(LISTING_CATEGORIES),
     listingType: z.enum(LISTING_TYPES).default('ITEM'),
+    dietaryType: z.enum(DIETARY_TYPES).optional(),
+    portionLabel: z.string().trim().min(2).max(100).optional(),
     imageUrl: z
       .string()
       .trim()
@@ -169,6 +244,50 @@ export const createListingSchema = z
         path: ['allergens'],
         message: 'NONE cannot be combined with specific allergens',
       });
+    }
+    if (val.dietaryType === 'VEG') {
+      if (val.allergens.includes('EGGS')) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['dietaryType'],
+          message:
+            'Pure Veg (Eggless) items cannot include EGGS allergen; select EGG (Contains Egg) instead',
+        });
+      }
+      if (val.dietaryTags.includes('NON_VEG') || val.dietaryTags.includes('EGG')) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['dietaryType'],
+          message: 'Pure Veg (Eggless) items cannot carry EGG or NON_VEG dietary tags',
+        });
+      }
+    }
+    if (val.dietaryType === 'EGG') {
+      if (
+        val.dietaryTags.includes('VEGAN') ||
+        val.dietaryTags.includes('JAIN') ||
+        val.dietaryTags.includes('NON_VEG')
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['dietaryType'],
+          message: 'Contains Egg items cannot carry VEGAN, JAIN, or NON_VEG tags',
+        });
+      }
+    }
+    if (val.dietaryType === 'NON_VEG') {
+      if (
+        val.dietaryTags.includes('VEG') ||
+        val.dietaryTags.includes('VEGAN') ||
+        val.dietaryTags.includes('JAIN') ||
+        val.dietaryTags.includes('EGG')
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['dietaryType'],
+          message: 'Non-Veg items cannot carry VEG, EGG, VEGAN, or JAIN tags',
+        });
+      }
     }
   });
 
@@ -371,6 +490,8 @@ export const resolveOrderDisputeSchema = z.object({
   note: z.string().trim().min(1).max(600),
 });
 
+export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
+export type RedeemReferralInput = z.infer<typeof redeemReferralSchema>;
 export type RegisterCustomerInput = z.infer<typeof registerCustomerSchema>;
 export type RegisterMerchantInput = z.infer<typeof registerMerchantSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;

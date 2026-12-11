@@ -89,6 +89,7 @@ export class RateLimitMiddleware implements NestMiddleware {
     if (
       path.includes('/auth/login') ||
       path.includes('/auth/register') ||
+      path.includes('/auth/google') ||
       path.includes('/auth/phone/')
     ) {
       bucketGroup = 'auth';

@@ -9,17 +9,23 @@ import {
   confirmQrCollectionSchema,
   createListingSchema,
   createOrderDisputeSchema,
+  createWebSessionCoordinator,
   DEFAULT_RESERVATION_FEE_CONFIG,
   evaluateDisputeEligibility,
+  googleSignInSchema,
   isTerminalOrderStatus,
+  LISTING_TYPES,
   normalizeIndianPhone,
+  redeemReferralSchema,
   registerCustomerSchema,
   requestPhoneOtpSchema,
+  resolveListingDietary,
   resolveOrderDisputeSchema,
   sellerNoShowDecisionSchema,
   SETTLEMENT_CALCULATION_OUTCOMES,
   SettlementCalculationOutcome,
   updatePlatformSettingsSchema,
+  updateProfileSchema,
   verifyPhoneOtpSchema,
 } from './index';
 
@@ -485,4 +491,160 @@ test('evaluateDisputeEligibility and dispute schemas enforce 24h windows and all
     resolveOrderDisputeSchema.safeParse({ resolution: 'REFUND_FULL', note: 'Goodwill refund' }).success,
     true,
   );
+});
+
+test('dietaryType enforces non-negotiable VEG / EGG / NON_VEG rules and eliminates SURPRISE_BAG', () => {
+  assert.equal((LISTING_TYPES as readonly string[]).includes('SURPRISE_BAG'), false);
+  assert.equal((LISTING_TYPES as readonly string[]).includes('PASTRY'), true);
+  assert.equal((LISTING_TYPES as readonly string[]).includes('CAKE'), true);
+
+  const now = Date.now();
+  const baseListing = {
+    locationId: '11111111-1111-4111-8111-111111111111',
+    title: 'Belgian Chocolate Pastry (2 pcs)',
+    description: 'Rich dark chocolate truffle pastry slices from evening batch',
+    category: 'BAKERY' as const,
+    listingType: 'PASTRY' as const,
+    portionLabel: '2 slices · 240g',
+    imageUrl: '/assets/food-bakery.svg',
+    originalPricePaise: 32000,
+    discountedPricePaise: 16000,
+    totalQty: 5,
+    pickupStart: new Date(now + 1800_000).toISOString(),
+    pickupEnd: new Date(now + 7200_000).toISOString(),
+    preparedAt: new Date(now - 3600_000).toISOString(),
+    bestBefore: new Date(now + 10800_000).toISOString(),
+    storageInstructions: 'Keep refrigerated at 4°C',
+    collectionInstructions: 'Ask at pastry counter',
+  };
+
+  // VEG cannot include EGGS allergen
+  assert.equal(
+    createListingSchema.safeParse({
+      ...baseListing,
+      dietaryType: 'VEG',
+      allergens: ['GLUTEN', 'EGGS'],
+      dietaryTags: ['VEG'],
+    }).success,
+    false,
+  );
+
+  // EGG cannot carry VEGAN or JAIN tags
+  assert.equal(
+    createListingSchema.safeParse({
+      ...baseListing,
+      dietaryType: 'EGG',
+      allergens: ['GLUTEN', 'EGGS'],
+      dietaryTags: ['EGG', 'VEGAN'],
+    }).success,
+    false,
+  );
+
+  // Valid EGG pastry normalizes EGGS allergen and EGG dietary tag
+  const validEgg = createListingSchema.parse({
+    ...baseListing,
+    dietaryType: 'EGG',
+    allergens: ['GLUTEN', 'DAIRY'],
+    dietaryTags: ['EGG'],
+  });
+  const resolved = resolveListingDietary(validEgg);
+  assert.equal(resolved.dietaryType, 'EGG');
+  assert.equal(resolved.allergens.includes('EGGS'), true);
+  assert.equal(resolved.dietaryTags.includes('EGG'), true);
+
+  // Legacy caller omitting dietaryType with EGGS allergen derives EGG cleanly
+  const inferred = resolveListingDietary({
+    allergens: ['GLUTEN', 'EGGS'],
+    dietaryTags: ['VEG'],
+  });
+  assert.equal(inferred.dietaryType, 'EGG');
+  assert.equal(inferred.dietaryTags.includes('VEG'), false);
+  assert.equal(inferred.dietaryTags.includes('EGG'), true);
+
+  assert.equal(
+    updateProfileSchema.safeParse({
+      fullName: 'Nayaab Zameer',
+      email: 'nayaab@example.com',
+      dietPreference: 'EGG',
+      notificationsEnabled: true,
+    }).success,
+    true,
+  );
+  assert.equal(
+    redeemReferralSchema.parse({ code: ' dzdiya01 ' }).code,
+    'DZDIYA01',
+  );
+});
+
+test('googleSignInSchema and createWebSessionCoordinator prevent concurrent refresh logouts', async () => {
+  assert.equal(googleSignInSchema.safeParse({ idToken: 'abc' }).success, false);
+  assert.equal(
+    googleSignInSchema.safeParse({ idToken: 'dev-google:eyJlbWFpbCI6ImFAZy5jb20ifQ' }).success,
+    true,
+  );
+
+  const origFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  let mockStatus = 200;
+  let mockBody: unknown = {
+    accessToken: 'token-new',
+    user: { role: 'CUSTOMER' },
+  };
+  let seenSurfaceHeader = '';
+
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    fetchCalls += 1;
+    seenSurfaceHeader =
+      (init?.headers as Record<string, string> | undefined)?.['X-Client-Surface'] ??
+      '';
+    await new Promise((r) => setTimeout(r, 15));
+    return {
+      ok: mockStatus >= 200 && mockStatus < 300,
+      status: mockStatus,
+      json: async () => mockBody,
+    } as Response;
+  }) as typeof fetch;
+
+  const coord = createWebSessionCoordinator<{
+    accessToken: string;
+    user: { role: string };
+  }>({
+    surface: 'customer',
+    allowedRoles: ['CUSTOMER'],
+  });
+
+  try {
+    // StrictMode / parallel mount race collapses into 1 refresh request
+    const [r1, r2, r3] = await Promise.all([
+      coord.refresh(),
+      coord.refresh(),
+      coord.refresh(),
+    ]);
+    assert.equal(fetchCalls, 1);
+    assert.equal(seenSurfaceHeader, 'customer');
+    assert.equal(r1?.accessToken, 'token-new');
+    assert.equal(r2?.accessToken, 'token-new');
+    assert.equal(r3?.accessToken, 'token-new');
+
+    // Transient 503 preserves active session instead of logging out prematurely
+    mockStatus = 503;
+    const after503 = await coord.refresh('token-new');
+    assert.equal(after503?.accessToken, 'token-new');
+    assert.equal(coord.getSession()?.accessToken, 'token-new');
+
+    // Real 401 clears session cleanly
+    mockStatus = 401;
+    const after401 = await coord.refresh('token-new');
+    assert.equal(after401, null);
+    assert.equal(coord.getSession(), null);
+
+    // Wrong role (MERCHANT cookie on customer surface) rejected
+    mockStatus = 200;
+    mockBody = { accessToken: 'merch-tok', user: { role: 'MERCHANT_OWNER' } };
+    const wrongRole = await coord.refresh();
+    assert.equal(wrongRole, null);
+  } finally {
+    coord.dispose();
+    globalThis.fetch = origFetch;
+  }
 });

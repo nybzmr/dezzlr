@@ -41,8 +41,36 @@ export const LISTING_CATEGORIES = [
 ] as const;
 export type ListingCategory = (typeof LISTING_CATEGORIES)[number];
 
-export const LISTING_TYPES = ['ITEM', 'SURPRISE_BAG'] as const;
+export const LISTING_TYPES = [
+  'PASTRY',
+  'CAKE',
+  'BREAD_BUN',
+  'SAVOURY_SNACK',
+  'DESSERT',
+  'MEAL',
+  'CAFE_COMBO',
+  'GROCERY_PACK',
+  'ITEM',
+] as const;
 export type ListingType = (typeof LISTING_TYPES)[number];
+
+export const LISTING_TYPE_LABELS: Record<ListingType, string> = {
+  PASTRY: 'Pastry',
+  CAKE: 'Cake',
+  BREAD_BUN: 'Bread & Buns',
+  SAVOURY_SNACK: 'Savoury Snack',
+  DESSERT: 'Dessert',
+  MEAL: 'Meal Box',
+  CAFE_COMBO: 'Cafe Combo',
+  GROCERY_PACK: 'Grocery Pack',
+  ITEM: 'Single Item',
+};
+
+export const DIETARY_TYPES = ['VEG', 'EGG', 'NON_VEG'] as const;
+export type DietaryType = (typeof DIETARY_TYPES)[number];
+
+export const USER_DIET_PREFERENCES = ['ALL', 'VEG', 'EGG', 'NON_VEG'] as const;
+export type UserDietPreference = (typeof USER_DIET_PREFERENCES)[number];
 
 export const LISTING_STATUSES = [
   'DRAFT',
@@ -72,6 +100,7 @@ export type Allergen = (typeof ALLERGENS)[number];
 
 export const DIETARY_TAGS = [
   'VEG',
+  'EGG',
   'VEGAN',
   'NON_VEG',
   'HALAL',

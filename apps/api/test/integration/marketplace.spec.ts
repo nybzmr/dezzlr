@@ -48,6 +48,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     process.env.DB_NAME = 'dezzlr_test';
     process.env.DB_POOL_SIZE = '40';
     process.env.JOB_WORKER_ENABLED = 'false';
+    process.env.PAYMENT_PROVIDER = 'simulated_razorpay';
     process.env.RESERVATION_TTL_SECONDS = '300';
     process.env.RESERVATION_EXPIRY_GRACE_SECONDS = '0';
     process.env.PRIVATE_UPLOAD_DIR = uploadTmpDir;
@@ -92,6 +93,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
         'refunds',
         'reviews',
         'support_tickets',
+        'user_favorites',
         'users',
       ];
       for (const t of tables) {
@@ -4159,5 +4161,279 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .get(`${prefix}/auth/me`)
       .set('Authorization', `Bearer ${cust.token}`)
       .expect(403);
+  });
+
+  it('17. Phase 9: Profile updation, referral invite redemption, favorites/usuals alerts, VEG/EGG/NON_VEG bakery filtering & customer impact', async () => {
+    const m = await registerVerifiedMerchant('p9-bakery');
+    const c1 = await registerCustomer('p9-c1');
+    const c2 = await registerCustomer('p9-c2');
+
+    // 1. Profile inspection & updation (PATCH /auth/me)
+    const me1 = await request(app.getHttpServer())
+      .get(`${prefix}/auth/me`)
+      .set('Authorization', `Bearer ${c1.token}`)
+      .expect(200);
+    expect(me1.body.referralCode).toMatch(/^DZ[A-Z0-9]+$/);
+    expect(me1.body.dietPreference).toBe('ALL');
+
+    const upd1 = await request(app.getHttpServer())
+      .patch(`${prefix}/auth/me`)
+      .set('Authorization', `Bearer ${c1.token}`)
+      .send({
+        fullName: 'Nayaab Updated',
+        email: 'nayaab-updated@test.local',
+        dietPreference: 'EGG',
+        preferredCity: 'Lakhimpur',
+        preferredLocalityId: 'lakhimpur-civil-lines',
+        notificationsEnabled: true,
+      })
+      .expect(200);
+    expect(upd1.body.fullName).toBe('Nayaab Updated');
+    expect(upd1.body.email).toBe('nayaab-updated@test.local');
+    expect(upd1.body.dietPreference).toBe('EGG');
+    expect(upd1.body.preferredLocalityId).toBe('lakhimpur-civil-lines');
+
+    // Duplicate email rejected with 409
+    await request(app.getHttpServer())
+      .patch(`${prefix}/auth/me`)
+      .set('Authorization', `Bearer ${c2.token}`)
+      .send({ email: 'nayaab-updated@test.local' })
+      .expect(409);
+
+    // 2. Referral invite redemption inside profile
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/referral/redeem`)
+      .set('Authorization', `Bearer ${c1.token}`)
+      .send({ code: me1.body.referralCode })
+      .expect(400);
+
+    const redeemRes = await request(app.getHttpServer())
+      .post(`${prefix}/auth/referral/redeem`)
+      .set('Authorization', `Bearer ${c2.token}`)
+      .send({ code: me1.body.referralCode })
+      .expect(200);
+    expect(redeemRes.body.redeemed).toBe(true);
+    expect(redeemRes.body.referrerFirstName).toBe('Nayaab');
+
+    // Cannot redeem twice
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/referral/redeem`)
+      .set('Authorization', `Bearer ${c2.token}`)
+      .send({ code: me1.body.referralCode })
+      .expect(409);
+
+    // 3. Favorites / Your usuals bell alerts
+    await request(app.getHttpServer())
+      .post(`${prefix}/favorites/${m.locationId}`)
+      .set('Authorization', `Bearer ${c1.token}`)
+      .expect(201);
+
+    const favs = await request(app.getHttpServer())
+      .get(`${prefix}/favorites`)
+      .set('Authorization', `Bearer ${c1.token}`)
+      .expect(200);
+    expect(favs.body.length).toBe(1);
+    expect(favs.body[0].locationId).toBe(m.locationId);
+
+    // 4. Non-negotiable VEG / EGG / NON_VEG validation & itemized listing types
+    const now = Date.now();
+    // Contradiction: VEG with EGGS allergen must fail 400
+    await request(app.getHttpServer())
+      .post(`${prefix}/merchant/listings`)
+      .set('Authorization', `Bearer ${m.token}`)
+      .send({
+        locationId: m.locationId,
+        title: 'Contradictory Cake',
+        description: 'Pure veg labeled cake that also marks EGGS allergen',
+        category: 'DESSERTS',
+        listingType: 'CAKE',
+        dietaryType: 'VEG',
+        imageUrl: '/assets/food-desserts.svg',
+        originalPricePaise: 40000,
+        discountedPricePaise: 20000,
+        totalQty: 3,
+        pickupStart: new Date(now - 600_000).toISOString(),
+        pickupEnd: new Date(now + 4 * 3600_000).toISOString(),
+        preparedAt: new Date(now - 3600_000).toISOString(),
+        bestBefore: new Date(now + 12 * 3600_000).toISOString(),
+        allergens: ['GLUTEN', 'EGGS'],
+        dietaryTags: ['VEG'],
+        storageInstructions: 'Keep chilled at 4°C',
+        collectionInstructions: 'Show QR at cake counter',
+        publishImmediately: true,
+      })
+      .expect(400);
+
+    const vegCake = await publishListing(m.token, m.locationId, {
+      title: 'Eggless Pineapple Cream Cake (500g)',
+      listingType: 'CAKE',
+      dietaryType: 'VEG',
+      portionLabel: 'Half-kg whole cake',
+      allergens: ['GLUTEN', 'DAIRY'],
+      dietaryTags: ['VEG'],
+      originalPricePaise: 50000,
+      discountedPricePaise: 25000,
+    });
+    const eggPastry = await publishListing(m.token, m.locationId, {
+      title: 'Chocolate Truffle Pastry (2 pcs)',
+      listingType: 'PASTRY',
+      dietaryType: 'EGG',
+      portionLabel: '2 slices · 240g',
+      allergens: ['GLUTEN', 'DAIRY'],
+      dietaryTags: ['EGG'],
+      originalPricePaise: 32000,
+      discountedPricePaise: 16000,
+    });
+    const nonVegPuff = await publishListing(m.token, m.locationId, {
+      title: 'Herb Roasted Chicken Puff (2 pcs)',
+      listingType: 'SAVOURY_SNACK',
+      dietaryType: 'NON_VEG',
+      portionLabel: '2 warm puffs',
+      allergens: ['GLUTEN'],
+      dietaryTags: ['NON_VEG'],
+      originalPricePaise: 28000,
+      discountedPricePaise: 14000,
+    });
+    expect(eggPastry.allergens).toContain('EGGS');
+    expect(eggPastry.dietaryType).toBe('EGG');
+
+    // Favorite bell alert was delivered to c1
+    const c1Notifs = await request(app.getHttpServer())
+      .get(`${prefix}/notifications`)
+      .set('Authorization', `Bearer ${c1.token}`)
+      .expect(200);
+    expect(
+      c1Notifs.body.some((n: any) => n.type === 'FAVORITE_COUNTER_LISTED'),
+    ).toBe(true);
+
+    // Discovery filters: VEG excludes EGG and NON_VEG; dietPreference=EGG includes VEG & EGG, excludes NON_VEG
+    const vegOnly = await request(app.getHttpServer())
+      .get(`${prefix}/discovery/listings?dietaryType=VEG`)
+      .expect(200);
+    expect(vegOnly.body.items.some((i: any) => i.id === vegCake.id)).toBe(true);
+    expect(vegOnly.body.items.some((i: any) => i.id === eggPastry.id)).toBe(false);
+    expect(vegOnly.body.items.some((i: any) => i.id === nonVegPuff.id)).toBe(false);
+
+    const vegPlusEgg = await request(app.getHttpServer())
+      .get(`${prefix}/discovery/listings?dietPreference=EGG`)
+      .expect(200);
+    expect(vegPlusEgg.body.items.some((i: any) => i.id === vegCake.id)).toBe(true);
+    expect(vegPlusEgg.body.items.some((i: any) => i.id === eggPastry.id)).toBe(true);
+    expect(vegPlusEgg.body.items.some((i: any) => i.id === nonVegPuff.id)).toBe(false);
+
+    // 5. Complete order & verify GET /orders/impact
+    const resOrder = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${c1.token}`)
+      .send({
+        locationId: m.locationId,
+        items: [{ listingId: eggPastry.id, quantity: 2 }],
+      })
+      .expect(201);
+    const paid = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${resOrder.body.id}/payment/simulate`)
+      .set('Authorization', `Bearer ${c1.token}`)
+      .send({ outcome: 'success' })
+      .expect(200);
+    await request(app.getHttpServer())
+      .post(`${prefix}/merchant/qr/collect`)
+      .set('Authorization', `Bearer ${m.token}`)
+      .send({ qrToken: paid.body.qrToken, foodHandedOverConfirmed: true })
+      .expect(200);
+
+    const impactRes = await request(app.getHttpServer())
+      .get(`${prefix}/orders/impact`)
+      .set('Authorization', `Bearer ${c1.token}`)
+      .expect(200);
+    expect(impactRes.body.collectedOrdersCount).toBe(1);
+    expect(impactRes.body.totalItemsRescued).toBe(2);
+    expect(impactRes.body.totalMoneySavedPaise).toBe(32000); // 2 * (320 - 160) INR
+    expect(impactRes.body.estimatedFoodSavedKg).toBe(1.3);
+    expect(impactRes.body.recentRescues.length).toBe(1);
+
+    // Unfavorite removes from list
+    await request(app.getHttpServer())
+      .delete(`${prefix}/favorites/${m.locationId}`)
+      .set('Authorization', `Bearer ${c1.token}`)
+      .expect(200);
+    const favsAfter = await request(app.getHttpServer())
+      .get(`${prefix}/favorites`)
+      .set('Authorization', `Bearer ${c1.token}`)
+      .expect(200);
+    expect(favsAfter.body.length).toBe(0);
+  });
+
+  it('18. Phase 10: Google Sign-In provisioning/linking, role isolation & per-surface refresh cookie isolation', async () => {
+    const devToken = (email: string, fullName: string) =>
+      `dev-google:${Buffer.from(JSON.stringify({ email, fullName }), 'utf8').toString('base64url')}`;
+
+    // 1. New customer Google Sign-In auto-provisions CUSTOMER + scoped dezzlr_refresh_customer cookie
+    const gNewRes = await request(app.getHttpServer())
+      .post(`${prefix}/auth/google`)
+      .set('X-Client-Surface', 'customer')
+      .send({ idToken: devToken('new-google-user@gmail.com', 'Google New') })
+      .expect(200);
+
+    expect(gNewRes.body.user.role).toBe('CUSTOMER');
+    expect(gNewRes.body.user.email).toBe('new-google-user@gmail.com');
+    const custCookies = gNewRes.headers['set-cookie'] as unknown as string[];
+    const custCookiePair = custCookies
+      ?.find((c) => c.startsWith('dezzlr_refresh_customer='))
+      ?.split(';')[0];
+    expect(custCookiePair).toBeDefined();
+
+    // 2. Existing customer links Google identity seamlessly on matching verified email
+    const existingCust = await registerCustomer('google-link');
+    const linkRes = await request(app.getHttpServer())
+      .post(`${prefix}/auth/google`)
+      .set('X-Client-Surface', 'customer')
+      .send({
+        idToken: devToken('cust-google-link@test.local', 'Cust Link'),
+      })
+      .expect(200);
+    expect(linkRes.body.user.id).toBe(existingCust.userId);
+
+    // 3. Existing merchant account cannot be bypassed into customer Google flow
+    await registerVerifiedMerchant('google-merch');
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/google`)
+      .set('X-Client-Surface', 'customer')
+      .send({
+        idToken: devToken('merchant-google-merch@test.local', 'Merchant Account'),
+      })
+      .expect(409);
+
+    // 4. Merchant login sets dezzlr_refresh_merchant cleanly WITHOUT clobbering customer's cookie
+    const mLoginRes = await request(app.getHttpServer())
+      .post(`${prefix}/auth/login`)
+      .set('X-Client-Surface', 'merchant')
+      .send({
+        email: 'merchant-google-merch@test.local',
+        password: 'MerchantPass123!',
+      })
+      .expect(200);
+    const merchCookies = mLoginRes.headers['set-cookie'] as unknown as string[];
+    const merchCookiePair = merchCookies
+      ?.find((c) => c.startsWith('dezzlr_refresh_merchant='))
+      ?.split(';')[0];
+    expect(merchCookiePair).toBeDefined();
+
+    // Customer refreshes independently using its scoped cookie even when both cookies exist on localhost
+    const cRefreshRes = await request(app.getHttpServer())
+      .post(`${prefix}/auth/refresh`)
+      .set('X-Client-Surface', 'customer')
+      .set('Cookie', `${custCookiePair}; ${merchCookiePair}`)
+      .send({})
+      .expect(200);
+    expect(cRefreshRes.body.user.email).toBe('new-google-user@gmail.com');
+
+    // Merchant refreshes independently using its scoped cookie
+    const mRefreshRes = await request(app.getHttpServer())
+      .post(`${prefix}/auth/refresh`)
+      .set('X-Client-Surface', 'merchant')
+      .set('Cookie', `${custCookiePair}; ${merchCookiePair}`)
+      .send({})
+      .expect(200);
+    expect(mRefreshRes.body.user.role).toBe('MERCHANT_OWNER');
   });
 });

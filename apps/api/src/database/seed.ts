@@ -32,6 +32,7 @@ export const SEED_IDS = {
   listingColdBrewMeal: '00000000-0000-4000-8000-000000000304',
   listingThali: '00000000-0000-4000-8000-000000000305',
   listingProduceCrate: '00000000-0000-4000-8000-000000000306',
+  listingEgglessCake: '00000000-0000-4000-8000-000000000307',
 };
 
 /**
@@ -81,10 +82,11 @@ export async function runSeed(config: AppConfig): Promise<void> {
     ];
 
     for (const [id, email, phone, passwordHash, fullName, role] of users) {
+      const referralCode = `DZ${id.slice(-6).toUpperCase()}`;
       await conn.execute(
-        `INSERT INTO users (id, email, phone, verified_phone, phone_verified_at, password_hash, full_name, role, status, preferred_locale)
-         VALUES (?, ?, ?, ?, NOW(3), ?, ?, ?, 'ACTIVE', 'en')`,
-        [id, email, phone, phone, passwordHash, fullName, role],
+        `INSERT INTO users (id, email, phone, verified_phone, phone_verified_at, password_hash, full_name, role, status, preferred_locale, diet_preference, preferred_city, preferred_locality_id, notifications_enabled, referral_code)
+         VALUES (?, ?, ?, ?, NOW(3), ?, ?, ?, 'ACTIVE', 'en', 'ALL', 'Lakhimpur', 'lakhimpur-sadar', 1, ?)`,
+        [id, email, phone, phone, passwordHash, fullName, role, referralCode],
       );
     }
 
@@ -164,12 +166,12 @@ export async function runSeed(config: AppConfig): Promise<void> {
         SEED_IDS.bakeryMerchant,
         SEED_IDS.bakeryLocation,
         'Fresh Whole-Wheat Loaf & Garlic Buns',
-        'Oven-fresh evening batch of whole-wheat bread loaf and 2 herb garlic buns.',
+        'Oven-fresh evening batch: 1 whole-wheat bread loaf and 2 herb garlic buns.',
         'BAKERY',
-        'ITEM',
+        'BREAD_BUN',
         '/assets/food-bakery.svg',
         26000,
-        15000, // ₹150 -> ₹8 reservation fee
+        15000, // ₹150 food + ₹8 fee
         12,
         10,
         0,
@@ -181,18 +183,20 @@ export async function runSeed(config: AppConfig): Promise<void> {
         bestBefore,
         JSON.stringify(['GLUTEN', 'DAIRY']),
         JSON.stringify(['VEG']),
+        'VEG',
         'Store in breathable paper bag; warm 3 mins before serving.',
-        'Pay ₹150 via UPI or cash directly at Sadar Bazar counter.',
+        'Show QR code at Sadar Bazar counter.',
         'BATCH-LMP-BK-01',
+        '1 loaf + 2 buns (~550g)',
       ],
       [
         SEED_IDS.listingCroissantBox,
         SEED_IDS.bakeryMerchant,
         SEED_IDS.bakeryLocation,
-        'Butter Patties & Cream Roll Box (4 pcs)',
-        'Crispy flaky baked patties and fresh vanilla cream rolls from afternoon batch.',
+        'Butter Patties & Vanilla Cream Rolls (4 pcs)',
+        '2 flaky baked paneer patties and 2 fresh vanilla cream rolls from afternoon batch.',
         'BAKERY',
-        'ITEM',
+        'SAVOURY_SNACK',
         '/assets/food-bakery.svg',
         34000,
         18000,
@@ -207,21 +211,23 @@ export async function runSeed(config: AppConfig): Promise<void> {
         bestBefore,
         JSON.stringify(['GLUTEN', 'DAIRY']),
         JSON.stringify(['VEG']),
+        'VEG',
         'Keep in cool dry container; consume same evening.',
         'Show QR code at Sadar Bazar pastry counter.',
         'BATCH-LMP-BK-02',
+        'Box of 4 pcs (~320g)',
       ],
       [
         SEED_IDS.listingPastryBag,
         SEED_IDS.bakeryMerchant,
         SEED_IDS.bakeryLocationCivilLines,
-        'Evening Cake & Muffin Surplus Box (4 pcs)',
-        'Assorted fresh sponge slices, choco-chip muffins, and tea cakes.',
+        'Belgian Chocolate Truffle Pastry (2 pcs)',
+        'Two rich dark chocolate sponge & ganache truffle pastry slices baked with fresh farm eggs.',
         'DESSERTS',
-        'SURPRISE_BAG',
+        'PASTRY',
         '/assets/food-desserts.svg',
         42000,
-        20000, // ₹200 -> ₹10 reservation fee
+        19900,
         6,
         6,
         0,
@@ -232,22 +238,52 @@ export async function runSeed(config: AppConfig): Promise<void> {
         preparedAt,
         bestBefore,
         JSON.stringify(['GLUTEN', 'DAIRY', 'EGGS']),
-        JSON.stringify(['VEG']),
-        'Consume within 12 hours or refrigerate airtight.',
-        'Ask cashier at Civil Lines main desk.',
+        JSON.stringify(['EGG']),
+        'EGG',
+        'Keep refrigerated at 4°C; best consumed within 12 hours.',
+        'Show pickup QR at Civil Lines dessert counter.',
         'BATCH-LMP-DS-01',
+        '2 pastry slices (~240g)',
+      ],
+      [
+        SEED_IDS.listingEgglessCake,
+        SEED_IDS.bakeryMerchant,
+        SEED_IDS.bakeryLocationCivilLines,
+        'Eggless Pineapple Fresh Cream Cake (500g)',
+        'Whole 500g pure eggless vanilla sponge layered with pineapple compote and whipped cream.',
+        'DESSERTS',
+        'CAKE',
+        '/assets/food-desserts.svg',
+        55000,
+        27500,
+        4,
+        4,
+        0,
+        0,
+        2,
+        pickupStart,
+        pickupEnd,
+        preparedAt,
+        bestBefore,
+        JSON.stringify(['GLUTEN', 'DAIRY']),
+        JSON.stringify(['VEG']),
+        'VEG',
+        'Refrigerate immediately at 2–5°C; consume within 24 hours.',
+        'Show pickup QR at Civil Lines main cake counter.',
+        'BATCH-LMP-DS-02',
+        'Whole cake · 500g',
       ],
       [
         SEED_IDS.listingColdBrewMeal,
         SEED_IDS.cafeMerchant,
         SEED_IDS.cafeLocation,
-        'Grilled Paneer Panini + Iced Coffee Combo',
-        'Freshly grilled spiced paneer panini sandwich paired with chilled house coffee.',
+        'Smoked Chicken Herb Panini + Iced Coffee',
+        'Freshly grilled herb-roasted chicken & cheese panini paired with chilled house coffee.',
         'CAFE',
-        'ITEM',
+        'CAFE_COMBO',
         '/assets/food-cafe.svg',
-        32000,
-        16000,
+        36000,
+        17900,
         10,
         10,
         0,
@@ -258,10 +294,12 @@ export async function runSeed(config: AppConfig): Promise<void> {
         preparedAt,
         bestBefore,
         JSON.stringify(['GLUTEN', 'DAIRY']),
-        JSON.stringify(['VEG']),
+        JSON.stringify(['NON_VEG']),
+        'NON_VEG',
         'Refrigerate coffee if not consumed immediately; enjoy panini warm.',
         'Pickup at Station Road espresso counter.',
         'BATCH-LMP-CF-01',
+        '1 panini + 300ml coffee',
       ],
       [
         SEED_IDS.listingThali,
@@ -270,7 +308,7 @@ export async function runSeed(config: AppConfig): Promise<void> {
         'Homestyle North Indian Veg Thali Box',
         'Dal tadka, seasonal paneer sabzi, jeera rice, 4 tawa rotis, and boondi raita packed hot.',
         'MEALS',
-        'ITEM',
+        'MEAL',
         '/assets/food-meals.svg',
         24000,
         12000,
@@ -285,21 +323,23 @@ export async function runSeed(config: AppConfig): Promise<void> {
         bestBefore,
         JSON.stringify(['DAIRY', 'GLUTEN']),
         JSON.stringify(['VEG']),
+        'VEG',
         'Consume within 3 hours or refrigerate and reheat above 75°C.',
         'Show QR at LRP Chauraha kitchen window B.',
         'BATCH-LMP-ML-01',
+        '1 full meal thali (~650g)',
       ],
       [
         SEED_IDS.listingProduceCrate,
         SEED_IDS.kitchenMerchant,
         SEED_IDS.kitchenLocation,
         'Fresh Chopped Salad & Greens Pack (500g)',
-        'Excess kitchen prep of crisp cucumber, lettuce, tomatoes, and coriander.',
+        'Crisp cucumber, lettuce, tomatoes, and coriander prepped fresh today.',
         'GROCERIES',
-        'ITEM',
+        'GROCERY_PACK',
         '/assets/food-groceries.svg',
         16000,
-        8000, // ₹80 -> ₹5 min reservation fee
+        8000, // ₹80 -> ₹5 min fee
         8,
         8,
         0,
@@ -311,9 +351,11 @@ export async function runSeed(config: AppConfig): Promise<void> {
         bestBefore,
         JSON.stringify(['NONE']),
         JSON.stringify(['VEG', 'VEGAN', 'GLUTEN_FREE', 'DAIRY_FREE']),
+        'VEG',
         'Keep refrigerated at 2-4°C; rinse before use.',
         'Show QR at LRP Chauraha kitchen window B.',
         'BATCH-LMP-GR-01',
+        '500g chilled pack',
       ],
     ];
 
@@ -323,33 +365,62 @@ export async function runSeed(config: AppConfig): Promise<void> {
           (id, merchant_id, location_id, title, description, category, listing_type, image_url,
            original_price_paise, discounted_price_paise, total_qty, available_qty, reserved_qty, collected_qty,
            max_per_order, pickup_start, pickup_end, prepared_at, best_before,
-           allergens_json, dietary_tags_json, storage_instructions, collection_instructions, batch_code, status, is_demo_fixture)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 1)`,
+           allergens_json, dietary_tags_json, dietary_type, storage_instructions, collection_instructions, batch_code, portion_label, status, is_demo_fixture)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 1)`,
         l,
       );
     }
 
-    // Historical collected reservation with separated Dezzlr fee vs offline merchant food payment
+    await conn.execute(
+      `INSERT INTO user_favorites (id, user_id, location_id)
+       VALUES (?, ?, ?), (?, ?, ?)`,
+      [
+        crypto.randomUUID(),
+        SEED_IDS.customerUser,
+        SEED_IDS.bakeryLocation,
+        crypto.randomUUID(),
+        SEED_IDS.customerUser,
+        SEED_IDS.bakeryLocationCivilLines,
+      ],
+    );
+
+    // Historical collected prepay reservations for order history & impact demos
     const sampleOrderId = '00000000-0000-4000-8000-000000000901';
+    const sampleOrder2Id = '00000000-0000-4000-8000-000000000902';
     const sampleCollectedAt = new Date(now.getTime() - 2 * 86400_000);
+    const sampleSlotStart = new Date(sampleCollectedAt.getTime() - 3600_000);
+    const sampleSlotEnd = new Date(sampleCollectedAt.getTime() + 3600_000);
     await conn.execute(
       `INSERT INTO orders
         (id, order_number, customer_id, merchant_id, location_id,
          status, reservation_fee_payment_status, merchant_payment_status,
-         merchant_confirmed_amount_paise, merchant_confirmed_payment_method, merchant_payment_confirmed_at, merchant_payment_confirmed_by, food_handed_over_at,
-         dezzlr_receipt_number,
-         subtotal_paise, food_subtotal_paise, reservation_fee_paise, reservation_fee_tax_paise, platform_fee_paise, merchant_payout_paise, total_paise,
-         reservation_expires_at, confirmed_at, collected_at, collected_by_user_id, pickup_code)
-       VALUES (?, 'DZ-20261202-DEMO', ?, ?, ?, 'COLLECTED', 'PAID', 'CONFIRMED_BY_MERCHANT', 30000, 'UPI', ?, ?, ?, 'DZ-FEE-20261202-DEMO', 30000, 30000, 1500, 0, 1500, 0, 1500, ?, ?, ?, ?, 'DEMO99')`,
+         food_handed_over_at, settlement_outcome, dezzlr_receipt_number,
+         subtotal_paise, food_subtotal_paise, reservation_fee_paise, reservation_fee_tax_paise, platform_fee_paise, merchant_payout_paise, total_paise, amount_charged_paise,
+         reservation_expires_at, pickup_slot_start, pickup_slot_end, confirmed_at, collected_at, collected_by_user_id, pickup_code)
+       VALUES
+        (?, 'DZ-20261202-DEMO', ?, ?, ?, 'COLLECTED', 'PAID', 'UNPAID', ?, 'COLLECTED', 'DZ-FEE-20261202-DEMO', 30000, 30000, 1500, 0, 1500, 30000, 31500, 31500, ?, ?, ?, ?, ?, ?, 'DEMO99'),
+        (?, 'DZ-20261209-DIYA', ?, ?, ?, 'COLLECTED', 'PAID', 'UNPAID', ?, 'COLLECTED', 'DZ-FEE-20261209-DIYA', 15000, 15000, 800, 0, 800, 15000, 15800, 15800, ?, ?, ?, ?, ?, ?, 'DIYA01')`,
       [
         sampleOrderId,
         SEED_IDS.customer2User,
         SEED_IDS.bakeryMerchant,
         SEED_IDS.bakeryLocation,
         sampleCollectedAt,
+        sampleCollectedAt,
+        sampleSlotStart,
+        sampleSlotEnd,
+        sampleCollectedAt,
+        sampleCollectedAt,
         SEED_IDS.bakeryStaffUser,
+
+        sampleOrder2Id,
+        SEED_IDS.customerUser,
+        SEED_IDS.bakeryMerchant,
+        SEED_IDS.bakeryLocation,
         sampleCollectedAt,
         sampleCollectedAt,
+        sampleSlotStart,
+        sampleSlotEnd,
         sampleCollectedAt,
         sampleCollectedAt,
         SEED_IDS.bakeryStaffUser,
@@ -359,18 +430,24 @@ export async function runSeed(config: AppConfig): Promise<void> {
     await conn.execute(
       `INSERT INTO order_items
         (id, order_id, listing_id, title_snapshot, unit_original_price_paise, unit_discounted_price_paise, quantity, line_total_paise, food_safety_snapshot_json)
-       VALUES (?, ?, ?, 'Fresh Whole-Wheat Loaf & Garlic Buns', 26000, 15000, 2, 30000, ?)`,
+       VALUES
+        (?, ?, ?, 'Fresh Whole-Wheat Loaf & Garlic Buns', 26000, 15000, 2, 30000, ?),
+        (?, ?, ?, 'Fresh Whole-Wheat Loaf & Garlic Buns', 26000, 15000, 1, 15000, ?)`,
       [
         crypto.randomUUID(),
         sampleOrderId,
         SEED_IDS.listingSourdough,
-        JSON.stringify({ allergens: ['GLUTEN', 'DAIRY'], dietaryTags: ['VEG'], batchCode: 'BATCH-LMP-BK-01' }),
+        JSON.stringify({ allergens: ['GLUTEN', 'DAIRY'], dietaryTags: ['VEG'], dietaryType: 'VEG', batchCode: 'BATCH-LMP-BK-01' }),
+        crypto.randomUUID(),
+        sampleOrder2Id,
+        SEED_IDS.listingSourdough,
+        JSON.stringify({ allergens: ['GLUTEN', 'DAIRY'], dietaryTags: ['VEG'], dietaryType: 'VEG', batchCode: 'BATCH-LMP-BK-01' }),
       ],
     );
 
     await conn.execute(
       `INSERT INTO reviews (id, order_id, customer_id, merchant_id, location_id, rating, comment)
-       VALUES (?, ?, ?, ?, ?, 5, 'Paid ₹15 reservation fee online and ₹300 by UPI at the Sadar Bazar counter. Bread was warm!')`,
+       VALUES (?, ?, ?, ?, ?, 5, 'Paid ₹315 online (₹300 food + ₹15 platform fee) and picked up warm bread at the Sadar Bazar counter!')`,
       [
         crypto.randomUUID(),
         sampleOrderId,

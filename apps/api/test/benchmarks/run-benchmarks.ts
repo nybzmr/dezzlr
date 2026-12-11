@@ -60,6 +60,7 @@ async function main() {
     'refunds',
     'reviews',
     'support_tickets',
+    'user_favorites',
     'users',
   ]) {
     await conn.query(`TRUNCATE TABLE ${t}`);

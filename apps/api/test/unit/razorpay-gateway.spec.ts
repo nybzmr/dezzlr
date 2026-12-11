@@ -166,7 +166,10 @@ describe('RazorpayGateway HTTP & simulated lookups', () => {
     ]);
 
     // Simulated mode remembers refunds by ref for crash-recovery idempotency
-    const simGw = new RazorpayGateway(getAppConfig(true));
+    const simGw = new RazorpayGateway({
+      ...getAppConfig(true),
+      PAYMENT_PROVIDER: 'simulated_razorpay',
+    });
     const sim1 = await simGw.refundPayment({
       gatewayPaymentId: 'pay_sim_1',
       amountPaise: 15000,

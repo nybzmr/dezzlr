@@ -58,10 +58,23 @@ export function configureApp(app: INestApplication, config: AppConfig): void {
           contentSecurityPolicy: {
             directives: {
               defaultSrc: ["'self'"],
-              scriptSrc: ["'self'", "'unsafe-inline'"],
-              styleSrc: ["'self'", "'unsafe-inline'"],
+              scriptSrc: [
+                "'self'",
+                "'unsafe-inline'",
+                'https://accounts.google.com/gsi/client',
+              ],
+              styleSrc: [
+                "'self'",
+                "'unsafe-inline'",
+                'https://accounts.google.com/gsi/style',
+              ],
               imgSrc: ["'self'", 'data:', 'https:'],
-              connectSrc: ["'self'", 'https:'],
+              frameSrc: ['https://accounts.google.com'],
+              connectSrc: [
+                "'self'",
+                'https:',
+                'https://accounts.google.com/gsi/',
+              ],
               fontSrc: ["'self'", 'data:'],
               objectSrc: ["'none'"],
               frameAncestors: ["'none'"],
@@ -98,6 +111,7 @@ export function configureApp(app: INestApplication, config: AppConfig): void {
       'Authorization',
       'X-Request-Id',
       'X-Client-Platform',
+      'X-Client-Surface',
       'X-Razorpay-Signature',
       'X-Razorpay-Event-Id',
     ],

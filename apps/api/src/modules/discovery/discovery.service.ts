@@ -1,13 +1,17 @@
+import crypto from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
 import {
   ALLERGENS,
   calculateDiscountPercent,
+  calculateOrderTotals,
   calculateReservationFee,
   DIETARY_TAGS,
+  DIETARY_TYPES,
   LISTING_CATEGORIES,
   LISTING_TYPES,
+  USER_DIET_PREFERENCES,
 } from '@dezzlr/shared';
 import { Errors } from '../../common/errors';
 import { AppConfig } from '../../config/env';
@@ -22,6 +26,8 @@ export const discoveryQuerySchema = z.object({
   q: z.string().trim().max(100).optional(),
   category: z.enum(LISTING_CATEGORIES).optional(),
   listingType: z.enum(LISTING_TYPES).optional(),
+  dietaryType: z.enum(DIETARY_TYPES).optional(),
+  dietPreference: z.enum(USER_DIET_PREFERENCES).optional(),
   dietary: z.enum(DIETARY_TAGS).optional(),
   excludeAllergen: z.string().trim().optional(),
   maxPricePaise: z.coerce.number().int().positive().optional(),
@@ -109,6 +115,15 @@ export class DiscoveryService {
       where.push('fl.listing_type = ?');
       params.push(query.listingType);
     }
+    if (query.dietaryType) {
+      where.push('fl.dietary_type = ?');
+      params.push(query.dietaryType);
+    }
+    if (query.dietPreference === 'VEG') {
+      where.push("fl.dietary_type = 'VEG'");
+    } else if (query.dietPreference === 'EGG') {
+      where.push("fl.dietary_type IN ('VEG', 'EGG')");
+    }
     if (query.dietary) {
       where.push('JSON_CONTAINS(fl.dietary_tags_json, ?)');
       params.push(JSON.stringify(query.dietary));
@@ -146,10 +161,10 @@ export class DiscoveryService {
         fl.category, fl.listing_type, fl.image_url,
         fl.original_price_paise, fl.discounted_price_paise, fl.currency,
         ROUND(((fl.original_price_paise - fl.discounted_price_paise) * 100.0) / fl.original_price_paise) AS discount_pct,
-        fl.available_qty, fl.max_per_order,
+        fl.available_qty, fl.reserved_qty, fl.collected_qty, fl.max_per_order,
         fl.pickup_start, fl.pickup_end, fl.prepared_at, fl.best_before,
-        fl.allergens_json, fl.dietary_tags_json,
-        fl.storage_instructions, fl.collection_instructions, fl.batch_code,
+        fl.allergens_json, fl.dietary_tags_json, fl.dietary_type,
+        fl.storage_instructions, fl.collection_instructions, fl.batch_code, fl.portion_label,
         m.business_name, m.business_type, m.fssai_license_no, m.fssai_valid_until, m.contact_phone,
         ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.city, ml.phone AS location_phone,
         CAST(ml.lat AS DOUBLE) AS lat, CAST(ml.lng AS DOUBLE) AS lng,
@@ -182,6 +197,7 @@ export class DiscoveryService {
       items: rows.map((r) => {
         const discountedPaise = Number(r.discounted_price_paise);
         const feePreview = calculateReservationFee(discountedPaise, feeConfig);
+        const totals = calculateOrderTotals(discountedPaise, feeConfig);
         return {
           id: String(r.id),
           merchantId: String(r.merchant_id),
@@ -190,6 +206,8 @@ export class DiscoveryService {
           description: String(r.description),
           category: String(r.category),
           listingType: String(r.listing_type),
+          dietaryType: String(r.dietary_type || 'VEG'),
+          portionLabel: r.portion_label ? String(r.portion_label) : null,
           imageUrl: String(r.image_url),
           originalPricePaise: Number(r.original_price_paise),
           discountedPricePaise: discountedPaise,
@@ -199,8 +217,13 @@ export class DiscoveryService {
           ),
           estimatedReservationFeePaise: feePreview.payNowPaise,
           estimatedPayAtPickupPaise: feePreview.payAtPickupPaise,
+          estimatedPlatformFeePaise: totals.platformFeePaise,
+          estimatedPlatformFeeTaxPaise: totals.platformFeeTaxPaise,
+          estimatedTotalPayablePaise: totals.totalPayablePaise,
           currency: String(r.currency),
           availableQty: Number(r.available_qty),
+          soldTonightCount:
+            Number(r.reserved_qty ?? 0) + Number(r.collected_qty ?? 0),
           maxPerOrder: Number(r.max_per_order),
           pickupStart: r.pickup_start,
           pickupEnd: r.pickup_end,
@@ -279,6 +302,7 @@ export class DiscoveryService {
 
     const discountedPaise = Number(r.discounted_price_paise);
     const feePreview = calculateReservationFee(discountedPaise, feeConfig);
+    const totals = calculateOrderTotals(discountedPaise, feeConfig);
 
     return {
       id: String(r.id),
@@ -288,6 +312,8 @@ export class DiscoveryService {
       description: String(r.description),
       category: String(r.category),
       listingType: String(r.listing_type),
+      dietaryType: String(r.dietary_type || 'VEG'),
+      portionLabel: r.portion_label ? String(r.portion_label) : null,
       imageUrl: String(r.image_url),
       originalPricePaise: Number(r.original_price_paise),
       discountedPricePaise: discountedPaise,
@@ -297,9 +323,13 @@ export class DiscoveryService {
       ),
       estimatedReservationFeePaise: feePreview.payNowPaise,
       estimatedPayAtPickupPaise: feePreview.payAtPickupPaise,
+      estimatedPlatformFeePaise: totals.platformFeePaise,
+      estimatedPlatformFeeTaxPaise: totals.platformFeeTaxPaise,
+      estimatedTotalPayablePaise: totals.totalPayablePaise,
       feeRule: feePreview.configSnapshot,
       currency: String(r.currency),
       availableQty: Number(r.available_qty),
+      soldTonightCount: Number(r.reserved_qty ?? 0) + Number(r.collected_qty ?? 0),
       maxPerOrder: Number(r.max_per_order),
       pickupStart: r.pickup_start,
       pickupEnd: r.pickup_end,
@@ -346,5 +376,75 @@ export class DiscoveryService {
         createdAt: rv.created_at,
       })),
     };
+  }
+
+  async listFavorites(userId: string) {
+    const rows = await this.db.query<RowDataPacket[]>(
+      `SELECT uf.location_id, uf.created_at AS favorited_at,
+              ml.name AS location_name, ml.neighborhood, ml.city, ml.address_line1,
+              CAST(ml.avg_rating AS DOUBLE) AS avg_rating, ml.review_count,
+              m.id AS merchant_id, m.business_name, m.business_type,
+              (SELECT COUNT(*)
+               FROM food_listings fl
+               WHERE fl.location_id = ml.id
+                 AND fl.status = 'ACTIVE'
+                 AND fl.available_qty > 0
+                 AND fl.pickup_end > NOW(3)) AS active_listing_count,
+              (SELECT MIN(fl.discounted_price_paise)
+               FROM food_listings fl
+               WHERE fl.location_id = ml.id
+                 AND fl.status = 'ACTIVE'
+                 AND fl.available_qty > 0
+                 AND fl.pickup_end > NOW(3)) AS min_price_paise
+       FROM user_favorites uf
+       JOIN merchant_locations ml ON ml.id = uf.location_id
+       JOIN merchants m ON m.id = ml.merchant_id
+       WHERE uf.user_id = ?
+       ORDER BY uf.created_at DESC`,
+      [userId],
+    );
+
+    return rows.map((r) => ({
+      locationId: String(r.location_id),
+      merchantId: String(r.merchant_id),
+      businessName: String(r.business_name),
+      businessType: String(r.business_type),
+      locationName: String(r.location_name),
+      neighborhood: String(r.neighborhood),
+      city: String(r.city),
+      addressLine1: String(r.address_line1),
+      avgRating: Number(r.avg_rating ?? 0),
+      reviewCount: Number(r.review_count ?? 0),
+      activeListingCount: Number(r.active_listing_count ?? 0),
+      minPricePaise: r.min_price_paise !== null ? Number(r.min_price_paise) : null,
+      favoritedAt: r.favorited_at,
+    }));
+  }
+
+  async addFavorite(userId: string, locationId: string) {
+    const locRows = await this.db.query<RowDataPacket[]>(
+      'SELECT id FROM merchant_locations WHERE id = ? AND is_active = 1 LIMIT 1',
+      [locationId],
+    );
+    if (!locRows[0]) {
+      throw Errors.notFound('LOCATION_NOT_FOUND', 'Store counter location not found');
+    }
+
+    await this.db.execute(
+      `INSERT INTO user_favorites (id, user_id, location_id)
+       VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE location_id = VALUES(location_id)`,
+      [crypto.randomUUID(), userId, locationId],
+    );
+
+    return { locationId, favorited: true };
+  }
+
+  async removeFavorite(userId: string, locationId: string) {
+    await this.db.execute(
+      'DELETE FROM user_favorites WHERE user_id = ? AND location_id = ?',
+      [userId, locationId],
+    );
+    return { locationId, favorited: false };
   }
 }

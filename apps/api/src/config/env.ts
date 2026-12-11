@@ -166,6 +166,20 @@ const envSchema = z
       .refine(isValidBase64Key32, {
         message: 'PAYOUT_DATA_KEY must be base64 encoding of 32 bytes',
       }),
+
+    GOOGLE_CLIENT_ID: z
+      .string()
+      .optional()
+      .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined)),
+    GOOGLE_IOS_CLIENT_ID: z
+      .string()
+      .optional()
+      .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined)),
+    GOOGLE_ANDROID_CLIENT_ID: z
+      .string()
+      .optional()
+      .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined)),
+    GOOGLE_AUTH_MODE: z.enum(['auto', 'google', 'simulated']).default('auto'),
   })
   .superRefine((cfg, ctx) => {
     if (cfg.NODE_ENV === 'production') {
@@ -255,6 +269,13 @@ const envSchema = z
           code: z.ZodIssueCode.custom,
           path: ['OTP_HMAC_SECRET'],
           message: 'OTP_HMAC_SECRET must be a strong non-placeholder secret (>= 32 chars) in production',
+        });
+      }
+      if (cfg.GOOGLE_AUTH_MODE === 'simulated') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['GOOGLE_AUTH_MODE'],
+          message: 'GOOGLE_AUTH_MODE=simulated is forbidden in production',
         });
       }
     }

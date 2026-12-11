@@ -14,11 +14,14 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Request, Response } from 'express';
 import { z } from 'zod';
 import {
+  googleSignInSchema,
   loginSchema,
+  redeemReferralSchema,
   registerCustomerSchema,
   registerMerchantSchema,
   requestPhoneOtpSchema,
   SUPPORTED_LOCALES,
+  updateProfileSchema,
   verifyPhoneOtpSchema,
 } from '@dezzlr/shared';
 import { ZodValidationPipe } from '../../common/zod-pipe';
@@ -47,12 +50,35 @@ export class AuthController {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
-  private attachRefreshCookie(res: Response, refreshToken: string): void {
-    res.cookie(REFRESH_COOKIE_NAME, refreshToken, {
+  private resolveRefreshCookieName(req: Request): string {
+    const surface = req.header('x-client-surface')?.toLowerCase();
+    if (surface === 'customer') return 'dezzlr_refresh_customer';
+    if (surface === 'merchant') return 'dezzlr_refresh_merchant';
+    if (surface === 'admin') return 'dezzlr_refresh_admin';
+    return REFRESH_COOKIE_NAME;
+  }
+
+  private attachRefreshCookie(
+    req: Request,
+    res: Response,
+    refreshToken: string,
+  ): void {
+    const cookieName = this.resolveRefreshCookieName(req);
+    res.cookie(cookieName, refreshToken, {
       httpOnly: true,
       sameSite: 'lax',
       secure: this.config.COOKIE_SECURE || this.config.NODE_ENV === 'production',
       maxAge: this.config.JWT_REFRESH_TTL_SECONDS * 1000,
+      path: `/${this.config.API_PREFIX}/auth`,
+    });
+  }
+
+  private clearSurfaceCookie(req: Request, res: Response): void {
+    const cookieName = this.resolveRefreshCookieName(req);
+    res.clearCookie(cookieName, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: this.config.COOKIE_SECURE || this.config.NODE_ENV === 'production',
       path: `/${this.config.API_PREFIX}/auth`,
     });
   }
@@ -62,7 +88,7 @@ export class AuthController {
     res: Response,
     tokens: AuthTokenResponse,
   ) {
-    this.attachRefreshCookie(res, tokens.refreshToken);
+    this.attachRefreshCookie(req, res, tokens.refreshToken);
     const isMobile = req.header('x-client-platform') === 'mobile';
     // Web browsers use HttpOnly cookie; mobile native clients use SecureStore via body token
     if (isMobile) return tokens;
@@ -118,6 +144,22 @@ export class AuthController {
 
   @Public()
   @HttpCode(200)
+  @Post('google')
+  async googleSignIn(
+    @Body(new ZodValidationPipe(googleSignInSchema))
+    body: z.infer<typeof googleSignInSchema>,
+    @Req() req: RequestWithContext,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const tokens = await this.authService.signInWithGoogle(body.idToken, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+    return this.formatAuthResponse(req, res, tokens);
+  }
+
+  @Public()
+  @HttpCode(200)
   @Post('refresh')
   async refresh(
     @Body(new ZodValidationPipe(refreshBodySchema))
@@ -125,7 +167,8 @@ export class AuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const cookieToken = req.cookies?.[REFRESH_COOKIE_NAME] as string | undefined;
+    const cookieName = this.resolveRefreshCookieName(req);
+    const cookieToken = req.cookies?.[cookieName] as string | undefined;
     const token = body.refreshToken ?? cookieToken ?? '';
     const tokens = await this.authService.refresh(token);
     return this.formatAuthResponse(req, res, tokens);
@@ -140,11 +183,10 @@ export class AuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const cookieToken = req.cookies?.[REFRESH_COOKIE_NAME] as string | undefined;
+    const cookieName = this.resolveRefreshCookieName(req);
+    const cookieToken = req.cookies?.[cookieName] as string | undefined;
     await this.authService.logout(body.refreshToken ?? cookieToken);
-    res.clearCookie(REFRESH_COOKIE_NAME, {
-      path: `/${this.config.API_PREFIX}/auth`,
-    });
+    this.clearSurfaceCookie(req, res);
     return { loggedOut: true };
   }
 
@@ -152,6 +194,36 @@ export class AuthController {
   @Get('me')
   me(@CurrentUser() user: AuthUser) {
     return this.authService.getProfile(user.id);
+  }
+
+  @ApiBearerAuth()
+  @Patch('me')
+  updateMe(
+    @CurrentUser() user: AuthUser,
+    @Body(new ZodValidationPipe(updateProfileSchema))
+    body: z.infer<typeof updateProfileSchema>,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.authService.updateProfile(user.id, body, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+  }
+
+  @ApiBearerAuth()
+  @Roles('CUSTOMER')
+  @HttpCode(200)
+  @Post('referral/redeem')
+  redeemReferral(
+    @CurrentUser() user: AuthUser,
+    @Body(new ZodValidationPipe(redeemReferralSchema))
+    body: z.infer<typeof redeemReferralSchema>,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.authService.redeemReferralCode(user.id, body.code, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
   }
 
   @ApiBearerAuth()
@@ -197,9 +269,7 @@ export class AuthController {
       ip: req.ip,
       requestId: req.requestId,
     });
-    res.clearCookie(REFRESH_COOKIE_NAME, {
-      path: `/${this.config.API_PREFIX}/auth`,
-    });
+    this.clearSurfaceCookie(req, res);
     return result;
   }
 }

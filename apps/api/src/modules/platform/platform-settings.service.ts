@@ -141,6 +141,27 @@ export class PlatformSettingsService {
         this.config.PAYMENT_PROVIDER === 'simulated_razorpay'
           ? ('simulated' as const)
           : ('razorpay' as const),
+      googleAuth: (() => {
+        const hasClientId = Boolean(
+          this.config.GOOGLE_CLIENT_ID ||
+            this.config.GOOGLE_IOS_CLIENT_ID ||
+            this.config.GOOGLE_ANDROID_CLIENT_ID,
+        );
+        const mode: 'google' | 'simulated' | 'disabled' =
+          this.config.GOOGLE_AUTH_MODE === 'google' ||
+          (this.config.GOOGLE_AUTH_MODE === 'auto' && hasClientId)
+            ? 'google'
+            : this.config.NODE_ENV !== 'production'
+              ? 'simulated'
+              : 'disabled';
+        return {
+          enabled: mode !== 'disabled',
+          mode,
+          clientId: this.config.GOOGLE_CLIENT_ID ?? null,
+          iosClientId: this.config.GOOGLE_IOS_CLIENT_ID ?? null,
+          androidClientId: this.config.GOOGLE_ANDROID_CLIENT_ID ?? null,
+        };
+      })(),
     };
   }
 
