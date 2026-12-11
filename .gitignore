@@ -1,13 +1,47 @@
+# Dependencies & build outputs
 node_modules/
 dist/
 build/
 coverage/
-.dev/
-.env
-.env.local
-*.log
-*.tsbuildinfo
-.DS_Store
 apps/*/dist/
 packages/*/dist/
+.vite/
+.turbo/
+.cache/
+.eslintcache
+
+# Local runtime & database state
+.dev/
 tmp/
+uploads/
+private-uploads/
+*.log
+*.tsbuildinfo
+*.sql.bak
+*.dump
+
+# Environment & secrets (keep .env.example committed)
+.env
+.env.*
+!.env.example
+
+# Expo / React Native & mobile signing keys
+.expo/
+web-build/
+*.pem
+*.p8
+*.p12
+*.jks
+*.keystore
+*.key
+*.mobileprovision
+google-services.json
+GoogleService-Info.plist
+*firebase-adminsdk*.json
+
+# Test reports & OS clutter
+test-results/
+playwright-report/
+.DS_Store
+Thumbs.db
+.idea/
