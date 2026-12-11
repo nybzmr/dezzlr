@@ -25,4 +25,4 @@ Use **MySQL 9.7 (InnoDB)** locally via `scripts/dev-db.sh` (port `3307`) and **M
 
 - All SQL queries live inside dedicated repository/service boundaries in `apps/api`, avoiding ORM-specific dialect lock-in.
 - Noticeable MySQL nuance handled explicitly in SQL helpers: MySQL `SRID 4326` defaults to `(latitude, longitude)` axis order unless specified with `'axis-order=long-lat'` or explicit `ST_PointFromText('POINT(lat lng)', 4326)`. We standardize on a tested `GeoPoint` helper and verify index usage with `EXPLAIN`.
-- If Phase 2 introduces multi-polygon delivery zones, migrating repositories to PostgreSQL + PostGIS requires updating only the spatial query helper and DDL.
+- If future multi-polygon delivery zones are introduced, migrating repositories to PostgreSQL + PostGIS requires updating only the spatial query helper and DDL.

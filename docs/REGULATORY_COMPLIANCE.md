@@ -1,52 +1,28 @@
-# Regulatory & Operational Compliance Readiness (India / Lakhimpur Launch)
+# Regulatory, Food Safety & Financial Compliance
 
-> [!IMPORTANT]
-> Software controls implemented in this repository **support** regulatory readiness but **do not substitute for qualified legal counsel, Chartered Accountant tax opinions, statutory registrations, or corporate appointments**. The legal items listed below as **Pending Sign-Off** MUST be completed before public launch.
+---
 
-## 1. Food Safety & FSSAI Requirements (incl. FSSAI Order Dated 18 March 2026)
+## 1. Food Safety & Mandatory Dietary Labeling (FSSAI)
 
-### Implemented Technical Controls
-- Every merchant stores mandatory `fssai_license_no`, `fssai_status` (`PENDING`, `VERIFIED`, `EXPIRED`, `SUSPENDED`), `fssai_valid_until`, and `contact_phone`.
-- Listing publication (`CatalogService`) enforces `verification_status = 'VERIFIED'`, `fssai_status = 'VERIFIED'`, and unexpired `fssai_valid_until >= CURDATE()`. Discovery (`DiscoveryService`) automatically hides expired FSSAI listings.
-- Every food listing captures mandatory `prepared_at`, `best_before`, `pickup_start`, `pickup_end`, `allergens_json`, `dietary_tags_json`, `storage_instructions`, `collection_instructions`, and optional `batch_code`, with an immutable snapshot frozen into `order_items.food_safety_snapshot_json`.
-- Merchant KYC files upload privately (`POST /merchant/documents/upload`) with magic-byte verification (`application/pdf`, JPEG, PNG, WEBP) and admin review.
-- Consumers and merchants can flag unsafe batches (`POST /incidents` or `POST /merchant/orders/:id/cancel` with `unsafeFood=true`), halting collection, blocking the listing (`MODERATED_BLOCKED`), logging `food_safety_incidents`, and refunding reservation fees.
+- **Merchant KYC Gating**: Only merchants with `verification_status = 'VERIFIED'` and valid FSSAI license metadata (`fssai_license_no`, `fssai_valid_until`, `fssai_status`) can publish `ACTIVE` listings. Unverified accounts are limited to drafts.
+- **Explicit Bakery & Food Classification (`dietaryType`)**:
+  - Every food listing requires **`VEG` (Veg Eggless)**, **`EGG` (Contains Egg)**, or **`NON_VEG`**.
+  - Cross-field Zod validation in [`createListingSchema`](../packages/shared/src/schemas.ts) rejects incompatible combinations (for example, `VEG` declared alongside allergen `EGGS`, or `EGG` tagged alongside `VEGAN` or `JAIN`).
+- **Allergens & Traceability**: Listings require allergen declarations, `preparedAt`, `bestBefore` (`>= pickupEnd`), storage guidance, and pickup instructions displayed across discovery cards, checkout summaries, order tickets, and the counter QR scanner.
+- **Food Safety Recall / Stop-Sale**: Store staff or owners can cancel an active order/listing with `unsafeFood: true`, transitioning affected orders to `FOOD_SAFETY_BLOCKED` for full automatic refunds and creating an Admin record in `food_safety_incidents`.
 
-### Mandatory Legal / Operational Sign-Offs Pending
-- Confirm Dezzlr's own **FSSAI E-Commerce FBO registration** vs Pure Marketplace/Discovery classification with food-law counsel under applicable **FSSAI orders (including 18 March 2026 directions on shelf-life, batch traceability, and e-commerce food display)**.
-- Define periodic administrative re-verification workflows when a merchant's FSSAI license nears expiry.
+---
 
-## 2. Consumer Protection (E-Commerce) Rules, 2020 & Amendment Rules, 2026 (Effective 1 Jan 2027)
+## 2. Payments, Settlement & Tax Configuration
 
-### Implemented Technical Controls
-- Transparent price split across API, Customer Mobile App, and Web Checkout: online reservation fee (`Pay now`) is visually and contractually separated from food price payable directly to the merchant (`Pay at pickup`), alongside clear cancellation refund cutoffs and no-show disclosures.
-- Merchant identity (`businessName`), `fssaiLicenseNo`, and store contact info appear on customer order tickets.
-- Configurable Grievance Officer contact fields exist in `platform_settings` (`grievance_officer_name`, `grievance_officer_email`, `grievance_officer_phone`) and are surfaced publicly via `GET /config/public`.
-- Persistent support ticketing (`support_tickets`) records timestamps (`created_at`, `updated_at`) to audit adherence to SLA targets (e.g., 48-hour acknowledgement / 1-month resolution).
+- **Payment Processing**: Online payments run through Razorpay (`PAYMENT_PROVIDER=razorpay`). `simulated_razorpay` is blocked at startup when `NODE_ENV=production`.
+- **Tax Mode Controls**: `platform_settings.tax_mode` defaults to `UNCONFIGURED_PENDING_CA_REVIEW` and supports `GST_EXCLUSIVE`, `GST_INCLUSIVE`, or `EXEMPT` once tax classification is configured.
+- **Merchant Payout Security**: Bank account numbers are stored encrypted with AES-256-GCM (`PAYOUT_DATA_KEY`) in `merchant_payout_accounts.bank_account_enc` and require explicit admin verification (`verified_by_admin_id`) before payouts are batched or marked paid with UTR references.
 
-### Mandatory Legal / Operational Sign-Offs Pending
-- Appoint an India-resident **Grievance Officer** and **Nodal Contact Person** with real company email/phone and update `platform_settings` via `PATCH /admin/settings`.
-- Publish lawyer-drafted **Terms of Service**, **Cancellation & Refund Policy**, and **Partner Merchant Agreement** clarifying direct merchant food supply vs Dezzlr booking service.
+---
 
-## 3. GST & Indirect Tax Compliance
+## 3. Data Privacy & Grievance Redressal
 
-### Implemented Technical Controls
-- Integer-paise fee engine supports independent tax tracking (`reservation_fee_paise` vs `reservation_fee_tax_paise`) and fee-only receipt numbers (`DZ-FEE-...`).
-- Tax calculation defaults safely to `tax_mode = 'UNCONFIGURED_PENDING_CA_REVIEW'` (`tax_rate_bps = 0`) rather than assuming an unverified GST slab.
-
-### Mandatory CA / Tax Sign-Off Pending
-- Obtain formal written Chartered Accountant sign-off covering:
-  1. Applicable GST rate and SAC code for Dezzlr's reservation fee (e.g., 18% GST applicability under GST registration thresholds).
-  2. Confirmation that Section 9(5) / Section 52 TCS rules on restaurant food value do not apply when Dezzlr does not collect or settle consideration for the food supply — or operational adjustments if any tax authority interpretation requires otherwise.
-  3. Compliant e-invoicing / tax invoice template once `GST_EXCLUSIVE` is enabled in Admin Settings.
-
-## 4. Digital Personal Data Protection (DPDP) Act & Information Security
-
-### Implemented Technical Controls
-- Password hashing via per-user salted `scrypt`; web access tokens stored in memory with `HttpOnly` refresh cookies; mobile tokens stored via `expo-secure-store`.
-- KYC documents saved outside static web roots (`chmod 0600`) with strict owner/admin RBAC (`404` on cross-tenant downloads).
-- Role-based audit logs (`audit_logs`) tracking verification, moderation, fee settings changes, refunds, and QR collections.
-
-### Mandatory Legal / Operational Sign-Off Pending
-- Publish explicit DPDP-compliant **Privacy Notice** covering phone OTP, precise location usage, push tokens, grievance rights, and automated data deletion/anonymization retention schedules.
-- Execute Data Processing Agreements (DPAs) with cloud host, MySQL backup storage, Razorpay, Expo Push, and SMS gateway vendors.
+- **Self-Serve Customer Account Deletion (`DELETE /api/v1/auth/me`)**: Clears customer PII (`full_name`, `email`, `google_sub`, `avatar_url`, `phone`, `verified_phone`, `phone_verified_at`, `preferred_city`, `preferred_locality_id`, `notifications_enabled = 0`), sets `status = 'SUSPENDED'`, deletes `user_favorites`, `push_tokens`, and `phone_verification_otps`, and revokes active refresh tokens while keeping historical order accounting records intact. Deletion returns `409 Conflict` while active holds (`FEE_PENDING`, `PAYMENT_PENDING`), confirmed pickups (`CONFIRMED`), pending `NO_SHOW` orders, or `OPEN` disputes remain.
+- **Session & Token Hygiene**: Refresh tokens are stored hashed in `refresh_tokens` and rotated on every use; web clients store refresh tokens exclusively in surface-scoped `HttpOnly` cookies (`dezzlr_refresh_customer`, `dezzlr_refresh_merchant`, `dezzlr_refresh_admin`).
+- **Grievance Desk**: Published via `GET /api/v1/config/public` (`grievanceOfficerName`, `email`, `phone`) and displayed inside the Customer Web/Mobile **Help** screen.

@@ -1,62 +1,30 @@
-# Database Documentation
+# Dezzlr Database Schema & Migrations
 
-## Overview
+Engine: **MySQL 8.4 LTS** (tested with MySQL 8.4 and 9.x), InnoDB (`utf8mb4_0900_ai_ci`), UTC session timezone (`+00:00`).
+Migrations live in [`apps/api/migrations/`](../apps/api/migrations) and are executed by [`apps/api/src/database/migrator.ts`](../apps/api/src/database/migrator.ts) via [`cli-migrate.ts`](../apps/api/src/database/cli-migrate.ts). Migrations are strictly forward-only; previously applied files must never be edited.
 
-Dezzlr uses **MySQL (`InnoDB`)** — tested on **MySQL 9.7.1** locally (`127.0.0.1:3307`) and configured on **MySQL 8.4 LTS** in Docker Compose — with every session pinned to **UTC (`+00:00`)** (`SET time_zone = '+00:00'`), `READ COMMITTED` transaction isolation, and **integer paise** columns (`*_paise`) for exact monetary math.
+---
 
-Schema changes follow strict forward-only SQL migrations (`apps/api/migrations/`):
-- `001_initial_schema.sql` — Core tables (preserved untouched).
-- `002_reservation_fee_model.sql` — Adds `platform_settings` (Lakhimpur & reservation fee defaults) and alters `orders` for reservation fees, offline direct merchant payment tracking, cancellation snapshots, and pickup slots.
-- `003_security_compliance_push_lakhimpur.sql` — Adds phone verification OTPs, Expo push tokens, food safety incidents, private KYC metadata columns, `fssai_valid_until`/`fssai_status`, `is_demo_fixture` flags, and `PICKUP_REMINDER` job type.
+## Forward-Only Migration History (`001`–`009`)
 
-## Entity Relationship Diagram
+| File | Scope |
+| --- | --- |
+| `001_initial_schema.sql` | Core tables (`schema_migrations`, `users`, `refresh_tokens`, `merchants`, `merchant_documents`, `merchant_locations`, `merchant_staff`, `food_listings`, `orders`, `order_items`, `order_events`, `payment_attempts`, `payment_webhook_events`, `refunds`, `merchant_settlements`, `reviews`, `notifications`, `support_tickets`, `audit_logs`, `background_jobs`) |
+| `002_reservation_fee_model.sql` | `platform_settings` table plus fee, tax, pickup slot, and policy snapshot columns on `orders` and refund tracking extensions |
+| `003_security_compliance_push_lakhimpur.sql` | `phone_verification_otps`, `push_tokens`, `food_safety_incidents`, `users.phone_verified_at` & `preferred_locale`, merchant FSSAI metadata, and private document storage metadata |
+| `004_prepay_noshow.sql` | Prepay accounting columns (`amount_charged_paise`, `refunded_paise`), No-Show Seller Decision (`seller_decision`, `seller_decision_at`, `seller_decision_deadline_at`, `settlement_outcome`, `dispute_status`), expanded `orders.status` and `background_jobs.job_type` enums, and `platform_settings` prepay/payout defaults |
+| `005_payouts.sql` | Merchant payout ledger and batches: `merchant_payout_accounts` (`upi_vpa`, `bank_account_enc`, `bank_ifsc`, `bank_account_last4`), `merchant_payables`, `payout_batches`, `payout_batch_items` |
+| `006_phone_gating.sql` | Mandatory checkout phone gating (`users.verified_phone` `UNIQUE`, `reservation_blocked_until`, `expired_holds_24h_count`) and OTP lookup index `idx_phone_otp_phone_created` |
+| `007_disputes.sql` | `order_disputes` (`OPEN`, `RESOLVED_CUSTOMER`, `RESOLVED_MERCHANT`), `merchants.review_flag`, `users.no_show_count_30d`, and `merchant_payables.kind` (`PAYABLE`, `ADJUSTMENT`) |
+| `008_ux_features.sql` | User preferences & referrals (`diet_preference`, `preferred_city`, `preferred_locality_id`, `notifications_enabled`, `referral_code` `UNIQUE`, `referred_by_user_id`), itemized listing types + `food_listings.dietary_type` (`VEG\|EGG\|NON_VEG`) & `portion_label`, and `user_favorites` |
+| `009_google_oauth.sql` | Google Sign-In identity linking columns on `users`: `google_sub` (`UNIQUE`) and `avatar_url` |
 
-```mermaid
-erDiagram
-  platform_settings ||--o{ orders : configures_snapshot
-  users ||--o| merchants : owns
-  users ||--o{ refresh_tokens : holds
-  users ||--o{ phone_verification_otps : verifies
-  users ||--o{ push_tokens : registers
-  users ||--o{ orders : reserves
-  merchants ||--o{ merchant_locations : operates
-  merchants ||--o{ merchant_documents : uploads_privately
-  merchants ||--o{ merchant_staff : employs
-  merchants ||--o{ food_listings : publishes
-  merchant_locations ||--o{ food_listings : stocks
-  orders ||--|{ order_items : contains
-  orders ||--o{ order_events : logs
-  orders ||--o{ payment_attempts : charges_fee_only
-  orders ||--o{ refunds : refunds_fee
-  orders ||--o| reviews : receives
-  orders ||--o{ food_safety_incidents : reports
-```
+---
 
-## Tables & Critical Constraints
+## Concurrency & Security Invariants
 
-| Table | Purpose | Key Constraints & Indexes |
-|---|---|---|
-| `platform_settings` | Runtime reservation fee formula, tax mode, cancellation policy, grievance contact & Lakhimpur launch center | `chk_fee_bounds`, `chk_tax_rate`, singleton `'default'` row |
-| `users` | Accounts across `CUSTOMER`, `MERCHANT_OWNER`, `MERCHANT_STAFF`, `ADMIN` + `phone_verified_at`, `preferred_locale` | `UNIQUE(email)`, `idx_users_role_status(role, status)` |
-| `phone_verification_otps` | Hashed 6-digit phone verification OTPs with attempt limits | `idx_phone_otp_lookup(user_id, phone, expires_at)` |
-| `push_tokens` | Expo mobile push tokens (`ios`, `android`, `web`) with active toggle | `UNIQUE(expo_push_token)`, `idx_push_tokens_user(user_id, is_active)` |
-| `refresh_tokens` | Rotating JWT refresh token hashes with family reuse detection | `UNIQUE(token_hash)`, `idx_refresh_user_family(user_id, token_family_id)` |
-| `merchants` | Store legal profile, FSSAI license + expiry + `fssai_status`, KYC status, `is_demo_fixture` | `UNIQUE(owner_user_id)`, `idx_merchants_status` |
-| `merchant_documents` | Private KYC document metadata (`storage_key`, `mime_type`, `file_size_bytes`, `sha256_hex`) | `idx_merchant_docs_merchant(merchant_id, status)` |
-| `merchant_locations` | Physical pickup stores with geospatial column | `location POINT NOT NULL SRID 4326`, `SPATIAL INDEX idx_locations_geo` |
-| `food_listings` | Discounted surplus items, allergens/storage safety, `batch_code`, `is_demo_fixture` | `CHECK (available_qty + reserved_qty + collected_qty <= total_qty)`, `CHECK (discounted_price_paise < original_price_paise)` |
-| `orders` | Single-location reservation holds, separated food due (`food_subtotal_paise`) vs Dezzlr fee (`reservation_fee_paise`, `reservation_fee_tax_paise`), fee snapshot, `dezzlr_receipt_number`, offline merchant payment confirmation fields, single-use QR hash | `UNIQUE(order_number)`, `UNIQUE(qr_token_hash)`, `idx_orders_expiry(status, reservation_expires_at)` |
-| `order_items` | Line items + frozen food-safety & allergen snapshot | `CHECK (quantity > 0)` |
-| `order_events` | Immutable order lifecycle transition audit trail | `idx_order_events_order(order_id, created_at)` |
-| `payment_attempts` | Idempotent fee-only payment gateway intents | `UNIQUE(idempotency_key)`, `UNIQUE(gateway_order_id)`, `UNIQUE(gateway_payment_id)` |
-| `payment_webhook_events` | Razorpay webhook deduplication store | `UNIQUE(provider, provider_event_id)` |
-| `refunds` | Manual & `AUTO_REFUND` reservation fee refund tracking | `UNIQUE(gateway_refund_id)` |
-| `food_safety_incidents` | Consumer/merchant safety incident reports linked to moderation actions | `idx_incidents_status(status, severity, created_at)` |
-| `merchant_settlements` | **Retired read-only historical table** retained solely to preserve pre-migration integrity (`0` rows written under reservation-fee model) | `idx_settlements_merchant` |
-| `background_jobs` | Transactional `SKIP LOCKED` queue (`EXPIRE_RESERVATION`, `AUTO_REFUND`, `NOTIFY_USER`, `RECONCILE_PAYMENT`, `PICKUP_REMINDER`) | `UNIQUE(dedupe_key)`, `idx_jobs_poll(status, run_at)` |
-
-## Concurrency & Geospatial Mechanics
-
-- **Geospatial Filtering (`SRID 4326`)**: Locations are written via `ST_GeomFromText('POINT(lng lat)', 4326, 'axis-order=long-lat')`. Nearby discovery filters with `MBRContains(...)` on `idx_locations_geo` and ranks via `ST_Distance_Sphere(...)`.
-- **Deadlock-Free Reservations**: `createReservation` sorts requested `listingId` values ascending before executing `SELECT ... FROM food_listings WHERE id IN (...) FOR UPDATE`.
-- **Claiming Jobs**: `JobsWorkerService.runOnce` executes `SELECT ... FROM background_jobs WHERE status = 'PENDING' AND run_at <= NOW(3) ORDER BY run_at ASC LIMIT ? FOR UPDATE SKIP LOCKED`.
+1. **Migration Tracking**: `migrator.ts` creates `schema_migrations (id VARCHAR(120) PRIMARY KEY, applied_at DATETIME(3))`, sorts `.sql` files lexicographically (`001_...` through `009_...`), and executes unapplied files inside DDL runs.
+2. **Row Lock Order**: State changes inside `DatabaseService.withTransaction` lock `SELECT ... FROM orders WHERE id = ? FOR UPDATE` first, followed by `payment_attempts`, `users` (when applicable), and `food_listings` ordered by `id ASC`.
+3. **Integer Paise Columns**: Prices, fees, taxes, refunds, payables, and payout batch sums use integer `INT` / `BIGINT` paise columns (`food_subtotal_paise`, `reservation_fee_paise`, `reservation_fee_tax_paise`, `total_paise`, `amount_charged_paise`, `refunded_paise`).
+4. **Encrypted Payout Storage**: `merchant_payout_accounts` stores `bank_account_enc` (`VARBINARY(255)`) encrypted with AES-256-GCM (`PAYOUT_DATA_KEY`), alongside `bank_ifsc`, masked `bank_account_last4`, and `upi_vpa`.
+5. **Skip-Locked Worker**: `background_jobs` leases pending work atomically via `FOR UPDATE SKIP LOCKED` with exponential backoff up to `DEAD_LETTER`.

@@ -1,6 +1,6 @@
 # ADR-007: Reservation-Fee Model & Native Expo Customer App
 
-- **Status**: Accepted (Supersedes commercial & client UI portions of ADR-002 and extends ADR-005)
+- **Status**: Superseded for commercial payment collection and itemized UX by [ADR-008](ADR-008-prepay-noshow-payouts-and-itemized-dietary-ux.md) (Expo mobile architecture decision remains active)
 - **Date**: 2026-12-04
 
 ## Context

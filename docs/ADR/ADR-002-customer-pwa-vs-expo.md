@@ -1,6 +1,6 @@
 # ADR-002: Mobile-First Customer React PWA vs React Native (Expo)
 
-- **Status**: Superseded in Phase 2 by [ADR-007](ADR-007-reservation-fee-and-expo-native-app.md) (`apps/customer` renamed to `apps/customer-web`; native `apps/customer-mobile` added on Expo SDK 58)
+- **Status**: Superseded by [ADR-007](ADR-007-reservation-fee-and-expo-native-app.md) (`apps/customer` renamed to `apps/customer-web`; native `apps/customer-mobile` added on Expo SDK 58)
 - **Date**: 2026-12-04
 - **Context**: The brief prefers React Native with Expo for the Customer Mobile Application and React for Merchant and Admin web dashboards. Inspection of the local environment shows neither Xcode (iOS Simulator) nor Android Studio / `adb` (Android Emulator) is installed.
 
@@ -22,4 +22,4 @@ Build **`apps/customer`** as a **Mobile-First React + TypeScript + Vite PWA** fo
 
 ## Consequences
 
-- A React Native / Expo client can be added in Phase 2 against the exact same `/api/v1` endpoints with zero backend rework.
+- A React Native / Expo client can run against the same `/api/v1` endpoints with no backend rework.

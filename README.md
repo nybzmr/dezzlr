@@ -1,73 +1,104 @@
-# Dezzlr — Pickup-Only Surplus Food Reservation Marketplace
+# Dezzlr
 
-Dezzlr connects bakeries, cafes, restaurants, and grocery stores in **Lakhimpur, Uttar Pradesh** (`27.9462, 80.7787`) with nearby consumers to discover and reserve quality same-day surplus food while preventing avoidable food waste.
+Hyperlocal surplus food marketplace connecting bakeries, cafes, and kitchens with nearby customers for pickup-only discounted orders.
 
-## Business Model: Reservation Fee + Direct Store Payment
+---
 
-Dezzlr is a **pickup-only reservation marketplace**:
+## Overview
 
-1. Merchants publish discounted surplus food listings with pickup windows and food safety / allergen disclosures.
-2. Customers reserve quantities (5-minute atomic inventory hold) and pay **only a small Dezzlr reservation fee online**:
-   - Formula (configurable in Admin Settings): **5% of discounted food subtotal**, clamped between **₹5 and ₹15**, rounded to the nearest whole rupee in integer paise (`fee = min(15, max(5, round(foodSubtotal * 0.05)))`).
-3. Dezzlr issues a **signed QR pickup ticket** + **Dezzlr Reservation Fee Receipt (`DZ-FEE-...`)**.
-4. At pickup, the customer pays the **discounted food price directly to the merchant** (UPI, cash, or card). The merchant verifies the QR (`POST /merchant/qr/inspect`), confirms offline food payment receipt + handover (`POST /merchant/qr/collect`), and issues the food invoice directly.
-5. **Dezzlr never collects, holds, splits, or settles full food-order proceeds.** Merchant payouts and food-order commissions are retired (`POST /admin/settlements/generate` returns `410 Gone`).
+Dezzlr enables verified food businesses to list unsold daily inventory across explicit product categories—pastries, cakes, breads, savoury snacks, desserts, meal boxes, cafe combos, groceries, and individual items—paired with clear portion details, dietary classification (**Veg Eggless**, **Contains Egg**, **Non-Veg**), allergen declarations, and pickup time windows. Customers pay the full order total (food price plus platform fee and applicable tax) online via Razorpay and collect orders using single-use QR tickets or 6-character pickup codes.
 
-## Monorepo Applications & Packages
+---
 
-| Workspace | Purpose | Stack / Runtime |
-|---|---|---|
-| `apps/api` | Modular monolith REST API, transactional DB workflows & background job worker | NestJS 11, TypeScript, MySQL 8.4/9.7 (`InnoDB`), Zod |
-| `apps/customer-mobile` | **Primary Customer App** (native Android & iOS codebase) | React Native 0.88.1, Expo SDK 58, Expo Router, TanStack Query, SecureStore, Location, Push |
-| `apps/customer-web` | Legacy web fallback / browser preview (`apps/customer` renamed) | React 19, Vite, Tailwind CSS |
-| `apps/merchant` | Store operations: listings, private KYC uploads, 2-step QR + offline payment confirmation, analytics | React 19, Vite, Tailwind CSS, `jsQR` |
-| `apps/admin` | Platform governance: KYC/FSSAI review, fee & tax settings, food safety incidents, refunds, audit logs | React 19, Vite, Tailwind CSS |
-| `packages/shared` | Shared fee calculator, integer-paise formatting, order state machine, Lakhimpur locality presets, Zod schemas | TypeScript |
+## Repository Structure
 
-## Documentation Map
+| Workspace | Package | Stack | Default Local Port |
+| --- | --- | --- | --- |
+| [`packages/shared`](packages/shared) | `@dezzlr/shared` | TypeScript, Zod | — |
+| [`apps/api`](apps/api) | `@dezzlr/api` | NestJS 11, MySQL2, JWT | `3001` (`/api/v1`) |
+| [`apps/customer-web`](apps/customer-web) | `@dezzlr/customer-web` | React 19, Vite, Tailwind CSS | `5173` |
+| [`apps/customer-mobile`](apps/customer-mobile) | `@dezzlr/customer-mobile` | Expo SDK 58, React Native, Expo Router | Expo Metro |
+| [`apps/merchant`](apps/merchant) | `@dezzlr/merchant` | React 19, Vite, Tailwind CSS | `5174` |
+| [`apps/admin`](apps/admin) | `@dezzlr/admin` | React 19, Vite, Tailwind CSS | `5175` |
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — System architecture, state machine, concurrency, and security model
-- [PROJECT_STATE.md](PROJECT_STATE.md) — Current implementation status, verified tests, and known gaps
-- [docs/RESERVATION_FEE_POLICY.md](docs/RESERVATION_FEE_POLICY.md) — Fee calculation rules, tax separation, cancellation & refund policies
-- [docs/DATABASE.md](docs/DATABASE.md) — Forward-only MySQL schema, spatial indexing, and locking rules
-- [docs/API.md](docs/API.md) — Versioned REST endpoints (`http://127.0.0.1:3001/api/v1`, Swagger `/docs`)
-- [docs/REGULATORY_COMPLIANCE.md](docs/REGULATORY_COMPLIANCE.md) — FSSAI, E-Commerce Rules 2026, GST & DPDP engineering controls vs legal sign-offs
-- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — Production Docker Compose, MySQL TLS, env hardening & backup/restore procedures
-- [docs/MOBILE_BUILD.md](docs/MOBILE_BUILD.md) — Native Expo SDK 58 development, prebuild, and EAS build guide
-- [docs/STORE_SUBMISSION.md](docs/STORE_SUBMISSION.md) — Google Play Console & Apple App Store submission checklist
-- [MANUAL_TESTING.md](MANUAL_TESTING.md) — End-to-end verification walkthrough across mobile/web/merchant/admin
-- [BENCHMARKS.md](BENCHMARKS.md) — Measured API latency, concurrency race, and spatial `EXPLAIN` results
-- [docs/adr/](docs/adr/) — Architecture Decision Records (`ADR-001` through `ADR-007`)
+---
 
-## Quick Start (Local Development)
+## Local Development
 
-> **Prerequisites**: Node.js `>= 20.19.0`, MySQL 8.4/9.7 (`mysqld` locally via Homebrew or Docker Compose).
+### Prerequisites
+
+- Node.js `>= 20.19.0` (npm workspaces)
+- MySQL `8.4+` (or Homebrew MySQL `9.x`, managed locally via [`scripts/dev-db.sh`](scripts/dev-db.sh) on port `3307`)
+
+### Setup
 
 ```bash
 cp .env.example .env
 npm install
-npm run db:start        # Starts project-local mysqld on 127.0.0.1:3307 (UTC)
-npm run db:migrate      # Applies 001, 002, and 003 forward-only SQL migrations
-npm run db:seed         # Seeds Lakhimpur [DEMO] development fixtures
+npm run db:start
 npm run build:shared
+npm run db:migrate
+npm run db:seed
 ```
 
-Run services locally:
+To bootstrap or test administrative access locally without hardcoded credentials in documentation, use the admin CLI inside `apps/api`:
 
 ```bash
-npm run dev:api              # http://127.0.0.1:3001 (Swagger: /docs)
-npm run dev:merchant         # http://localhost:5174
-npm run dev:admin            # http://localhost:5175
-npm run dev:customer-web     # http://localhost:5173
-npm run dev:customer-mobile  # Expo Metro bundler (configure EXPO_PUBLIC_API_URL for physical devices)
+npm run db:create-admin --workspace=@dezzlr/api
 ```
 
-Verify builds and automated suites:
+In development builds (`NODE_ENV=development`), web and mobile login screens also expose local development quick-login helpers matching the synthetic fixtures created by [`apps/api/src/database/seed.ts`](apps/api/src/database/seed.ts). Production builds (`npm run build`) exclude development helpers and simulated gateways.
+
+### Running Services
 
 ```bash
-npm run typecheck
+# Backend API and background worker
+npm run dev:api
+
+# Customer web application
+npm run dev:customer-web
+
+# Merchant operations portal
+npm run dev:merchant
+
+# Admin governance portal
+npm run dev:admin
+
+# Customer mobile client (Expo)
+npm run dev:customer-mobile
+```
+
+---
+
+## Testing & Build Verification
+
+```bash
+# Build shared package and verify TypeScript across all workspaces
+npm run build:shared && npm run typecheck
+
+# Run unit suites (shared domain, API services, customer-web components)
 npm run test:unit
+
+# Start local MySQL and run end-to-end integration tests
+npm run db:start
 npm run test:integration
-npm run test:bench
+
+# Run production builds
 npm run build
 ```
+
+---
+
+## Documentation
+
+- [PROJECT_STATE.md](PROJECT_STATE.md) — Current implementation status across all packages, services, and client applications
+- [ARCHITECTURE.md](ARCHITECTURE.md) — System topology, transaction invariants, order state machine, and authentication model
+- [MANUAL_TESTING.md](MANUAL_TESTING.md) — Manual QA checklist across web, mobile, merchant, and admin surfaces
+- [BENCHMARKS.md](BENCHMARKS.md) — Concurrency and database benchmark runner guide
+- [docs/API.md](docs/API.md) — HTTP `/api/v1` endpoint reference
+- [docs/DATABASE.md](docs/DATABASE.md) — Schema design and forward-only SQL migrations (`001`–`009`)
+- [docs/PRICING_AND_SETTLEMENT.md](docs/PRICING_AND_SETTLEMENT.md) — Integer-paise fee calculation, cancellation rules, no-show settlement, and disputes
+- [docs/REGULATORY_COMPLIANCE.md](docs/REGULATORY_COMPLIANCE.md) — FSSAI traceability, encrypted payout storage, and account deletion
+- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — Production environment variables, migration ordering, and hosting notes
+- [docs/MOBILE_BUILD.md](docs/MOBILE_BUILD.md) & [docs/STORE_SUBMISSION.md](docs/STORE_SUBMISSION.md) — Expo EAS build profiles and store submission checklists
+- [docs/ADR/](docs/ADR/) — Architecture Decision Records (`ADR-001` through `ADR-008`)
