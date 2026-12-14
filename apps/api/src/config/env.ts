@@ -180,6 +180,29 @@ const envSchema = z
       .optional()
       .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined)),
     GOOGLE_AUTH_MODE: z.enum(['auto', 'google', 'simulated']).default('auto'),
+
+    EMAIL_PROVIDER: z
+      .enum(['auto', 'console', 'resend', 'smtp', 'disabled'])
+      .default('auto'),
+    EMAIL_FROM: z.string().trim().min(3).default('Dezzlr <no-reply@dezzlr.local>'),
+    RESEND_API_KEY: z
+      .string()
+      .optional()
+      .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined)),
+    SMTP_HOST: z
+      .string()
+      .optional()
+      .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined)),
+    SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+    SMTP_USER: z
+      .string()
+      .optional()
+      .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined)),
+    SMTP_PASS: z
+      .string()
+      .optional()
+      .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined)),
+    SMTP_SECURE: boolString('false'),
   })
   .superRefine((cfg, ctx) => {
     if (cfg.NODE_ENV === 'production') {
@@ -276,6 +299,30 @@ const envSchema = z
           code: z.ZodIssueCode.custom,
           path: ['GOOGLE_AUTH_MODE'],
           message: 'GOOGLE_AUTH_MODE=simulated is forbidden in production',
+        });
+      }
+      if (cfg.EMAIL_PROVIDER === 'console') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['EMAIL_PROVIDER'],
+          message: 'EMAIL_PROVIDER=console is forbidden in production',
+        });
+      }
+    }
+
+    if (cfg.EMAIL_PROVIDER === 'resend' && !cfg.RESEND_API_KEY) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['RESEND_API_KEY'],
+        message: 'RESEND_API_KEY is required when EMAIL_PROVIDER=resend',
+      });
+    }
+    if (cfg.EMAIL_PROVIDER === 'smtp') {
+      if (!cfg.SMTP_HOST || !cfg.SMTP_USER || !cfg.SMTP_PASS) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['SMTP_HOST'],
+          message: 'SMTP_HOST, SMTP_USER, and SMTP_PASS are required when EMAIL_PROVIDER=smtp',
         });
       }
     }

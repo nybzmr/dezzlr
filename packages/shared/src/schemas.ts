@@ -16,6 +16,7 @@ import {
   LISTING_TYPES,
   NO_SHOW_DEFAULT_OUTCOMES,
   OFFLINE_PAYMENT_METHODS,
+  PASSWORD_RECOVERY_CHANNELS,
   SUPPORTED_LOCALES,
   TAX_MODES,
   TICKET_CATEGORIES,
@@ -94,6 +95,98 @@ export const verifyPhoneOtpSchema = z.object({
   phone: indianPhoneSchema,
   otp: z.string().trim().regex(/^\d{6}$/, 'OTP must be 6 digits'),
 });
+
+export const requestEmailOtpSchema = z.object({
+  email: z.string().trim().toLowerCase().email().max(190).optional(),
+});
+
+export const verifyEmailOtpSchema = z.object({
+  email: z.string().trim().toLowerCase().email().max(190).optional(),
+  otp: z.string().trim().regex(/^\d{6}$/, 'OTP must be 6 digits'),
+});
+
+function validateRecoveryTarget(
+  channel: (typeof PASSWORD_RECOVERY_CHANNELS)[number],
+  identifier: string,
+  ctx: z.RefinementCtx,
+): void {
+  if (channel === 'EMAIL') {
+    if (!z.string().email().max(190).safeParse(identifier.toLowerCase()).success) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['identifier'],
+        message: 'Enter a valid email address',
+      });
+    }
+    return;
+  }
+  try {
+    normalizeIndianPhone(identifier);
+  } catch (err) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['identifier'],
+      message: err instanceof Error ? err.message : 'Invalid Indian mobile phone number',
+    });
+  }
+}
+
+export const requestPasswordOtpSchema = z
+  .object({
+    channel: z.enum(PASSWORD_RECOVERY_CHANNELS),
+    identifier: z.string().trim().min(3).max(190),
+  })
+  .superRefine((val, ctx) => {
+    validateRecoveryTarget(val.channel, val.identifier, ctx);
+  });
+
+export const verifyPasswordOtpSchema = z
+  .object({
+    channel: z.enum(PASSWORD_RECOVERY_CHANNELS),
+    identifier: z.string().trim().min(3).max(190),
+    otp: z.string().trim().regex(/^\d{6}$/, 'OTP must be 6 digits'),
+  })
+  .superRefine((val, ctx) => {
+    validateRecoveryTarget(val.channel, val.identifier, ctx);
+  });
+
+export const googlePasswordRecoverySchema = z.object({
+  idToken: z.string().trim().min(8).max(4096),
+});
+
+export const resetPasswordSchema = z.object({
+  resetToken: z.string().trim().min(16).max(256),
+  newPassword: z.string().min(8).max(128),
+});
+
+export const requestChangePasswordOtpSchema = z.object({
+  channel: z.enum(PASSWORD_RECOVERY_CHANNELS),
+});
+
+export const changePasswordSchema = z
+  .object({
+    currentPassword: z.string().min(1).max(128).optional(),
+    googleIdToken: z.string().trim().min(8).max(4096).optional(),
+    otpChannel: z.enum(PASSWORD_RECOVERY_CHANNELS).optional(),
+    otp: z.string().trim().regex(/^\d{6}$/, 'OTP must be 6 digits').optional(),
+    newPassword: z.string().min(8).max(128),
+  })
+  .superRefine((val, ctx) => {
+    if (val.otpChannel && !val.otp) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['otp'],
+        message: 'Enter the 6-digit OTP',
+      });
+    }
+    if (val.otp && !val.otpChannel) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['otpChannel'],
+        message: 'Specify otpChannel when verifying with OTP',
+      });
+    }
+  });
 
 export const registerPushTokenSchema = z.object({
   expoPushToken: z.string().trim().min(10).max(255),
@@ -505,3 +598,11 @@ export type CreatePayoutBatchInput = z.infer<typeof createPayoutBatchSchema>;
 export type MarkPayoutBatchPaidInput = z.infer<typeof markPayoutBatchPaidSchema>;
 export type CreateOrderDisputeInput = z.infer<typeof createOrderDisputeSchema>;
 export type ResolveOrderDisputeInput = z.infer<typeof resolveOrderDisputeSchema>;
+export type RequestPasswordOtpInput = z.infer<typeof requestPasswordOtpSchema>;
+export type VerifyPasswordOtpInput = z.infer<typeof verifyPasswordOtpSchema>;
+export type RequestEmailOtpInput = z.infer<typeof requestEmailOtpSchema>;
+export type VerifyEmailOtpInput = z.infer<typeof verifyEmailOtpSchema>;
+export type RequestChangePasswordOtpInput = z.infer<typeof requestChangePasswordOtpSchema>;
+export type GooglePasswordRecoveryInput = z.infer<typeof googlePasswordRecoverySchema>;
+export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
+export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;

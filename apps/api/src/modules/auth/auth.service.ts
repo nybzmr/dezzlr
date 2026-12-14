@@ -3,22 +3,33 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import jwt from 'jsonwebtoken';
 import { RowDataPacket } from 'mysql2/promise';
 import {
+  ChangePasswordInput,
   LoginInput,
   normalizeIndianPhone,
+  PasswordRecoveryMethod,
   RegisterCustomerInput,
   RegisterMerchantInput,
+  RequestPasswordOtpInput,
+  ResetPasswordInput,
   SupportedLocale,
   UpdateProfileInput,
   UserDietPreference,
   UserRole,
+  VerifyPasswordOtpInput,
 } from '@dezzlr/shared';
 import {
+  hashEmailVerificationOtp,
   hashPassword,
+  hashPasswordResetOtp,
   hashPhoneOtp,
   sha256Hex,
+  verifyEmailVerificationOtpHash,
   verifyPassword,
+  verifyPasswordResetOtpHash,
   verifyPhoneOtpHash,
 } from '../../common/crypto';
+import { ConsoleEmailProvider, maskEmailAddress } from '../../common/email/console-email.provider';
+import { EMAIL_PROVIDER, EmailProvider } from '../../common/email/email-provider.interface';
 import { Errors } from '../../common/errors';
 import { SMS_PROVIDER, SmsProvider } from '../../common/sms/sms-provider.interface';
 import { AppConfig } from '../../config/env';
@@ -41,6 +52,7 @@ export interface AuthTokenResponse {
   user: {
     id: string;
     email: string;
+    emailVerified: boolean;
     fullName: string;
     phone: string | null;
     phoneVerified: boolean;
@@ -50,6 +62,8 @@ export interface AuthTokenResponse {
     preferredLocalityId: string | null;
     notificationsEnabled: boolean;
     referralCode: string | null;
+    hasPasswordSet?: boolean;
+    hasGoogleLinked?: boolean;
     role: UserRole;
     merchantId: string | null;
     merchantVerificationStatus: string | null;
@@ -67,7 +81,59 @@ export class AuthService {
     @Optional() @Inject(ObservabilityService) private readonly obs?: ObservabilityService,
     @Optional() @Inject(NotificationsService) private readonly notifications?: NotificationsService,
     @Optional() @Inject(GoogleTokenVerifier) private readonly googleVerifier?: GoogleTokenVerifier,
+    @Optional() @Inject(EMAIL_PROVIDER) private readonly emailProvider?: EmailProvider,
   ) {}
+
+  private resolveEmailProvider(): EmailProvider {
+    return this.emailProvider ?? new ConsoleEmailProvider(this.config, this.obs);
+  }
+
+  private maskPhone(phoneE164: string): string {
+    if (phoneE164.length <= 4) return '****';
+    return `${phoneE164.slice(0, 3)}******${phoneE164.slice(-4)}`;
+  }
+
+  private assertOtpRateLimits(
+    rate: RowDataPacket | undefined,
+    label: string,
+  ): void {
+    if (Number(rate?.cooldown_count ?? 0) > 0) {
+      throw Errors.tooManyRequests(
+        'OTP_COOLDOWN',
+        'Please wait 30 seconds before requesting another OTP',
+      );
+    }
+    if (Number(rate?.hour_count ?? 0) >= 3) {
+      throw Errors.tooManyRequests(
+        'OTP_HOURLY_LIMIT_EXCEEDED',
+        `Maximum 3 ${label} OTP requests per hour exceeded`,
+      );
+    }
+    if (Number(rate?.day_count ?? 0) >= 8) {
+      throw Errors.tooManyRequests(
+        'OTP_DAILY_LIMIT_EXCEEDED',
+        `Maximum 8 ${label} OTP requests per day exceeded`,
+      );
+    }
+  }
+
+  private sendSecurityNoticeBestEffort(
+    email: string,
+    fullName: string,
+    title: string,
+    body: string,
+  ): void {
+    const provider = this.resolveEmailProvider();
+    if (!provider.sendSecurityNotice) return;
+    void provider
+      .sendSecurityNotice(email, { fullName, title, body })
+      .catch((err) => {
+        this.obs?.log('warn', 'security_notice_email_failed', {
+          email: maskEmailAddress(email),
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+  }
 
   private generateReferralCode(userId: string): string {
     return `DZ${crypto.createHash('sha256').update(userId).digest('hex').slice(0, 8).toUpperCase()}`;
@@ -77,6 +143,8 @@ export class AuthService {
     return {
       id: String(row.id),
       email: String(row.email),
+      emailVerified:
+        row.email_verified_at !== null && row.email_verified_at !== undefined,
       fullName: String(row.full_name),
       phone: row.verified_phone
         ? String(row.verified_phone)
@@ -97,6 +165,11 @@ export class AuthService {
       referralCode: row.referral_code
         ? String(row.referral_code)
         : this.generateReferralCode(String(row.id)),
+      hasPasswordSet:
+        row.has_password_set === undefined
+          ? true
+          : Boolean(Number(row.has_password_set)),
+      hasGoogleLinked: Boolean(row.google_sub),
       role: row.role as UserRole,
       merchantId: row.merchant_id ? String(row.merchant_id) : null,
       merchantVerificationStatus: row.verification_status
@@ -175,6 +248,7 @@ export class AuthService {
       return this.issueTokenPair(conn, {
         id: userId,
         email,
+        emailVerified: false,
         fullName: input.fullName,
         phone: normalizedPhone,
         phoneVerified: false,
@@ -184,6 +258,8 @@ export class AuthService {
         preferredLocalityId: 'lakhimpur-sadar',
         notificationsEnabled: true,
         referralCode,
+        hasPasswordSet: true,
+        hasGoogleLinked: false,
         role: 'CUSTOMER',
         merchantId: null,
         merchantVerificationStatus: null,
@@ -282,6 +358,7 @@ export class AuthService {
       return this.issueTokenPair(conn, {
         id: userId,
         email,
+        emailVerified: false,
         fullName: input.fullName,
         phone: input.phone,
         phoneVerified: false,
@@ -291,6 +368,8 @@ export class AuthService {
         preferredLocalityId: null,
         notificationsEnabled: true,
         referralCode: this.generateReferralCode(userId),
+        hasPasswordSet: true,
+        hasGoogleLinked: false,
         role: 'MERCHANT_OWNER',
         merchantId,
         merchantVerificationStatus: 'PENDING',
@@ -302,9 +381,9 @@ export class AuthService {
   async login(input: LoginInput): Promise<AuthTokenResponse> {
     const email = input.email.toLowerCase().trim();
     const rows = await this.db.query<RowDataPacket[]>(
-      `SELECT u.id, u.email, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale,
+      `SELECT u.id, u.email, u.email_verified_at, u.google_sub, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale,
               u.diet_preference, u.preferred_city, u.preferred_locality_id, u.notifications_enabled, u.referral_code,
-              u.password_hash, u.full_name, u.role, u.status, u.created_at,
+              u.password_hash, u.has_password_set, u.full_name, u.role, u.status, u.created_at,
               COALESCE(m.id, ms.merchant_id) AS merchant_id,
               COALESCE(m.verification_status, m2.verification_status) AS verification_status
        FROM users u
@@ -373,9 +452,9 @@ export class AuthService {
       }
 
       const [userRows] = await conn.query<RowDataPacket[]>(
-        `SELECT u.id, u.email, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale,
+        `SELECT u.id, u.email, u.email_verified_at, u.google_sub, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale,
                 u.diet_preference, u.preferred_city, u.preferred_locality_id, u.notifications_enabled, u.referral_code,
-                u.full_name, u.role, u.status, u.created_at,
+                u.has_password_set, u.full_name, u.role, u.status, u.created_at,
                 COALESCE(m.id, ms.merchant_id) AS merchant_id,
                 COALESCE(m.verification_status, m2.verification_status) AS verification_status
          FROM users u
@@ -654,6 +733,7 @@ export class AuthService {
         `UPDATE users
          SET full_name = 'Deleted user',
              email = ?,
+             email_verified_at = NULL,
              google_sub = NULL,
              avatar_url = NULL,
              phone = NULL,
@@ -672,6 +752,18 @@ export class AuthService {
       await conn.execute('DELETE FROM push_tokens WHERE user_id = ?', [userId]);
       await conn.execute(
         'DELETE FROM phone_verification_otps WHERE user_id = ?',
+        [userId],
+      );
+      await conn.execute(
+        'DELETE FROM email_verification_otps WHERE user_id = ?',
+        [userId],
+      );
+      await conn.execute(
+        'DELETE FROM password_reset_otps WHERE user_id = ?',
+        [userId],
+      );
+      await conn.execute(
+        'DELETE FROM password_reset_tokens WHERE user_id = ?',
         [userId],
       );
       await conn.execute(
@@ -701,9 +793,11 @@ export class AuthService {
     input: UpdateProfileInput,
     meta?: { ip?: string; requestId?: string },
   ) {
+    let previousVerifiedEmail: { email: string; fullName: string; nextEmail: string } | null = null;
+
     await this.db.withTransaction(async (conn) => {
       const [rows] = await conn.query<RowDataPacket[]>(
-        'SELECT id, email, full_name, preferred_locale, diet_preference, preferred_city, preferred_locality_id, notifications_enabled FROM users WHERE id = ? LIMIT 1 FOR UPDATE',
+        'SELECT id, email, email_verified_at, full_name, role, preferred_locale, diet_preference, preferred_city, preferred_locality_id, notifications_enabled FROM users WHERE id = ? LIMIT 1 FOR UPDATE',
         [userId],
       );
       const current = rows[0];
@@ -711,11 +805,14 @@ export class AuthService {
         throw Errors.notFound('USER_NOT_FOUND', 'User not found');
       }
 
+      const prevEmail = String(current.email);
       const nextEmail =
         input.email !== undefined
           ? input.email.toLowerCase().trim()
-          : String(current.email);
-      if (nextEmail !== String(current.email)) {
+          : prevEmail;
+      const emailChanged = nextEmail !== prevEmail;
+
+      if (emailChanged) {
         const [dup] = await conn.query<RowDataPacket[]>(
           'SELECT id FROM users WHERE email = ? AND id <> ? LIMIT 1 FOR UPDATE',
           [nextEmail, userId],
@@ -758,6 +855,7 @@ export class AuthService {
         `UPDATE users
          SET full_name = ?,
              email = ?,
+             email_verified_at = CASE WHEN ? = 1 THEN NULL ELSE email_verified_at END,
              preferred_locale = ?,
              diet_preference = ?,
              preferred_city = ?,
@@ -767,6 +865,7 @@ export class AuthService {
         [
           nextFullName,
           nextEmail,
+          emailChanged ? 1 : 0,
           nextLocale,
           nextDiet,
           nextCity,
@@ -776,16 +875,25 @@ export class AuthService {
         ],
       );
 
+      if (emailChanged && current.email_verified_at !== null) {
+        previousVerifiedEmail = {
+          email: prevEmail,
+          fullName: nextFullName,
+          nextEmail,
+        };
+      }
+
       await this.audit.record(
         {
           actorUserId: userId,
-          actorRole: 'CUSTOMER',
+          actorRole: String(current.role || 'CUSTOMER'),
           action: 'USER_PROFILE_UPDATED',
           entityType: 'user',
           entityId: userId,
           after: {
             fullName: nextFullName,
             email: nextEmail,
+            emailChanged,
             preferredLocale: nextLocale,
             dietPreference: nextDiet,
             preferredCity: nextCity,
@@ -798,6 +906,16 @@ export class AuthService {
         conn,
       );
     });
+
+    if (previousVerifiedEmail) {
+      const info = previousVerifiedEmail as { email: string; fullName: string; nextEmail: string };
+      this.sendSecurityNoticeBestEffort(
+        info.email,
+        info.fullName,
+        'Account email address updated',
+        `Your Dezzlr account email was changed from ${info.email} to ${info.nextEmail}. Please verify the new email address.`,
+      );
+    }
 
     return this.getProfile(userId);
   }
@@ -902,9 +1020,9 @@ export class AuthService {
 
   async getProfile(userId: string) {
     const rows = await this.db.query<RowDataPacket[]>(
-      `SELECT u.id, u.email, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale,
+      `SELECT u.id, u.email, u.email_verified_at, u.google_sub, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale,
               u.diet_preference, u.preferred_city, u.preferred_locality_id, u.notifications_enabled,
-              u.referral_code, u.referred_by_user_id, u.referred_at,
+              u.referral_code, u.referred_by_user_id, u.referred_at, u.has_password_set,
               u.full_name, u.role, u.status, u.created_at,
               ref_u.full_name AS referred_by_name,
               COALESCE(m.id, ms.merchant_id) AS merchant_id,
@@ -958,6 +1076,7 @@ export class AuthService {
     return {
       id: String(r.id),
       email: String(r.email),
+      emailVerified: r.email_verified_at !== null && r.email_verified_at !== undefined,
       phone: r.verified_phone ?? r.phone,
       verifiedPhone: r.verified_phone ?? null,
       phoneVerified: r.verified_phone !== null || r.phone_verified_at !== null,
@@ -972,6 +1091,11 @@ export class AuthService {
           ? true
           : Boolean(Number(r.notifications_enabled)),
       referralCode,
+      hasPasswordSet:
+        r.has_password_set === undefined
+          ? true
+          : Boolean(Number(r.has_password_set)),
+      hasGoogleLinked: Boolean(r.google_sub),
       hasRedeemedReferral: Boolean(r.referred_by_user_id),
       referredByFirstName: r.referred_by_name
         ? String(r.referred_by_name).trim().split(/\s+/)[0] || null
@@ -1005,9 +1129,9 @@ export class AuthService {
 
     return this.db.withTransaction(async (conn) => {
       const [rows] = await conn.query<RowDataPacket[]>(
-        `SELECT u.id, u.email, u.google_sub, u.avatar_url, u.phone, u.verified_phone, u.phone_verified_at,
+        `SELECT u.id, u.email, u.email_verified_at, u.google_sub, u.avatar_url, u.phone, u.verified_phone, u.phone_verified_at,
                 u.preferred_locale, u.diet_preference, u.preferred_city, u.preferred_locality_id,
-                u.notifications_enabled, u.referral_code, u.full_name, u.role, u.status, u.created_at,
+                u.notifications_enabled, u.referral_code, u.has_password_set, u.full_name, u.role, u.status, u.created_at,
                 COALESCE(m.id, ms.merchant_id) AS merchant_id,
                 COALESCE(m.verification_status, m2.verification_status) AS verification_status
          FROM users u
@@ -1040,13 +1164,16 @@ export class AuthService {
         const referralCode = existing.referral_code
           ? String(existing.referral_code)
           : this.generateReferralCode(userId);
+        const emailMatchesGoogle =
+          String(existing.email).toLowerCase().trim() === identity.email;
         await conn.execute(
           `UPDATE users
            SET google_sub = COALESCE(google_sub, ?),
                avatar_url = COALESCE(?, avatar_url),
-               referral_code = COALESCE(referral_code, ?)
+               referral_code = COALESCE(referral_code, ?),
+               email_verified_at = CASE WHEN ? = 1 THEN COALESCE(email_verified_at, NOW(3)) ELSE email_verified_at END
            WHERE id = ?`,
-          [identity.sub, identity.avatarUrl, referralCode, userId],
+          [identity.sub, identity.avatarUrl, referralCode, emailMatchesGoogle ? 1 : 0, userId],
         );
 
         await this.audit.record(
@@ -1065,6 +1192,10 @@ export class AuthService {
 
         const sessionUser = this.mapSessionUser(existing);
         sessionUser.referralCode = referralCode;
+        sessionUser.hasGoogleLinked = true;
+        if (emailMatchesGoogle) {
+          sessionUser.emailVerified = true;
+        }
         return this.issueTokenPair(conn, sessionUser);
       }
 
@@ -1074,8 +1205,8 @@ export class AuthService {
 
       await conn.execute(
         `INSERT INTO users
-          (id, email, google_sub, avatar_url, password_hash, full_name, role, status, preferred_locale, diet_preference, preferred_city, preferred_locality_id, notifications_enabled, referral_code)
-         VALUES (?, ?, ?, ?, ?, ?, 'CUSTOMER', 'ACTIVE', 'en', 'ALL', ?, 'lakhimpur-sadar', 1, ?)`,
+          (id, email, email_verified_at, google_sub, avatar_url, password_hash, has_password_set, full_name, role, status, preferred_locale, diet_preference, preferred_city, preferred_locality_id, notifications_enabled, referral_code)
+         VALUES (?, ?, NOW(3), ?, ?, ?, 0, ?, 'CUSTOMER', 'ACTIVE', 'en', 'ALL', ?, 'lakhimpur-sadar', 1, ?)`,
         [
           userId,
           identity.email,
@@ -1105,6 +1236,7 @@ export class AuthService {
       return this.issueTokenPair(conn, {
         id: userId,
         email: identity.email,
+        emailVerified: true,
         fullName: identity.fullName,
         phone: null,
         phoneVerified: false,
@@ -1114,12 +1246,1067 @@ export class AuthService {
         preferredLocalityId: 'lakhimpur-sadar',
         notificationsEnabled: true,
         referralCode,
+        hasPasswordSet: false,
+        hasGoogleLinked: true,
         role: 'CUSTOMER',
         merchantId: null,
         merchantVerificationStatus: null,
         createdAt: new Date().toISOString(),
       });
     });
+  }
+
+  private normalizeRecoveryTarget(
+    channel: 'EMAIL' | 'SMS',
+    identifier: string,
+  ): string {
+    if (channel === 'EMAIL') {
+      return identifier.toLowerCase().trim();
+    }
+    return this.normalizeCustomerPhoneOrThrow(identifier);
+  }
+
+  private async issuePasswordResetToken(
+    conn: SqlExecutor,
+    userId: string,
+    method: PasswordRecoveryMethod,
+  ): Promise<{ resetToken: string; expiresAt: Date }> {
+    const rawToken = crypto.randomBytes(32).toString('base64url');
+    const tokenHash = sha256Hex(rawToken);
+    const expiresAt = new Date(Date.now() + 10 * 60_000);
+
+    await conn.execute(
+      'UPDATE password_reset_tokens SET used_at = NOW(3) WHERE user_id = ? AND used_at IS NULL',
+      [userId],
+    );
+    await conn.execute(
+      `INSERT INTO password_reset_tokens (id, user_id, method, token_hash, expires_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      [crypto.randomUUID(), userId, method, tokenHash, expiresAt],
+    );
+
+    return { resetToken: rawToken, expiresAt };
+  }
+
+  async requestEmailOtp(
+    userId: string,
+    requestedEmail?: string,
+    meta?: { ip?: string; requestId?: string },
+  ) {
+    const userRows = await this.db.query<RowDataPacket[]>(
+      'SELECT id, email, email_verified_at, full_name, role, status FROM users WHERE id = ? LIMIT 1',
+      [userId],
+    );
+    const user = userRows[0];
+    if (!user) {
+      throw Errors.notFound('USER_NOT_FOUND', 'User not found');
+    }
+    if (String(user.status) !== 'ACTIVE') {
+      throw Errors.forbidden('ACCOUNT_INACTIVE', 'Account is suspended or inactive');
+    }
+
+    const currentEmail = String(user.email).toLowerCase().trim();
+    const targetEmail = requestedEmail
+      ? requestedEmail.toLowerCase().trim()
+      : currentEmail;
+
+    if (targetEmail !== currentEmail) {
+      if (user.email_verified_at !== null) {
+        throw Errors.conflict(
+          'EMAIL_CHANGE_REQUIRES_PROFILE',
+          'Your current email is verified. Update your email from Name & Email before verifying a new address.',
+        );
+      }
+      const dup = await this.db.query<RowDataPacket[]>(
+        'SELECT id FROM users WHERE LOWER(email) = ? AND id <> ? LIMIT 1',
+        [targetEmail, userId],
+      );
+      if (dup.length > 0) {
+        throw Errors.conflict('EMAIL_EXISTS', 'An account with this email already exists');
+      }
+      await this.db.execute(
+        'UPDATE users SET email = ?, email_verified_at = NULL WHERE id = ?',
+        [targetEmail, userId],
+      );
+    } else if (user.email_verified_at !== null) {
+      throw Errors.conflict(
+        'EMAIL_ALREADY_VERIFIED',
+        'Your email address is already verified',
+      );
+    }
+
+    const rateRows = await this.db.query<RowDataPacket[]>(
+      `SELECT
+         SUM(CASE WHEN created_at > DATE_SUB(NOW(3), INTERVAL 30 SECOND) THEN 1 ELSE 0 END) AS cooldown_count,
+         SUM(CASE WHEN created_at > DATE_SUB(NOW(3), INTERVAL 1 HOUR) THEN 1 ELSE 0 END) AS hour_count,
+         COUNT(*) AS day_count
+       FROM email_verification_otps
+       WHERE (user_id = ? OR email = ?)
+         AND created_at > DATE_SUB(NOW(3), INTERVAL 24 HOUR)`,
+      [userId, targetEmail],
+    );
+    this.assertOtpRateLimits(rateRows[0], 'email verification');
+
+    const otpId = crypto.randomUUID();
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const otpHash = hashEmailVerificationOtp(
+      this.getOtpHmacSecret(),
+      otpId,
+      userId,
+      targetEmail,
+      otp,
+    );
+    const expiresAt = new Date(Date.now() + 10 * 60_000);
+
+    try {
+      await this.resolveEmailProvider().sendPasswordResetOtp(targetEmail, otp, {
+        fullName: String(user.full_name),
+        expiresInMinutes: 10,
+        purpose: 'EMAIL_VERIFICATION',
+      });
+    } catch (err) {
+      this.obs?.log('error', 'email_verification_otp_failed', {
+        userId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      throw Errors.badGateway(
+        'EMAIL_DELIVERY_FAILED',
+        'Unable to send verification code via email; please try again shortly',
+      );
+    }
+
+    await this.db.execute(
+      `UPDATE email_verification_otps
+       SET expires_at = NOW(3)
+       WHERE user_id = ? AND email = ? AND verified_at IS NULL AND expires_at > NOW(3)`,
+      [userId, targetEmail],
+    );
+    await this.db.execute(
+      `INSERT INTO email_verification_otps (id, user_id, email, otp_hash, expires_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      [otpId, userId, targetEmail, otpHash, expiresAt],
+    );
+
+    await this.audit.record({
+      actorUserId: userId,
+      actorRole: String(user.role),
+      action: 'USER_EMAIL_OTP_REQUESTED',
+      entityType: 'user',
+      entityId: userId,
+      after: { email: maskEmailAddress(targetEmail) },
+      ipAddress: meta?.ip,
+      requestId: meta?.requestId,
+    });
+
+    return {
+      sent: true,
+      email: targetEmail,
+      expiresAt: expiresAt.toISOString(),
+      devOtpPreview: this.config.NODE_ENV === 'production' ? undefined : otp,
+    };
+  }
+
+  async verifyEmailOtp(
+    userId: string,
+    otp: string,
+    requestedEmail?: string,
+    meta?: { ip?: string; requestId?: string },
+  ) {
+    const cleanOtp = otp.trim();
+    const secret = this.getOtpHmacSecret();
+
+    const outcome = await this.db.withTransaction(async (conn) => {
+      const [userRows] = await conn.query<RowDataPacket[]>(
+        'SELECT id, email, email_verified_at, role, status FROM users WHERE id = ? LIMIT 1 FOR UPDATE',
+        [userId],
+      );
+      const user = userRows[0];
+      if (!user) {
+        throw Errors.notFound('USER_NOT_FOUND', 'User not found');
+      }
+      if (String(user.status) !== 'ACTIVE') {
+        throw Errors.forbidden('ACCOUNT_INACTIVE', 'Account is suspended or inactive');
+      }
+
+      const currentEmail = String(user.email).toLowerCase().trim();
+      const targetEmail = requestedEmail
+        ? requestedEmail.toLowerCase().trim()
+        : currentEmail;
+      if (targetEmail !== currentEmail) {
+        throw Errors.badRequest(
+          'EMAIL_MISMATCH',
+          'This verification code does not match your current account email',
+        );
+      }
+
+      const [otpRows] = await conn.query<RowDataPacket[]>(
+        `SELECT * FROM email_verification_otps
+         WHERE user_id = ? AND email = ? AND verified_at IS NULL
+         ORDER BY expires_at DESC, created_at DESC LIMIT 1 FOR UPDATE`,
+        [userId, targetEmail],
+      );
+      const record = otpRows[0];
+      if (!record) {
+        throw Errors.badRequest('OTP_NOT_FOUND', 'No pending email verification OTP found');
+      }
+      if (Number(record.attempts) >= 5) {
+        throw Errors.badRequest('OTP_ATTEMPTS_EXCEEDED', 'Maximum OTP attempts exceeded');
+      }
+      if (new Date(record.expires_at).getTime() <= Date.now()) {
+        throw Errors.badRequest('OTP_EXPIRED', 'OTP has expired; request a new code');
+      }
+
+      if (
+        !verifyEmailVerificationOtpHash(
+          secret,
+          String(record.id),
+          userId,
+          targetEmail,
+          cleanOtp,
+          String(record.otp_hash),
+        )
+      ) {
+        await conn.execute(
+          'UPDATE email_verification_otps SET attempts = attempts + 1 WHERE id = ?',
+          [record.id],
+        );
+        return { invalidOtp: true as const };
+      }
+
+      await conn.execute(
+        'UPDATE email_verification_otps SET verified_at = NOW(3) WHERE id = ?',
+        [record.id],
+      );
+      await conn.execute(
+        'UPDATE users SET email_verified_at = COALESCE(email_verified_at, NOW(3)) WHERE id = ?',
+        [userId],
+      );
+
+      await this.audit.record(
+        {
+          actorUserId: userId,
+          actorRole: String(user.role),
+          action: 'USER_EMAIL_VERIFIED',
+          entityType: 'user',
+          entityId: userId,
+          after: { email: maskEmailAddress(targetEmail) },
+          ipAddress: meta?.ip,
+          requestId: meta?.requestId,
+        },
+        conn,
+      );
+
+      return { invalidOtp: false as const, email: targetEmail, emailVerified: true as const };
+    });
+
+    if (outcome.invalidOtp) {
+      throw Errors.badRequest('OTP_INVALID', 'Incorrect verification code');
+    }
+
+    return { email: outcome.email, emailVerified: outcome.emailVerified };
+  }
+
+  async requestChangePasswordOtp(
+    userId: string,
+    channel: 'EMAIL' | 'SMS',
+    meta?: { ip?: string; requestId?: string },
+  ) {
+    const rows = await this.db.query<RowDataPacket[]>(
+      `SELECT id, email, email_verified_at, verified_phone, phone_verified_at, full_name, role, status
+       FROM users
+       WHERE id = ?
+       LIMIT 1`,
+      [userId],
+    );
+    const user = rows[0];
+    if (!user) {
+      throw Errors.notFound('USER_NOT_FOUND', 'User not found');
+    }
+    if (String(user.status) !== 'ACTIVE') {
+      throw Errors.forbidden('ACCOUNT_INACTIVE', 'Account is suspended or inactive');
+    }
+
+    let target: string;
+    let maskedTarget: string;
+    if (channel === 'EMAIL') {
+      if (!user.email_verified_at) {
+        throw Errors.forbidden(
+          'EMAIL_NOT_VERIFIED',
+          'Verify your email address first before using Email OTP to change your password.',
+        );
+      }
+      target = String(user.email).toLowerCase().trim();
+      maskedTarget = maskEmailAddress(target);
+    } else {
+      if (!user.verified_phone || !user.phone_verified_at) {
+        throw Errors.forbidden(
+          'PHONE_NOT_VERIFIED',
+          'Verify your phone number first before using Phone OTP to change your password.',
+        );
+      }
+      target = String(user.verified_phone);
+      maskedTarget = this.maskPhone(target);
+    }
+
+    const rateRows = await this.db.query<RowDataPacket[]>(
+      `SELECT
+         SUM(CASE WHEN created_at > DATE_SUB(NOW(3), INTERVAL 30 SECOND) THEN 1 ELSE 0 END) AS cooldown_count,
+         SUM(CASE WHEN created_at > DATE_SUB(NOW(3), INTERVAL 1 HOUR) THEN 1 ELSE 0 END) AS hour_count,
+         COUNT(*) AS day_count
+       FROM password_reset_otps
+       WHERE user_id = ? AND purpose = 'PASSWORD_CHANGE' AND channel = ?
+         AND created_at > DATE_SUB(NOW(3), INTERVAL 24 HOUR)`,
+      [userId, channel],
+    );
+    this.assertOtpRateLimits(rateRows[0], 'password change');
+
+    const otpId = crypto.randomUUID();
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const otpHash = hashPasswordResetOtp(
+      this.getOtpHmacSecret(),
+      otpId,
+      userId,
+      channel,
+      target,
+      otp,
+      'PASSWORD_CHANGE',
+    );
+    const expiresAt = new Date(Date.now() + 10 * 60_000);
+
+    if (channel === 'EMAIL') {
+      try {
+        await this.resolveEmailProvider().sendPasswordResetOtp(target, otp, {
+          fullName: String(user.full_name),
+          expiresInMinutes: 10,
+          purpose: 'PASSWORD_CHANGE',
+        });
+      } catch (err) {
+        this.obs?.log('error', 'email_password_change_otp_failed', {
+          userId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        throw Errors.badGateway(
+          'EMAIL_DELIVERY_FAILED',
+          'Unable to send password change code via email; please try again shortly',
+        );
+      }
+    } else {
+      try {
+        await this.smsProvider.sendOtp(target, otp);
+      } catch (err) {
+        this.obs?.log('error', 'sms_password_change_otp_failed', {
+          userId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        throw Errors.badGateway(
+          'SMS_DELIVERY_FAILED',
+          'Unable to send password change OTP via SMS; please try again shortly',
+        );
+      }
+    }
+
+    await this.db.execute(
+      `UPDATE password_reset_otps
+       SET expires_at = NOW(3)
+       WHERE user_id = ? AND purpose = 'PASSWORD_CHANGE' AND channel = ? AND verified_at IS NULL AND expires_at > NOW(3)`,
+      [userId, channel],
+    );
+    await this.db.execute(
+      `INSERT INTO password_reset_otps (id, user_id, purpose, channel, target, otp_hash, expires_at)
+       VALUES (?, ?, 'PASSWORD_CHANGE', ?, ?, ?, ?)`,
+      [otpId, userId, channel, target, otpHash, expiresAt],
+    );
+
+    await this.audit.record({
+      actorUserId: userId,
+      actorRole: String(user.role),
+      action: 'PASSWORD_CHANGE_OTP_REQUESTED',
+      entityType: 'user',
+      entityId: userId,
+      after: { channel },
+      ipAddress: meta?.ip,
+      requestId: meta?.requestId,
+    });
+
+    return {
+      sent: true as const,
+      channel,
+      maskedTarget,
+      expiresAt: expiresAt.toISOString(),
+      devOtpPreview: this.config.NODE_ENV === 'production' ? undefined : otp,
+    };
+  }
+
+  async requestPasswordResetOtp(
+    input: RequestPasswordOtpInput,
+    meta?: { ip?: string; requestId?: string },
+  ) {
+    const target = this.normalizeRecoveryTarget(input.channel, input.identifier);
+    const expiresAt = new Date(Date.now() + 10 * 60_000);
+    const genericResponse = {
+      accepted: true as const,
+      channel: input.channel,
+      expiresAt: expiresAt.toISOString(),
+      message:
+        'If a matching active account exists, a 6-digit verification code has been sent.',
+    };
+
+    const rateRows = await this.db.query<RowDataPacket[]>(
+      `SELECT
+         SUM(CASE WHEN created_at > DATE_SUB(NOW(3), INTERVAL 30 SECOND) THEN 1 ELSE 0 END) AS cooldown_count,
+         SUM(CASE WHEN created_at > DATE_SUB(NOW(3), INTERVAL 1 HOUR) THEN 1 ELSE 0 END) AS hour_count,
+         COUNT(*) AS day_count
+       FROM password_reset_otps
+       WHERE target = ? AND channel = ? AND purpose = 'PASSWORD_RESET'
+         AND created_at > DATE_SUB(NOW(3), INTERVAL 24 HOUR)`,
+      [target, input.channel],
+    );
+    this.assertOtpRateLimits(rateRows[0], 'password reset');
+
+    const userRows =
+      input.channel === 'EMAIL'
+        ? await this.db.query<RowDataPacket[]>(
+            'SELECT id, email, full_name, role, status FROM users WHERE LOWER(email) = ? LIMIT 1',
+            [target],
+          )
+        : await this.db.query<RowDataPacket[]>(
+            `SELECT id, email, full_name, role, status
+             FROM users
+             WHERE verified_phone = ? AND phone_verified_at IS NOT NULL
+             LIMIT 1`,
+            [target],
+          );
+
+    const user = userRows[0];
+    if (!user || String(user.status) !== 'ACTIVE') {
+      return genericResponse;
+    }
+
+    const userId = String(user.id);
+    if (String(user.role) === 'ADMIN') {
+      await this.audit.record({
+        actorUserId: null,
+        actorRole: 'SYSTEM',
+        action: 'ADMIN_PASSWORD_RESET_BLOCKED',
+        entityType: 'user',
+        entityId: userId,
+        after: { channel: input.channel },
+        ipAddress: meta?.ip,
+        requestId: meta?.requestId,
+      });
+      return genericResponse;
+    }
+
+    const otpId = crypto.randomUUID();
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const otpHash = hashPasswordResetOtp(
+      this.getOtpHmacSecret(),
+      otpId,
+      userId,
+      input.channel,
+      target,
+      otp,
+      'PASSWORD_RESET',
+    );
+
+    if (input.channel === 'EMAIL') {
+      try {
+        await this.resolveEmailProvider().sendPasswordResetOtp(String(user.email), otp, {
+          fullName: String(user.full_name),
+          expiresInMinutes: 10,
+          purpose: 'PASSWORD_RESET',
+        });
+      } catch (err) {
+        this.obs?.log('error', 'email_password_reset_otp_failed', {
+          userId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        throw Errors.badGateway(
+          'EMAIL_DELIVERY_FAILED',
+          'Unable to send password reset code via email; please try SMS OTP or Google recovery',
+        );
+      }
+    } else {
+      try {
+        await this.smsProvider.sendOtp(target, otp);
+      } catch (err) {
+        this.obs?.log('error', 'sms_password_reset_otp_failed', {
+          userId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        throw Errors.badGateway(
+          'SMS_DELIVERY_FAILED',
+          'Unable to send password reset OTP via SMS; please try again shortly',
+        );
+      }
+    }
+
+    await this.db.execute(
+      `UPDATE password_reset_otps
+       SET expires_at = NOW(3)
+       WHERE user_id = ? AND purpose = 'PASSWORD_RESET' AND channel = ? AND verified_at IS NULL AND expires_at > NOW(3)`,
+      [userId, input.channel],
+    );
+    await this.db.execute(
+      `INSERT INTO password_reset_otps (id, user_id, purpose, channel, target, otp_hash, expires_at)
+       VALUES (?, ?, 'PASSWORD_RESET', ?, ?, ?, ?)`,
+      [otpId, userId, input.channel, target, otpHash, expiresAt],
+    );
+
+    await this.audit.record({
+      actorUserId: userId,
+      actorRole: String(user.role),
+      action: 'PASSWORD_RESET_OTP_REQUESTED',
+      entityType: 'user',
+      entityId: userId,
+      after: { channel: input.channel },
+      ipAddress: meta?.ip,
+      requestId: meta?.requestId,
+    });
+
+    return {
+      ...genericResponse,
+      devOtpPreview: this.config.NODE_ENV === 'production' ? undefined : otp,
+    };
+  }
+
+  async verifyPasswordResetOtp(
+    input: VerifyPasswordOtpInput,
+    meta?: { ip?: string; requestId?: string },
+  ) {
+    const target = this.normalizeRecoveryTarget(input.channel, input.identifier);
+    const cleanOtp = input.otp.trim();
+    const secret = this.getOtpHmacSecret();
+
+    const outcome = await this.db.withTransaction(async (conn) => {
+      const [userRows] =
+        input.channel === 'EMAIL'
+          ? await conn.query<RowDataPacket[]>(
+              'SELECT id, email, role, status FROM users WHERE LOWER(email) = ? LIMIT 1 FOR UPDATE',
+              [target],
+            )
+          : await conn.query<RowDataPacket[]>(
+              `SELECT id, email, role, status
+               FROM users
+               WHERE verified_phone = ? AND phone_verified_at IS NOT NULL
+               LIMIT 1 FOR UPDATE`,
+              [target],
+            );
+
+      const user = userRows[0];
+      if (!user || String(user.status) !== 'ACTIVE' || String(user.role) === 'ADMIN') {
+        throw Errors.badRequest('OTP_INVALID', 'Invalid or expired verification code');
+      }
+
+      const userId = String(user.id);
+      const [otpRows] = await conn.query<RowDataPacket[]>(
+        `SELECT * FROM password_reset_otps
+         WHERE user_id = ? AND purpose = 'PASSWORD_RESET' AND channel = ? AND target = ? AND verified_at IS NULL
+         ORDER BY expires_at DESC, created_at DESC LIMIT 1 FOR UPDATE`,
+        [userId, input.channel, target],
+      );
+      const record = otpRows[0];
+      if (!record) {
+        throw Errors.badRequest('OTP_NOT_FOUND', 'No pending password reset OTP found');
+      }
+      if (Number(record.attempts) >= 5) {
+        throw Errors.badRequest('OTP_ATTEMPTS_EXCEEDED', 'Maximum OTP attempts exceeded');
+      }
+      if (new Date(record.expires_at).getTime() <= Date.now()) {
+        throw Errors.badRequest('OTP_EXPIRED', 'OTP has expired; request a new code');
+      }
+
+      if (
+        !verifyPasswordResetOtpHash(
+          secret,
+          String(record.id),
+          userId,
+          input.channel,
+          target,
+          cleanOtp,
+          String(record.otp_hash),
+          'PASSWORD_RESET',
+        )
+      ) {
+        await conn.execute(
+          'UPDATE password_reset_otps SET attempts = attempts + 1 WHERE id = ?',
+          [record.id],
+        );
+        return { invalidOtp: true as const };
+      }
+
+      await conn.execute(
+        'UPDATE password_reset_otps SET verified_at = NOW(3) WHERE id = ?',
+        [record.id],
+      );
+
+      if (input.channel === 'EMAIL') {
+        await conn.execute(
+          'UPDATE users SET email_verified_at = COALESCE(email_verified_at, NOW(3)) WHERE id = ?',
+          [userId],
+        );
+      }
+
+      const method: PasswordRecoveryMethod =
+        input.channel === 'EMAIL' ? 'EMAIL_OTP' : 'SMS_OTP';
+      const { resetToken, expiresAt } = await this.issuePasswordResetToken(
+        conn,
+        userId,
+        method,
+      );
+
+      await this.audit.record(
+        {
+          actorUserId: userId,
+          actorRole: String(user.role),
+          action: 'PASSWORD_RESET_OTP_VERIFIED',
+          entityType: 'user',
+          entityId: userId,
+          after: { method },
+          ipAddress: meta?.ip,
+          requestId: meta?.requestId,
+        },
+        conn,
+      );
+
+      return {
+        invalidOtp: false as const,
+        resetToken,
+        expiresAt: expiresAt.toISOString(),
+        method,
+        maskedEmail: maskEmailAddress(String(user.email)),
+      };
+    });
+
+    if (outcome.invalidOtp) {
+      throw Errors.badRequest('OTP_INVALID', 'Incorrect verification code');
+    }
+
+    return {
+      resetToken: outcome.resetToken,
+      expiresAt: outcome.expiresAt,
+      method: outcome.method,
+      maskedEmail: outcome.maskedEmail,
+    };
+  }
+
+  async verifyGoogleForPasswordReset(
+    idToken: string,
+    meta?: { ip?: string; requestId?: string },
+  ) {
+    const verifier =
+      this.googleVerifier ?? new GoogleTokenVerifier(this.config);
+    const identity = await verifier.verifyIdToken(idToken);
+
+    return this.db.withTransaction(async (conn) => {
+      const [rows] = await conn.query<RowDataPacket[]>(
+        `SELECT id, email, google_sub, avatar_url, role, status
+         FROM users
+         WHERE google_sub = ? OR LOWER(email) = ?
+         ORDER BY CASE WHEN google_sub = ? THEN 0 ELSE 1 END
+         LIMIT 1
+         FOR UPDATE`,
+        [identity.sub, identity.email, identity.sub],
+      );
+      const existing = rows[0];
+      if (!existing) {
+        throw Errors.notFound(
+          'USER_NOT_FOUND',
+          'No Dezzlr customer account was found for this Google account. Use Continue with Google to sign up.',
+        );
+      }
+      if (String(existing.status) !== 'ACTIVE') {
+        throw Errors.forbidden('ACCOUNT_INACTIVE', 'Account is suspended or inactive');
+      }
+      if (String(existing.role) !== 'CUSTOMER') {
+        throw Errors.conflict(
+          'ACCOUNT_ROLE_MISMATCH',
+          'Merchant and Admin accounts must recover passwords using Email OTP or platform ops.',
+        );
+      }
+      if (existing.google_sub && String(existing.google_sub) !== identity.sub) {
+        throw Errors.conflict(
+          'GOOGLE_ACCOUNT_MISMATCH',
+          'This Dezzlr account is linked to a different Google account.',
+        );
+      }
+
+      const userId = String(existing.id);
+      const emailMatchesGoogle =
+        String(existing.email).toLowerCase().trim() === identity.email;
+      await conn.execute(
+        `UPDATE users
+         SET google_sub = COALESCE(google_sub, ?),
+             avatar_url = COALESCE(?, avatar_url),
+             email_verified_at = CASE WHEN ? = 1 THEN COALESCE(email_verified_at, NOW(3)) ELSE email_verified_at END
+         WHERE id = ?`,
+        [identity.sub, identity.avatarUrl, emailMatchesGoogle ? 1 : 0, userId],
+      );
+
+      const { resetToken, expiresAt } = await this.issuePasswordResetToken(
+        conn,
+        userId,
+        'GOOGLE',
+      );
+
+      await this.audit.record(
+        {
+          actorUserId: userId,
+          actorRole: 'CUSTOMER',
+          action: 'PASSWORD_RESET_GOOGLE_VERIFIED',
+          entityType: 'user',
+          entityId: userId,
+          after: { email: String(existing.email) },
+          ipAddress: meta?.ip,
+          requestId: meta?.requestId,
+        },
+        conn,
+      );
+
+      return {
+        resetToken,
+        expiresAt: expiresAt.toISOString(),
+        method: 'GOOGLE' as const,
+        email: String(existing.email),
+        maskedEmail: maskEmailAddress(String(existing.email)),
+      };
+    });
+  }
+
+  async resetPasswordWithToken(
+    input: ResetPasswordInput,
+    meta?: { ip?: string; requestId?: string },
+  ) {
+    const tokenHash = sha256Hex(input.resetToken);
+
+    const res = await this.db.withTransaction(async (conn) => {
+      const [rows] = await conn.query<RowDataPacket[]>(
+        `SELECT t.id, t.user_id, t.method, t.expires_at, t.used_at,
+                u.email, u.full_name, u.role, u.status
+         FROM password_reset_tokens t
+         JOIN users u ON u.id = t.user_id
+         WHERE t.token_hash = ?
+         LIMIT 1
+         FOR UPDATE`,
+        [tokenHash],
+      );
+      const record = rows[0];
+      if (!record) {
+        throw Errors.badRequest(
+          'RESET_TOKEN_INVALID',
+          'Password reset session is invalid',
+        );
+      }
+      if (record.used_at !== null) {
+        throw Errors.badRequest(
+          'RESET_TOKEN_USED',
+          'This password reset session has already been used',
+        );
+      }
+      if (new Date(record.expires_at).getTime() <= Date.now()) {
+        throw Errors.badRequest(
+          'RESET_TOKEN_EXPIRED',
+          'Password reset session has expired; please verify again',
+        );
+      }
+      if (String(record.status) !== 'ACTIVE') {
+        throw Errors.forbidden('ACCOUNT_INACTIVE', 'Account is suspended or inactive');
+      }
+      if (String(record.role) === 'ADMIN') {
+        throw Errors.forbidden(
+          'ADMIN_RESET_FORBIDDEN',
+          'Admin passwords cannot be reset via self-service',
+        );
+      }
+
+      const userId = String(record.user_id);
+      const passwordHash = hashPassword(input.newPassword);
+
+      await conn.execute(
+        `UPDATE users
+         SET password_hash = ?,
+             has_password_set = 1,
+             password_updated_at = NOW(3)
+         WHERE id = ?`,
+        [passwordHash, userId],
+      );
+      await conn.execute(
+        'UPDATE password_reset_tokens SET used_at = NOW(3) WHERE id = ?',
+        [record.id],
+      );
+      await conn.execute(
+        'UPDATE refresh_tokens SET revoked_at = NOW(3) WHERE user_id = ? AND revoked_at IS NULL',
+        [userId],
+      );
+
+      await this.notifications?.enqueueNotifyUserJob(
+        {
+          userId,
+          type: 'SECURITY_PASSWORD_CHANGED',
+          title: 'Your Dezzlr password was reset',
+          body: 'Your password was updated via account recovery and all active sessions were signed out.',
+          metadata: { method: String(record.method) },
+        },
+        conn,
+      );
+
+      await this.audit.record(
+        {
+          actorUserId: userId,
+          actorRole: String(record.role),
+          action: 'PASSWORD_RESET_COMPLETED',
+          entityType: 'user',
+          entityId: userId,
+          after: { method: String(record.method) },
+          ipAddress: meta?.ip,
+          requestId: meta?.requestId,
+        },
+        conn,
+      );
+
+      return {
+        reset: true as const,
+        email: String(record.email),
+        fullName: String(record.full_name),
+      };
+    });
+
+    this.sendSecurityNoticeBestEffort(
+      res.email,
+      res.fullName,
+      'Your Dezzlr password was reset',
+      'Your Dezzlr account password was just reset and all previous active sessions were signed out.',
+    );
+
+    return { reset: res.reset, email: res.email };
+  }
+
+  async changePassword(
+    userId: string,
+    input: ChangePasswordInput,
+    meta?: { ip?: string; requestId?: string },
+  ): Promise<AuthTokenResponse> {
+    const secret = this.getOtpHmacSecret();
+
+    const outcome = await this.db.withTransaction(async (conn) => {
+      const [rows] = await conn.query<RowDataPacket[]>(
+        `SELECT u.id, u.email, u.email_verified_at, u.google_sub, u.avatar_url, u.phone, u.verified_phone, u.phone_verified_at,
+                u.preferred_locale, u.diet_preference, u.preferred_city, u.preferred_locality_id,
+                u.notifications_enabled, u.referral_code, u.password_hash, u.has_password_set,
+                u.full_name, u.role, u.status, u.created_at,
+                COALESCE(m.id, ms.merchant_id) AS merchant_id,
+                COALESCE(m.verification_status, m2.verification_status) AS verification_status
+         FROM users u
+         LEFT JOIN merchants m ON m.owner_user_id = u.id
+         LEFT JOIN merchant_staff ms ON ms.user_id = u.id AND ms.is_active = 1
+         LEFT JOIN merchants m2 ON m2.id = ms.merchant_id
+         WHERE u.id = ?
+         LIMIT 1
+         FOR UPDATE`,
+        [userId],
+      );
+      const user = rows[0];
+      if (!user) {
+        throw Errors.notFound('USER_NOT_FOUND', 'User not found');
+      }
+      if (String(user.status) !== 'ACTIVE') {
+        throw Errors.forbidden('ACCOUNT_INACTIVE', 'Account is suspended or inactive');
+      }
+
+      const hasPasswordSet =
+        user.has_password_set === undefined
+          ? true
+          : Boolean(Number(user.has_password_set));
+
+      let verifiedVia:
+        | 'CURRENT_PASSWORD'
+        | 'EMAIL_OTP'
+        | 'SMS_OTP'
+        | 'GOOGLE'
+        | 'INITIAL_SETUP';
+
+      if (input.otpChannel && input.otp) {
+        let target: string;
+        if (input.otpChannel === 'EMAIL') {
+          if (!user.email_verified_at) {
+            throw Errors.forbidden(
+              'EMAIL_NOT_VERIFIED',
+              'Verify your email address first before using Email OTP to change your password.',
+            );
+          }
+          target = String(user.email).toLowerCase().trim();
+        } else {
+          if (!user.verified_phone || !user.phone_verified_at) {
+            throw Errors.forbidden(
+              'PHONE_NOT_VERIFIED',
+              'Verify your phone number first before using Phone OTP to change your password.',
+            );
+          }
+          target = String(user.verified_phone);
+        }
+
+        const [otpRows] = await conn.query<RowDataPacket[]>(
+          `SELECT * FROM password_reset_otps
+           WHERE user_id = ? AND purpose = 'PASSWORD_CHANGE' AND channel = ? AND target = ? AND verified_at IS NULL
+           ORDER BY expires_at DESC, created_at DESC LIMIT 1 FOR UPDATE`,
+          [userId, input.otpChannel, target],
+        );
+        const record = otpRows[0];
+        if (!record) {
+          throw Errors.badRequest(
+            'OTP_NOT_FOUND',
+            'No pending password change OTP found; please request a new code',
+          );
+        }
+        if (Number(record.attempts) >= 5) {
+          throw Errors.badRequest(
+            'OTP_ATTEMPTS_EXCEEDED',
+            'Maximum OTP attempts exceeded; request a new code',
+          );
+        }
+        if (new Date(record.expires_at).getTime() <= Date.now()) {
+          throw Errors.badRequest('OTP_EXPIRED', 'OTP has expired; request a new code');
+        }
+
+        if (
+          !verifyPasswordResetOtpHash(
+            secret,
+            String(record.id),
+            userId,
+            input.otpChannel,
+            target,
+            input.otp.trim(),
+            String(record.otp_hash),
+            'PASSWORD_CHANGE',
+          )
+        ) {
+          await conn.execute(
+            'UPDATE password_reset_otps SET attempts = attempts + 1 WHERE id = ?',
+            [record.id],
+          );
+          return { invalidOtp: true as const };
+        }
+
+        await conn.execute(
+          'UPDATE password_reset_otps SET verified_at = NOW(3) WHERE id = ?',
+          [record.id],
+        );
+        verifiedVia = input.otpChannel === 'EMAIL' ? 'EMAIL_OTP' : 'SMS_OTP';
+      } else if (input.googleIdToken) {
+        if (String(user.role) !== 'CUSTOMER') {
+          throw Errors.conflict(
+            'ACCOUNT_ROLE_MISMATCH',
+            'Only customer accounts can verify password changes with Google.',
+          );
+        }
+        const verifier =
+          this.googleVerifier ?? new GoogleTokenVerifier(this.config);
+        const identity = await verifier.verifyIdToken(input.googleIdToken);
+        if (user.google_sub && String(user.google_sub) !== identity.sub) {
+          throw Errors.conflict(
+            'GOOGLE_ACCOUNT_MISMATCH',
+            'Signed-in Google account does not match the linked Google account.',
+          );
+        }
+        if (!user.google_sub && String(user.email).toLowerCase() !== identity.email) {
+          throw Errors.conflict(
+            'GOOGLE_ACCOUNT_MISMATCH',
+            'Google email does not match your account email.',
+          );
+        }
+        const emailMatchesGoogle =
+          String(user.email).toLowerCase().trim() === identity.email;
+        await conn.execute(
+          `UPDATE users
+           SET google_sub = COALESCE(google_sub, ?),
+               avatar_url = COALESCE(?, avatar_url),
+               email_verified_at = CASE WHEN ? = 1 THEN COALESCE(email_verified_at, NOW(3)) ELSE email_verified_at END
+           WHERE id = ?`,
+          [identity.sub, identity.avatarUrl, emailMatchesGoogle ? 1 : 0, userId],
+        );
+        user.google_sub = user.google_sub ?? identity.sub;
+        if (emailMatchesGoogle && !user.email_verified_at) {
+          user.email_verified_at = new Date();
+        }
+        verifiedVia = 'GOOGLE';
+      } else if (hasPasswordSet) {
+        if (
+          !input.currentPassword ||
+          !verifyPassword(input.currentPassword, String(user.password_hash))
+        ) {
+          throw Errors.unauthorized(
+            'INVALID_CURRENT_PASSWORD',
+            'Current password is incorrect',
+          );
+        }
+        verifiedVia = 'CURRENT_PASSWORD';
+      } else {
+        verifiedVia = 'INITIAL_SETUP';
+      }
+
+      const nextHash = hashPassword(input.newPassword);
+      await conn.execute(
+        `UPDATE users
+         SET password_hash = ?,
+             has_password_set = 1,
+             password_updated_at = NOW(3)
+         WHERE id = ?`,
+        [nextHash, userId],
+      );
+      await conn.execute(
+        'UPDATE refresh_tokens SET revoked_at = NOW(3) WHERE user_id = ? AND revoked_at IS NULL',
+        [userId],
+      );
+
+      await this.notifications?.enqueueNotifyUserJob(
+        {
+          userId,
+          type: 'SECURITY_PASSWORD_CHANGED',
+          title: 'Your Dezzlr password was updated',
+          body: 'Your account password was changed and other active sessions were signed out.',
+          metadata: { verifiedVia },
+        },
+        conn,
+      );
+
+      await this.audit.record(
+        {
+          actorUserId: userId,
+          actorRole: String(user.role),
+          action: 'PASSWORD_CHANGED',
+          entityType: 'user',
+          entityId: userId,
+          after: { verifiedVia },
+          ipAddress: meta?.ip,
+          requestId: meta?.requestId,
+        },
+        conn,
+      );
+
+      const sessionUser = this.mapSessionUser(user);
+      sessionUser.hasPasswordSet = true;
+      sessionUser.hasGoogleLinked = Boolean(user.google_sub);
+      const tokens = await this.issueTokenPair(conn, sessionUser);
+      return {
+        invalidOtp: false as const,
+        tokens,
+        email: String(user.email),
+        fullName: String(user.full_name),
+      };
+    });
+
+    if (outcome.invalidOtp) {
+      throw Errors.badRequest('OTP_INVALID', 'Incorrect verification code');
+    }
+
+    this.sendSecurityNoticeBestEffort(
+      outcome.email,
+      outcome.fullName,
+      'Your Dezzlr password was changed',
+      'Your Dezzlr account password was updated from account settings and other active sessions were signed out.',
+    );
+
+    return outcome.tokens;
   }
 
   private async issueTokenPair(

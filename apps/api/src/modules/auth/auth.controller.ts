@@ -14,14 +14,22 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Request, Response } from 'express';
 import { z } from 'zod';
 import {
+  changePasswordSchema,
+  googlePasswordRecoverySchema,
   googleSignInSchema,
   loginSchema,
   redeemReferralSchema,
   registerCustomerSchema,
   registerMerchantSchema,
+  requestChangePasswordOtpSchema,
+  requestEmailOtpSchema,
+  requestPasswordOtpSchema,
   requestPhoneOtpSchema,
+  resetPasswordSchema,
   SUPPORTED_LOCALES,
   updateProfileSchema,
+  verifyEmailOtpSchema,
+  verifyPasswordOtpSchema,
   verifyPhoneOtpSchema,
 } from '@dezzlr/shared';
 import { ZodValidationPipe } from '../../common/zod-pipe';
@@ -152,6 +160,124 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
   ) {
     const tokens = await this.authService.signInWithGoogle(body.idToken, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+    return this.formatAuthResponse(req, res, tokens);
+  }
+
+  @ApiBearerAuth()
+  @HttpCode(200)
+  @Post('email/request-otp')
+  requestEmailOtp(
+    @CurrentUser() user: AuthUser,
+    @Body(new ZodValidationPipe(requestEmailOtpSchema))
+    body: z.infer<typeof requestEmailOtpSchema>,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.authService.requestEmailOtp(user.id, body.email, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+  }
+
+  @ApiBearerAuth()
+  @HttpCode(200)
+  @Post('email/verify-otp')
+  verifyEmailOtp(
+    @CurrentUser() user: AuthUser,
+    @Body(new ZodValidationPipe(verifyEmailOtpSchema))
+    body: z.infer<typeof verifyEmailOtpSchema>,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.authService.verifyEmailOtp(user.id, body.otp, body.email, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+  }
+
+  @Public()
+  @HttpCode(200)
+  @Post('password/forgot/request-otp')
+  requestPasswordOtp(
+    @Body(new ZodValidationPipe(requestPasswordOtpSchema))
+    body: z.infer<typeof requestPasswordOtpSchema>,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.authService.requestPasswordResetOtp(body, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+  }
+
+  @Public()
+  @HttpCode(200)
+  @Post('password/forgot/verify-otp')
+  verifyPasswordOtp(
+    @Body(new ZodValidationPipe(verifyPasswordOtpSchema))
+    body: z.infer<typeof verifyPasswordOtpSchema>,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.authService.verifyPasswordResetOtp(body, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+  }
+
+  @Public()
+  @HttpCode(200)
+  @Post('password/forgot/google')
+  verifyGooglePasswordRecovery(
+    @Body(new ZodValidationPipe(googlePasswordRecoverySchema))
+    body: z.infer<typeof googlePasswordRecoverySchema>,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.authService.verifyGoogleForPasswordReset(body.idToken, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+  }
+
+  @Public()
+  @HttpCode(200)
+  @Post('password/reset')
+  resetPassword(
+    @Body(new ZodValidationPipe(resetPasswordSchema))
+    body: z.infer<typeof resetPasswordSchema>,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.authService.resetPasswordWithToken(body, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+  }
+
+  @ApiBearerAuth()
+  @HttpCode(200)
+  @Post('password/change/request-otp')
+  requestChangePasswordOtp(
+    @CurrentUser() user: AuthUser,
+    @Body(new ZodValidationPipe(requestChangePasswordOtpSchema))
+    body: z.infer<typeof requestChangePasswordOtpSchema>,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.authService.requestChangePasswordOtp(user.id, body.channel, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+  }
+
+  @ApiBearerAuth()
+  @HttpCode(200)
+  @Post('password/change')
+  async changePassword(
+    @CurrentUser() user: AuthUser,
+    @Body(new ZodValidationPipe(changePasswordSchema))
+    body: z.infer<typeof changePasswordSchema>,
+    @Req() req: RequestWithContext,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const tokens = await this.authService.changePassword(user.id, body, {
       ip: req.ip,
       requestId: req.requestId,
     });

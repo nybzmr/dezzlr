@@ -281,3 +281,9 @@ export type PayoutBatchStatus = (typeof PAYOUT_BATCH_STATUSES)[number];
 
 export const PAYOUT_METHODS = ['UPI', 'BANK'] as const;
 export type PayoutMethod = (typeof PAYOUT_METHODS)[number];
+
+export const PASSWORD_RECOVERY_CHANNELS = ['EMAIL', 'SMS'] as const;
+export type PasswordRecoveryChannel = (typeof PASSWORD_RECOVERY_CHANNELS)[number];
+
+export const PASSWORD_RECOVERY_METHODS = ['EMAIL_OTP', 'SMS_OTP', 'GOOGLE'] as const;
+export type PasswordRecoveryMethod = (typeof PASSWORD_RECOVERY_METHODS)[number];

@@ -70,6 +70,78 @@ export function verifyPhoneOtpHash(
   return timingSafeEqualString(candidate, expectedHash);
 }
 
+/**
+ * Computes a server-secret-keyed HMAC-SHA256 digest for an email verification OTP.
+ */
+export function hashEmailVerificationOtp(
+  secret: string,
+  otpId: string,
+  userId: string,
+  emailNormalized: string,
+  otp: string,
+): string {
+  return hmacSha256Hex(
+    secret,
+    `email-otp:v1:${otpId}:${userId}:${emailNormalized}:${otp}`,
+  );
+}
+
+/**
+ * Verifies an email verification OTP against its stored HMAC-SHA256 digest in constant time.
+ */
+export function verifyEmailVerificationOtpHash(
+  secret: string,
+  otpId: string,
+  userId: string,
+  emailNormalized: string,
+  otp: string,
+  expectedHash: string,
+): boolean {
+  const candidate = hashEmailVerificationOtp(secret, otpId, userId, emailNormalized, otp);
+  return timingSafeEqualString(candidate, expectedHash);
+}
+
+/**
+ * Computes a server-secret-keyed HMAC-SHA256 digest for a password-reset or password-change OTP.
+ */
+export function hashPasswordResetOtp(
+  secret: string,
+  otpId: string,
+  userId: string,
+  channel: string,
+  target: string,
+  otp: string,
+  purpose: 'PASSWORD_RESET' | 'PASSWORD_CHANGE' = 'PASSWORD_RESET',
+): string {
+  const prefix = purpose === 'PASSWORD_CHANGE' ? 'pwd-change-otp:v1' : 'pwd-reset-otp:v1';
+  return hmacSha256Hex(secret, `${prefix}:${otpId}:${userId}:${channel}:${target}:${otp}`);
+}
+
+/**
+ * Verifies a password-reset or password-change OTP against its stored HMAC-SHA256 digest in constant time.
+ */
+export function verifyPasswordResetOtpHash(
+  secret: string,
+  otpId: string,
+  userId: string,
+  channel: string,
+  target: string,
+  otp: string,
+  expectedHash: string,
+  purpose: 'PASSWORD_RESET' | 'PASSWORD_CHANGE' = 'PASSWORD_RESET',
+): boolean {
+  const candidate = hashPasswordResetOtp(
+    secret,
+    otpId,
+    userId,
+    channel,
+    target,
+    otp,
+    purpose,
+  );
+  return timingSafeEqualString(candidate, expectedHash);
+}
+
 export function generatePickupCode(): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const bytes = crypto.randomBytes(6);

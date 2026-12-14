@@ -18,7 +18,9 @@ import {
   normalizeIndianPhone,
   redeemReferralSchema,
   registerCustomerSchema,
+  requestPasswordOtpSchema,
   requestPhoneOtpSchema,
+  resetPasswordSchema,
   resolveListingDietary,
   resolveOrderDisputeSchema,
   sellerNoShowDecisionSchema,
@@ -26,7 +28,13 @@ import {
   SettlementCalculationOutcome,
   updatePlatformSettingsSchema,
   updateProfileSchema,
+  verifyPasswordOtpSchema,
   verifyPhoneOtpSchema,
+  changePasswordSchema,
+  googlePasswordRecoverySchema,
+  requestEmailOtpSchema,
+  verifyEmailOtpSchema,
+  requestChangePasswordOtpSchema,
 } from './index';
 
 test('calculateReservationFee enforces 5% rounded to nearest rupee clamped [₹5, ₹15]', () => {
@@ -647,4 +655,121 @@ test('googleSignInSchema and createWebSessionCoordinator prevent concurrent refr
     coord.dispose();
     globalThis.fetch = origFetch;
   }
+});
+
+test('password recovery schemas validate email/SMS targets, OTP format, Google token, and passwords', () => {
+  assert.equal(
+    requestPasswordOtpSchema.safeParse({ channel: 'EMAIL', identifier: 'user@example.com' }).success,
+    true,
+  );
+  assert.equal(
+    requestPasswordOtpSchema.safeParse({ channel: 'EMAIL', identifier: 'not-an-email' }).success,
+    false,
+  );
+  assert.equal(
+    requestPasswordOtpSchema.safeParse({ channel: 'SMS', identifier: '09876543210' }).success,
+    true,
+  );
+  assert.equal(
+    requestPasswordOtpSchema.safeParse({ channel: 'SMS', identifier: '12345' }).success,
+    false,
+  );
+  assert.equal(
+    verifyPasswordOtpSchema.safeParse({
+      channel: 'EMAIL',
+      identifier: 'user@example.com',
+      otp: '123456',
+    }).success,
+    true,
+  );
+  assert.equal(
+    verifyPasswordOtpSchema.safeParse({
+      channel: 'EMAIL',
+      identifier: 'user@example.com',
+      otp: '12ab56',
+    }).success,
+    false,
+  );
+  assert.equal(
+    googlePasswordRecoverySchema.safeParse({ idToken: 'dev-google:eyJlbWFpbCI6ImFAZy5jb20ifQ' }).success,
+    true,
+  );
+  assert.equal(
+    resetPasswordSchema.safeParse({ resetToken: 'short', newPassword: 'Password123!' }).success,
+    false,
+  );
+  assert.equal(
+    resetPasswordSchema.safeParse({ resetToken: 'a'.repeat(32), newPassword: 'Password123!' }).success,
+    true,
+  );
+  assert.equal(
+    changePasswordSchema.safeParse({ newPassword: 'NewPassword123!' }).success,
+    true,
+  );
+  assert.equal(
+    changePasswordSchema.safeParse({ newPassword: 'short' }).success,
+    false,
+  );
+});
+
+test('email verification & logged-in OTP password change schemas validate variants cleanly', () => {
+  assert.equal(requestEmailOtpSchema.safeParse({}).success, true);
+  assert.equal(
+    requestEmailOtpSchema.safeParse({ email: 'NewEmail@Example.com' }).data?.email,
+    'newemail@example.com',
+  );
+  assert.equal(
+    requestEmailOtpSchema.safeParse({ email: 'not-an-email' }).success,
+    false,
+  );
+
+  assert.equal(
+    verifyEmailOtpSchema.safeParse({ otp: '123456' }).success,
+    true,
+  );
+  assert.equal(
+    verifyEmailOtpSchema.safeParse({ email: 'User@Test.com', otp: '123456' }).data?.email,
+    'user@test.com',
+  );
+  assert.equal(
+    verifyEmailOtpSchema.safeParse({ otp: '12ab56' }).success,
+    false,
+  );
+
+  assert.equal(
+    requestChangePasswordOtpSchema.safeParse({ channel: 'EMAIL' }).success,
+    true,
+  );
+  assert.equal(
+    requestChangePasswordOtpSchema.safeParse({ channel: 'SMS' }).success,
+    true,
+  );
+  assert.equal(
+    requestChangePasswordOtpSchema.safeParse({ channel: 'VOICE' }).success,
+    false,
+  );
+
+  // OTP channel & code must be provided together on changePasswordSchema
+  assert.equal(
+    changePasswordSchema.safeParse({
+      otpChannel: 'EMAIL',
+      otp: '123456',
+      newPassword: 'NewStrongPassword123!',
+    }).success,
+    true,
+  );
+  assert.equal(
+    changePasswordSchema.safeParse({
+      otpChannel: 'SMS',
+      newPassword: 'NewStrongPassword123!',
+    }).success,
+    false,
+  );
+  assert.equal(
+    changePasswordSchema.safeParse({
+      otp: '123456',
+      newPassword: 'NewStrongPassword123!',
+    }).success,
+    false,
+  );
 });

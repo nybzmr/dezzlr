@@ -49,6 +49,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     process.env.DB_POOL_SIZE = '40';
     process.env.JOB_WORKER_ENABLED = 'false';
     process.env.PAYMENT_PROVIDER = 'simulated_razorpay';
+    process.env.GOOGLE_AUTH_MODE = 'simulated';
     process.env.RESERVATION_TTL_SECONDS = '300';
     process.env.RESERVATION_EXPIRY_GRACE_SECONDS = '0';
     process.env.PRIVATE_UPLOAD_DIR = uploadTmpDir;
@@ -85,6 +86,9 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
         'orders',
         'payment_attempts',
         'payment_webhook_events',
+        'email_verification_otps',
+        'password_reset_otps',
+        'password_reset_tokens',
         'payout_batch_items',
         'payout_batches',
         'phone_verification_otps',
@@ -4435,5 +4439,540 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .send({})
       .expect(200);
     expect(mRefreshRes.body.user.role).toBe('MERCHANT_OWNER');
+  });
+
+  it('19. Phase 11: Password recovery via Email OTP, Verified SMS OTP, Google Account, and authenticated password setup/change', async () => {
+    const devToken = (email: string, fullName: string, sub?: string) =>
+      `dev-google:${Buffer.from(
+        JSON.stringify({ email, fullName, ...(sub ? { sub } : {}) }),
+        'utf8',
+      ).toString('base64url')}`;
+
+    // 1. Customer recovers forgotten password via Email OTP -> revokes active refresh tokens & invalidates old password
+    const custEmailRes = await request(app.getHttpServer())
+      .post(`${prefix}/auth/register/customer`)
+      .send({
+        email: 'recover-email@test.local',
+        password: 'OldPassword123!',
+        fullName: 'Recover Email User',
+      })
+      .expect(201);
+    const oldRefresh = custEmailRes.body.refreshToken as string;
+
+    const reqEmailOtp = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/forgot/request-otp`)
+      .send({ channel: 'EMAIL', identifier: 'recover-email@test.local' })
+      .expect(200);
+    expect(reqEmailOtp.body.accepted).toBe(true);
+    expect(reqEmailOtp.body.devOtpPreview).toMatch(/^\d{6}$/);
+
+    // Wrong OTP fails with 400 OTP_INVALID and increments attempts
+    const badOtp = reqEmailOtp.body.devOtpPreview === '000000' ? '111111' : '000000';
+    const wrongVerify = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/forgot/verify-otp`)
+      .send({
+        channel: 'EMAIL',
+        identifier: 'recover-email@test.local',
+        otp: badOtp,
+      })
+      .expect(400);
+    expect(wrongVerify.body.code).toBe('OTP_INVALID');
+
+    const okVerify = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/forgot/verify-otp`)
+      .send({
+        channel: 'EMAIL',
+        identifier: 'recover-email@test.local',
+        otp: reqEmailOtp.body.devOtpPreview,
+      })
+      .expect(200);
+    expect(okVerify.body.resetToken).toBeDefined();
+    expect(okVerify.body.method).toBe('EMAIL_OTP');
+
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/reset`)
+      .send({
+        resetToken: okVerify.body.resetToken,
+        newPassword: 'BrandNewPass123!',
+      })
+      .expect(200);
+
+    // Single-use resetToken cannot be reused
+    const reuseRes = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/reset`)
+      .send({
+        resetToken: okVerify.body.resetToken,
+        newPassword: 'AnotherPass123!',
+      })
+      .expect(400);
+    expect(reuseRes.body.code).toBe('RESET_TOKEN_USED');
+
+    // Old refresh token was revoked on reset
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/refresh`)
+      .send({ refreshToken: oldRefresh })
+      .expect(401);
+
+    // Old password rejected, new password succeeds
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/login`)
+      .send({ email: 'recover-email@test.local', password: 'OldPassword123!' })
+      .expect(401);
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/login`)
+      .send({ email: 'recover-email@test.local', password: 'BrandNewPass123!' })
+      .expect(200);
+
+    // 2. Phone SMS OTP recovery strictly enforces verified_phone
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/register/customer`)
+      .send({
+        email: 'unverified-phone-rec@test.local',
+        password: 'Password123!',
+        fullName: 'Unverified Phone',
+        phone: '+919500000001',
+      })
+      .expect(201);
+    const unverifiedSmsReq = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/forgot/request-otp`)
+      .send({ channel: 'SMS', identifier: '9500000001' })
+      .expect(200);
+    expect(unverifiedSmsReq.body.devOtpPreview).toBeUndefined();
+
+    // Verified phone customer succeeds with SMS OTP recovery
+    const verifiedPhoneCust = await registerCustomer('sms-rec', {
+      phone: '+919500000002',
+      verifyPhone: true,
+    });
+    const smsOtpReq = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/forgot/request-otp`)
+      .send({ channel: 'SMS', identifier: '09500000002' })
+      .expect(200);
+    expect(smsOtpReq.body.devOtpPreview).toMatch(/^\d{6}$/);
+
+    const smsVerifyRes = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/forgot/verify-otp`)
+      .send({
+        channel: 'SMS',
+        identifier: '+919500000002',
+        otp: smsOtpReq.body.devOtpPreview,
+      })
+      .expect(200);
+    expect(smsVerifyRes.body.method).toBe('SMS_OTP');
+
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/reset`)
+      .send({
+        resetToken: smsVerifyRes.body.resetToken,
+        newPassword: 'SmsRecoveredPass1!',
+      })
+      .expect(200);
+
+    const smsLogin = await request(app.getHttpServer())
+      .post(`${prefix}/auth/login`)
+      .send({
+        email: 'cust-sms-rec@test.local',
+        password: 'SmsRecoveredPass1!',
+      })
+      .expect(200);
+    expect(smsLogin.body.user.id).toBe(verifiedPhoneCust.userId);
+
+    // 3. Google-created customer starts with hasPasswordSet=false, can set initial password via /change or /forgot/google
+    const gUserRes = await request(app.getHttpServer())
+      .post(`${prefix}/auth/google`)
+      .send({ idToken: devToken('google-rec-user@gmail.com', 'Google Rec User', 'sub-rec-1') })
+      .expect(200);
+    expect(gUserRes.body.user.hasPasswordSet).toBe(false);
+    expect(gUserRes.body.user.hasGoogleLinked).toBe(true);
+
+    // Authenticated initial password setup (no currentPassword required when hasPasswordSet=false)
+    const setInitRes = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/change`)
+      .set('Authorization', `Bearer ${gUserRes.body.accessToken}`)
+      .send({ newPassword: 'InitialGooglePass1!' })
+      .expect(200);
+    expect(setInitRes.body.user.hasPasswordSet).toBe(true);
+
+    // Can now log in via email + password
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/login`)
+      .send({ email: 'google-rec-user@gmail.com', password: 'InitialGooglePass1!' })
+      .expect(200);
+
+    // Wrong currentPassword fails 401; valid currentPassword updates password & revokes prior refresh token
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/change`)
+      .set('Authorization', `Bearer ${setInitRes.body.accessToken}`)
+      .send({ currentPassword: 'WrongPassword!', newPassword: 'ChangedViaCurrent1!' })
+      .expect(401);
+
+    const changedWithCurr = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/change`)
+      .set('Authorization', `Bearer ${setInitRes.body.accessToken}`)
+      .send({ currentPassword: 'InitialGooglePass1!', newPassword: 'ChangedViaCurrent1!' })
+      .expect(200);
+    expect(changedWithCurr.body.accessToken).toBeDefined();
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/refresh`)
+      .send({ refreshToken: setInitRes.body.refreshToken })
+      .expect(401);
+
+    // Recover & overwrite password using Google account verification (/auth/password/forgot/google)
+    const gForgotRes = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/forgot/google`)
+      .send({ idToken: devToken('google-rec-user@gmail.com', 'Google Rec User', 'sub-rec-1') })
+      .expect(200);
+    expect(gForgotRes.body.method).toBe('GOOGLE');
+    expect(gForgotRes.body.email).toBe('google-rec-user@gmail.com');
+
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/reset`)
+      .send({
+        resetToken: gForgotRes.body.resetToken,
+        newPassword: 'GoogleResetPass2!',
+      })
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/login`)
+      .send({ email: 'google-rec-user@gmail.com', password: 'GoogleResetPass2!' })
+      .expect(200);
+
+    // Conflicting google_sub is rejected
+    const mismatchRes = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/forgot/google`)
+      .send({ idToken: devToken('google-rec-user@gmail.com', 'Impostor', 'sub-different-999') })
+      .expect(409);
+    expect(mismatchRes.body.code).toBe('GOOGLE_ACCOUNT_MISMATCH');
+
+    // 4. Merchant recovers via Email OTP and is blocked from Google recovery
+    await registerVerifiedMerchant('pwd-rec');
+    const merchEmail = 'merchant-pwd-rec@test.local';
+    const merchGoogleErr = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/forgot/google`)
+      .send({ idToken: devToken(merchEmail, 'Merchant') })
+      .expect(409);
+    expect(merchGoogleErr.body.code).toBe('ACCOUNT_ROLE_MISMATCH');
+
+    const merchOtpReq = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/forgot/request-otp`)
+      .send({ channel: 'EMAIL', identifier: merchEmail })
+      .expect(200);
+    const merchOtpVerify = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/forgot/verify-otp`)
+      .send({
+        channel: 'EMAIL',
+        identifier: merchEmail,
+        otp: merchOtpReq.body.devOtpPreview,
+      })
+      .expect(200);
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/reset`)
+      .send({
+        resetToken: merchOtpVerify.body.resetToken,
+        newPassword: 'MerchantNewPass!99',
+      })
+      .expect(200);
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/login`)
+      .send({ email: merchEmail, password: 'MerchantNewPass!99' })
+      .expect(200);
+
+    // 5. ADMIN cannot be reset via public forgot-password flow
+    const adminOtpReq = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/forgot/request-otp`)
+      .send({ channel: 'EMAIL', identifier: 'admin@test.local' })
+      .expect(200);
+    expect(adminOtpReq.body.accepted).toBe(true);
+    expect(adminOtpReq.body.devOtpPreview).toBeUndefined();
+    const adminBlockedLog = await db.query<any[]>(
+      "SELECT action FROM audit_logs WHERE action = 'ADMIN_PASSWORD_RESET_BLOCKED' LIMIT 1",
+    );
+    expect(adminBlockedLog.length).toBe(1);
+  });
+
+  it('20. Phase 12: Post-signin email OTP verification & logged-in password change via Email/Phone OTP', async () => {
+    const devToken = (email: string, fullName: string, sub?: string) =>
+      `dev-google:${Buffer.from(
+        JSON.stringify({ email, fullName, ...(sub ? { sub } : {}) }),
+        'utf8',
+      ).toString('base64url')}`;
+
+    // 1. Email+password registration starts with emailVerified = false; Google starts with emailVerified = true
+    const cust = await registerCustomer('p12-cust', { verifyPhone: false });
+    const meInitial = await request(app.getHttpServer())
+      .get(`${prefix}/auth/me`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .expect(200);
+    expect(meInitial.body.emailVerified).toBe(false);
+
+    const gSignUp = await request(app.getHttpServer())
+      .post(`${prefix}/auth/google`)
+      .send({ idToken: devToken('p12-google@gmail.com', 'P12 Google User', 'p12-google-sub') })
+      .expect(200);
+    expect(gSignUp.body.user.emailVerified).toBe(true);
+
+    // 2. Unverified email & phone cannot request logged-in OTPs to change password
+    const blockedEmailOtp = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/change/request-otp`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ channel: 'EMAIL' })
+      .expect(403);
+    expect(blockedEmailOtp.body.code).toBe('EMAIL_NOT_VERIFIED');
+
+    const blockedSmsOtp = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/change/request-otp`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ channel: 'SMS' })
+      .expect(403);
+    expect(blockedSmsOtp.body.code).toBe('PHONE_NOT_VERIFIED');
+
+    // 3. Email verification OTP: allows typo fix while unverified, enforces 30s cooldown & 5-attempt lockout
+    const emailOtpReq1 = await request(app.getHttpServer())
+      .post(`${prefix}/auth/email/request-otp`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ email: 'cust-p12-fixed@test.local' })
+      .expect(200);
+    expect(emailOtpReq1.body.sent).toBe(true);
+    expect(emailOtpReq1.body.email).toBe('cust-p12-fixed@test.local');
+    expect(emailOtpReq1.body.devOtpPreview).toMatch(/^\d{6}$/);
+
+    // Immediate resend hits 30s cooldown
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/email/request-otp`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({})
+      .expect(429);
+
+    // 5 wrong OTPs lock out attempts; 6th fails with OTP_ATTEMPTS_EXCEEDED even with original code
+    const badVerifyOtp =
+      emailOtpReq1.body.devOtpPreview === '000000' ? '111111' : '000000';
+    for (let i = 0; i < 5; i++) {
+      const badRes = await request(app.getHttpServer())
+        .post(`${prefix}/auth/email/verify-otp`)
+        .set('Authorization', `Bearer ${cust.token}`)
+        .send({ otp: badVerifyOtp })
+        .expect(400);
+      expect(badRes.body.code).toBe('OTP_INVALID');
+    }
+    const lockedRes = await request(app.getHttpServer())
+      .post(`${prefix}/auth/email/verify-otp`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ otp: emailOtpReq1.body.devOtpPreview })
+      .expect(400);
+    expect(lockedRes.body.code).toBe('OTP_ATTEMPTS_EXCEEDED');
+
+    // Expire 30s cooldown deterministically in DB, request a fresh code, and verify email
+    await db.execute(
+      `UPDATE email_verification_otps
+       SET created_at = DATE_SUB(NOW(3), INTERVAL 35 SECOND)
+       WHERE user_id = ?`,
+      [cust.userId],
+    );
+    const emailOtpReq2 = await request(app.getHttpServer())
+      .post(`${prefix}/auth/email/request-otp`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({})
+      .expect(200);
+    const emailVerifyRes = await request(app.getHttpServer())
+      .post(`${prefix}/auth/email/verify-otp`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ otp: emailOtpReq2.body.devOtpPreview })
+      .expect(200);
+    expect(emailVerifyRes.body).toEqual({
+      email: 'cust-p12-fixed@test.local',
+      emailVerified: true,
+    });
+
+    const meVerified = await request(app.getHttpServer())
+      .get(`${prefix}/auth/me`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .expect(200);
+    expect(meVerified.body.emailVerified).toBe(true);
+    expect(meVerified.body.email).toBe('cust-p12-fixed@test.local');
+
+    // Already-verified email cannot re-verify or hijack email via requestEmailOtp
+    const alreadyVerifiedErr = await request(app.getHttpServer())
+      .post(`${prefix}/auth/email/request-otp`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({})
+      .expect(409);
+    expect(alreadyVerifiedErr.body.code).toBe('EMAIL_ALREADY_VERIFIED');
+
+    const hijackErr = await request(app.getHttpServer())
+      .post(`${prefix}/auth/email/request-otp`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ email: 'someone-else@test.local' })
+      .expect(409);
+    expect(hijackErr.body.code).toBe('EMAIL_CHANGE_REQUIRES_PROFILE');
+
+    // 4. Cross-purpose isolation: PASSWORD_RESET OTP cannot be used for logged-in password change
+    const forgotReq = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/forgot/request-otp`)
+      .send({ channel: 'EMAIL', identifier: 'cust-p12-fixed@test.local' })
+      .expect(200);
+    const crossPurposeErr = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/change`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        otpChannel: 'EMAIL',
+        otp: forgotReq.body.devOtpPreview,
+        newPassword: 'CrossPurposeFail1!',
+      })
+      .expect(400);
+    expect(crossPurposeErr.body.code).toBe('OTP_NOT_FOUND');
+
+    // 5. Logged-in password change via Email OTP (wrong code persists attempts=1; valid code updates & revokes tokens)
+    const changeEmailOtpReq = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/change/request-otp`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({ channel: 'EMAIL' })
+      .expect(200);
+    expect(changeEmailOtpReq.body.sent).toBe(true);
+    expect(changeEmailOtpReq.body.channel).toBe('EMAIL');
+    expect(changeEmailOtpReq.body.devOtpPreview).toMatch(/^\d{6}$/);
+
+    const badChangeOtp =
+      changeEmailOtpReq.body.devOtpPreview === '000000' ? '111111' : '000000';
+    const badChangeOtpRes = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/change`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        otpChannel: 'EMAIL',
+        otp: badChangeOtp,
+        newPassword: 'CustChangedByEmail1!',
+      })
+      .expect(400);
+    expect(badChangeOtpRes.body.code).toBe('OTP_INVALID');
+
+    const attemptRows = await db.query<any[]>(
+      `SELECT attempts FROM password_reset_otps
+       WHERE user_id = ? AND purpose = 'PASSWORD_CHANGE' AND channel = 'EMAIL'
+       ORDER BY created_at DESC LIMIT 1`,
+      [cust.userId],
+    );
+    expect(Number(attemptRows[0].attempts)).toBe(1);
+
+    const changedByEmail = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/change`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        otpChannel: 'EMAIL',
+        otp: changeEmailOtpReq.body.devOtpPreview,
+        newPassword: 'CustChangedByEmail1!',
+      })
+      .expect(200);
+    expect(changedByEmail.body.accessToken).toBeDefined();
+
+    // Old refresh token was revoked
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/refresh`)
+      .send({ refreshToken: cust.refreshToken })
+      .expect(401);
+
+    // Login works with new password
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/login`)
+      .send({ email: 'cust-p12-fixed@test.local', password: 'CustChangedByEmail1!' })
+      .expect(200);
+
+    // Security notification queued & audit logged
+    const notifyJobs = await db.query<any[]>(
+      `SELECT payload_json FROM background_jobs
+       WHERE job_type = 'NOTIFY_USER' AND dedupe_key LIKE ?`,
+      [`notify:${cust.userId}:SECURITY_PASSWORD_CHANGED:%`],
+    );
+    expect(notifyJobs.length).toBeGreaterThanOrEqual(1);
+
+    // 6. Logged-in password change via Verified Phone SMS OTP
+    const phoneOtpReq = await request(app.getHttpServer())
+      .post(`${prefix}/auth/phone/request-otp`)
+      .set('Authorization', `Bearer ${changedByEmail.body.accessToken}`)
+      .send({ phone: cust.phone })
+      .expect(201);
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/phone/verify-otp`)
+      .set('Authorization', `Bearer ${changedByEmail.body.accessToken}`)
+      .send({ phone: cust.phone, otp: phoneOtpReq.body.devOtpPreview })
+      .expect(200);
+
+    const changeSmsOtpReq = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/change/request-otp`)
+      .set('Authorization', `Bearer ${changedByEmail.body.accessToken}`)
+      .send({ channel: 'SMS' })
+      .expect(200);
+    expect(changeSmsOtpReq.body.channel).toBe('SMS');
+
+    const changedBySms = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/change`)
+      .set('Authorization', `Bearer ${changedByEmail.body.accessToken}`)
+      .send({
+        otpChannel: 'SMS',
+        otp: changeSmsOtpReq.body.devOtpPreview,
+        newPassword: 'CustChangedBySms2!',
+      })
+      .expect(200);
+    expect(changedBySms.body.accessToken).toBeDefined();
+
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/login`)
+      .send({ email: 'cust-p12-fixed@test.local', password: 'CustChangedBySms2!' })
+      .expect(200);
+
+    // 7. Changing email in PATCH /auth/me resets emailVerified back to false and blocks Email OTP change
+    const patchEmail = await request(app.getHttpServer())
+      .patch(`${prefix}/auth/me`)
+      .set('Authorization', `Bearer ${changedBySms.body.accessToken}`)
+      .send({ email: 'cust-p12-renamed@test.local' })
+      .expect(200);
+    expect(patchEmail.body.email).toBe('cust-p12-renamed@test.local');
+    expect(patchEmail.body.emailVerified).toBe(false);
+
+    const reblockedChange = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/change/request-otp`)
+      .set('Authorization', `Bearer ${changedBySms.body.accessToken}`)
+      .send({ channel: 'EMAIL' })
+      .expect(403);
+    expect(reblockedChange.body.code).toBe('EMAIL_NOT_VERIFIED');
+
+    // 8. Merchant Portal user verifies email via OTP and changes password via Email OTP
+    const merch = await registerVerifiedMerchant('1201');
+    const merchMeBefore = await request(app.getHttpServer())
+      .get(`${prefix}/auth/me`)
+      .set('Authorization', `Bearer ${merch.token}`)
+      .expect(200);
+    expect(merchMeBefore.body.emailVerified).toBe(false);
+
+    const merchEmailOtp = await request(app.getHttpServer())
+      .post(`${prefix}/auth/email/request-otp`)
+      .set('Authorization', `Bearer ${merch.token}`)
+      .send({})
+      .expect(200);
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/email/verify-otp`)
+      .set('Authorization', `Bearer ${merch.token}`)
+      .send({ otp: merchEmailOtp.body.devOtpPreview })
+      .expect(200);
+
+    const merchPwdOtp = await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/change/request-otp`)
+      .set('Authorization', `Bearer ${merch.token}`)
+      .send({ channel: 'EMAIL' })
+      .expect(200);
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/password/change`)
+      .set('Authorization', `Bearer ${merch.token}`)
+      .send({
+        otpChannel: 'EMAIL',
+        otp: merchPwdOtp.body.devOtpPreview,
+        newPassword: 'MerchChangedPass9!',
+      })
+      .expect(200);
+
+    const merchLogin = await request(app.getHttpServer())
+      .post(`${prefix}/auth/login`)
+      .send({ email: 'merchant-1201@test.local', password: 'MerchChangedPass9!' })
+      .expect(200);
+    expect(merchLogin.body.user.emailVerified).toBe(true);
   });
 });

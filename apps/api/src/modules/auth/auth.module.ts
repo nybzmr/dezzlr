@@ -1,5 +1,6 @@
 import { Global, Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
+import { EmailModule } from '../../common/email/email.module';
 import { SmsModule } from '../../common/sms/sms.module';
 import { AuthController } from './auth.controller';
 import { JwtAuthGuard } from './auth.guard';
@@ -8,7 +9,7 @@ import { GoogleTokenVerifier } from './google-token.verifier';
 
 @Global()
 @Module({
-  imports: [SmsModule],
+  imports: [SmsModule, EmailModule],
   controllers: [AuthController],
   providers: [
     AuthService,
@@ -19,6 +20,6 @@ import { GoogleTokenVerifier } from './google-token.verifier';
       useClass: JwtAuthGuard,
     },
   ],
-  exports: [AuthService, GoogleTokenVerifier, JwtAuthGuard, SmsModule],
+  exports: [AuthService, GoogleTokenVerifier, JwtAuthGuard, SmsModule, EmailModule],
 })
 export class AuthModule {}

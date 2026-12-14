@@ -84,8 +84,8 @@ export async function runSeed(config: AppConfig): Promise<void> {
     for (const [id, email, phone, passwordHash, fullName, role] of users) {
       const referralCode = `DZ${id.slice(-6).toUpperCase()}`;
       await conn.execute(
-        `INSERT INTO users (id, email, phone, verified_phone, phone_verified_at, password_hash, full_name, role, status, preferred_locale, diet_preference, preferred_city, preferred_locality_id, notifications_enabled, referral_code)
-         VALUES (?, ?, ?, ?, NOW(3), ?, ?, ?, 'ACTIVE', 'en', 'ALL', 'Lakhimpur', 'lakhimpur-sadar', 1, ?)`,
+        `INSERT INTO users (id, email, email_verified_at, phone, verified_phone, phone_verified_at, password_hash, full_name, role, status, preferred_locale, diet_preference, preferred_city, preferred_locality_id, notifications_enabled, referral_code)
+         VALUES (?, ?, NOW(3), ?, ?, NOW(3), ?, ?, ?, 'ACTIVE', 'en', 'ALL', 'Lakhimpur', 'lakhimpur-sadar', 1, ?)`,
         [id, email, phone, phone, passwordHash, fullName, role, referralCode],
       );
     }

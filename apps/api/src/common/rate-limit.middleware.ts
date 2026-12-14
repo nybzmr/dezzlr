@@ -90,7 +90,9 @@ export class RateLimitMiddleware implements NestMiddleware {
       path.includes('/auth/login') ||
       path.includes('/auth/register') ||
       path.includes('/auth/google') ||
-      path.includes('/auth/phone/')
+      path.includes('/auth/phone/') ||
+      path.includes('/auth/email/') ||
+      path.includes('/auth/password/')
     ) {
       bucketGroup = 'auth';
       limit = this.config.RATE_LIMIT_AUTH_PER_MIN;
