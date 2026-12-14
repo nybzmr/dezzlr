@@ -3,6 +3,7 @@ import * as SecureStore from 'expo-secure-store';
 export interface MobileAuthUser {
   id: string;
   email: string;
+  emailVerified?: boolean;
   fullName: string;
   phone: string | null;
   phoneVerified: boolean;
@@ -12,6 +13,8 @@ export interface MobileAuthUser {
   preferredLocalityId?: string | null;
   notificationsEnabled?: boolean;
   referralCode?: string | null;
+  hasPasswordSet?: boolean;
+  hasGoogleLinked?: boolean;
   hasRedeemedReferral?: boolean;
   referredByFirstName?: string | null;
   referralCount?: number;

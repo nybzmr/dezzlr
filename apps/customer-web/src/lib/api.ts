@@ -9,6 +9,7 @@ import {
 export interface StoredUserProfile {
   id: string;
   email: string;
+  emailVerified?: boolean;
   fullName: string;
   phone: string | null;
   phoneVerified: boolean;
@@ -18,6 +19,8 @@ export interface StoredUserProfile {
   preferredLocalityId?: string | null;
   notificationsEnabled?: boolean;
   referralCode?: string | null;
+  hasPasswordSet?: boolean;
+  hasGoogleLinked?: boolean;
   hasRedeemedReferral?: boolean;
   referredByFirstName?: string | null;
   referralCount?: number;

@@ -8,7 +8,9 @@ import {
   ClipboardCheck,
   FileText,
   Gift,
+  KeyRound,
   LogOut,
+  Mail,
   MapPin,
   Phone,
   Settings,
@@ -25,14 +27,22 @@ import {
   USER_DIET_PREFERENCES,
   UserDietPreference,
 } from '@dezzlr/shared';
+import { EmailVerificationGate } from '../components/EmailVerificationGate';
+import {
+  PasswordRecoveryModal,
+  PasswordSecurityModal,
+} from '../components/PasswordRecoveryModal';
 import { PhoneVerificationGate } from '../components/PhoneVerificationGate';
 import { useAuthCart } from '../context/AuthCartContext';
 import { ApiError, apiFetch, StoredSession } from '../lib/api';
+import { buildSimulatedGoogleToken, mountGoogleSignInButton } from '../lib/googleGsi';
 import { t } from '../lib/translations';
 
 type ProfileModalKind =
   | null
   | 'NAME_EMAIL'
+  | 'PASSWORD_SECURITY'
+  | 'EMAIL_VERIFY'
   | 'PHONE'
   | 'CITY_AREA'
   | 'USUALS'
@@ -64,6 +74,7 @@ export function AuthPage() {
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [forgotModalOpen, setForgotModalOpen] = useState(false);
 
   // Shared feedback
   const [error, setError] = useState('');
@@ -119,81 +130,21 @@ export function AuthPage() {
   );
 
   const handleSimulatedGooglePick = async (pickEmail: string, pickName: string) => {
-    const rawJson = JSON.stringify({
-      email: pickEmail.trim(),
-      fullName: pickName.trim(),
-    });
-    const encoded = btoa(unescape(encodeURIComponent(rawJson)))
-      .replace(/\+/g, '-')
-      .replace(/\//g, '_')
-      .replace(/=+$/, '');
-    await handleGoogleIdToken(`dev-google:${encoded}`);
+    await handleGoogleIdToken(buildSimulatedGoogleToken(pickEmail, pickName));
   };
 
   useEffect(() => {
     if (session) return undefined;
     const gCfg = publicConfig?.googleAuth;
     if (!gCfg || gCfg.mode !== 'google' || !gCfg.clientId) return undefined;
-
-    let cancelled = false;
-    const renderButton = () => {
-      if (cancelled || !googleBtnRef.current) return;
-      const g = (
-        window as unknown as {
-          google?: {
-            accounts?: {
-              id?: {
-                initialize: (opts: {
-                  client_id: string;
-                  callback: (r: { credential?: string }) => void;
-                }) => void;
-                renderButton: (el: HTMLElement, opts: Record<string, unknown>) => void;
-              };
-            };
-          };
-        }
-      ).google;
-      if (!g?.accounts?.id) return;
-      g.accounts.id.initialize({
-        client_id: gCfg.clientId!,
-        callback: (resp) => {
-          if (resp.credential) {
-            void handleGoogleIdToken(resp.credential);
-          }
-        },
-      });
-      googleBtnRef.current.innerHTML = '';
-      g.accounts.id.renderButton(googleBtnRef.current, {
-        theme: 'outline',
-        size: 'large',
-        width: 340,
-        text: 'continue_with',
-      });
-    };
-
-    const existing = document.querySelector<HTMLScriptElement>(
-      'script[src="https://accounts.google.com/gsi/client"]',
+    return mountGoogleSignInButton(
+      googleBtnRef.current,
+      gCfg.clientId,
+      (idToken) => {
+        void handleGoogleIdToken(idToken);
+      },
+      { width: 340, text: 'continue_with' },
     );
-    if (existing) {
-      renderButton();
-      existing.addEventListener('load', renderButton);
-      return () => {
-        cancelled = true;
-        existing.removeEventListener('load', renderButton);
-      };
-    }
-
-    const script = document.createElement('script');
-    script.src = 'https://accounts.google.com/gsi/client';
-    script.async = true;
-    script.defer = true;
-    script.onload = renderButton;
-    document.head.appendChild(script);
-
-    return () => {
-      cancelled = true;
-      script.onload = null;
-    };
   }, [session, publicConfig?.googleAuth, handleGoogleIdToken]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
@@ -221,6 +172,7 @@ export function AuthPage() {
           }),
         });
         setSession(res);
+        setActiveModal('EMAIL_VERIFY');
       }
       await refreshProfile();
     } catch (err) {
@@ -430,6 +382,12 @@ export function AuthPage() {
               {error}
             </div>
           )}
+          {notice && (
+            <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-[#0B5D3B]">
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              <span>{notice}</span>
+            </div>
+          )}
 
           <form onSubmit={(e) => void handleAuthSubmit(e)} className="mt-4 space-y-3">
             {mode === 'register' && (
@@ -478,9 +436,24 @@ export function AuthPage() {
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
-                Password
-              </label>
+              <div className="flex items-center justify-between">
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
+                  Password
+                </label>
+                {mode === 'login' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError('');
+                      setNotice('');
+                      setForgotModalOpen(true);
+                    }}
+                    className="text-xs font-bold text-[#0B5D3B] hover:underline"
+                  >
+                    {t(locale, 'forgotPasswordLink')}
+                  </button>
+                )}
+              </div>
               <input
                 type="password"
                 required
@@ -580,6 +553,23 @@ export function AuthPage() {
             </div>
           )}
         </div>
+
+        {forgotModalOpen && (
+          <PasswordRecoveryModal
+            initialEmail={email}
+            locale={locale}
+            googleAuth={publicConfig?.googleAuth}
+            onClose={() => setForgotModalOpen(false)}
+            onRecovered={(recoveredEmail) => {
+              setForgotModalOpen(false);
+              setMode('login');
+              setEmail(recoveredEmail);
+              setPassword('');
+              setError('');
+              setNotice('Password updated! You can now sign in with your new password.');
+            }}
+          />
+        )}
 
         {googleChooserOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
@@ -711,6 +701,29 @@ export function AuthPage() {
         <div className="mx-4 flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-[#0B5D3B] md:mx-0">
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>{notice}</span>
+        </div>
+      )}
+
+      {!user.emailVerified && (
+        <div className="mx-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 md:mx-0">
+          <div className="flex items-start gap-2.5">
+            <Mail className="mt-0.5 h-4 w-4 shrink-0 text-amber-800" />
+            <div>
+              <div className="font-extrabold">
+                {t(locale, 'verifyEmailPromptTitle')}
+              </div>
+              <p className="mt-0.5 text-amber-900">
+                Verify <strong>{user.email}</strong> via 6-digit OTP to unlock Email OTP password changes and security alerts.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveModal('EMAIL_VERIFY')}
+            className="rounded-xl bg-[#0B5D3B] px-3.5 py-2 text-xs font-extrabold text-white hover:bg-[#094C30]"
+          >
+            Verify Email
+          </button>
         </div>
       )}
 
@@ -861,6 +874,67 @@ export function AuthPage() {
                 </div>
               </div>
               <ChevronRight className="h-4 w-4 text-[#6E7A72]" />
+            </button>
+
+            {/* Password & Security */}
+            <button
+              type="button"
+              onClick={() => setActiveModal('PASSWORD_SECURITY')}
+              className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-[#FBF9F4]"
+            >
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E3F2EA] text-[#0B5D3B]">
+                  <KeyRound className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="text-sm font-extrabold text-[#18221D]">
+                    {t(locale, 'passwordSecurityTitle')}
+                  </div>
+                  <div className="text-xs text-[#5E6B63]">
+                    {user.hasPasswordSet === false
+                      ? t(locale, 'passwordSecuritySubtitleUnset')
+                      : t(locale, 'passwordSecuritySubtitleSet')}
+                  </div>
+                </div>
+              </div>
+              <ChevronRight className="h-4 w-4 text-[#6E7A72]" />
+            </button>
+
+            {/* Email OTP Verification */}
+            <button
+              type="button"
+              onClick={() => {
+                if (!user.emailVerified) {
+                  setActiveModal('EMAIL_VERIFY');
+                }
+              }}
+              className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-[#FBF9F4]"
+            >
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E3F2EA] text-[#0B5D3B]">
+                  <Mail className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="text-sm font-extrabold text-[#18221D]">
+                    {t(locale, 'emailVerificationTitle')}
+                  </div>
+                  <div className="text-xs text-[#5E6B63]">{user.email}</div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
+                    user.emailVerified
+                      ? 'bg-[#E3F2EA] text-[#0B5D3B]'
+                      : 'bg-[#FEF3D6] text-[#8A5A00]'
+                  }`}
+                >
+                  {user.emailVerified ? 'Verified' : 'Verify'}
+                </span>
+                {!user.emailVerified && (
+                  <ChevronRight className="h-4 w-4 text-[#6E7A72]" />
+                )}
+              </div>
             </button>
 
             {/* Phone Verification */}
@@ -1138,6 +1212,47 @@ export function AuthPage() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Modal: Password & Security */}
+      {activeModal === 'PASSWORD_SECURITY' && (
+        <PasswordSecurityModal
+          userEmail={user.email}
+          emailVerified={Boolean(user.emailVerified)}
+          phoneVerified={Boolean(user.phoneVerified)}
+          userPhone={user.phone}
+          hasPasswordSet={user.hasPasswordSet !== false}
+          hasGoogleLinked={Boolean(user.hasGoogleLinked)}
+          googleAuth={publicConfig?.googleAuth}
+          onRequestVerifyEmail={() => setActiveModal('EMAIL_VERIFY')}
+          onRequestVerifyPhone={() => setActiveModal('PHONE')}
+          onClose={() => setActiveModal(null)}
+          onChanged={(nextSession) => {
+            setSession(nextSession);
+            setActiveModal(null);
+            setError('');
+            setNotice('Password updated and other active sessions signed out.');
+          }}
+        />
+      )}
+
+      {/* Modal: Email Verification */}
+      {activeModal === 'EMAIL_VERIFY' && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md">
+            <EmailVerificationGate
+              initialEmail={user.email}
+              locale={locale}
+              cancelLabel={t(locale, 'verifyLater')}
+              onCancel={() => setActiveModal(null)}
+              onVerified={async () => {
+                await refreshProfile();
+                setActiveModal(null);
+                setNotice('Email address verified!');
+              }}
+            />
+          </div>
         </div>
       )}
 

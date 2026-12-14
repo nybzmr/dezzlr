@@ -15,8 +15,6 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import * as Linking from 'expo-linking';
-import * as WebBrowser from 'expo-web-browser';
 import { router } from 'expo-router';
 import {
   formatInr,
@@ -24,15 +22,26 @@ import {
   USER_DIET_PREFERENCES,
   UserDietPreference,
 } from '@dezzlr/shared';
+import { EmailVerificationGate } from '../../src/components/EmailVerificationGate';
+import {
+  PasswordRecoveryModal as MobilePasswordRecoveryModal,
+  PasswordSecurityModal as MobilePasswordSecurityModal,
+} from '../../src/components/PasswordRecoveryModal';
 import { PhoneVerificationGate } from '../../src/components/PhoneVerificationGate';
 import { useMobile } from '../../src/context/MobileContext';
 import { t } from '../../src/i18n/translations';
 import { MobileApiError, mobileFetch } from '../../src/lib/api';
+import {
+  buildSimulatedMobileGoogleToken,
+  promptLiveMobileGoogleIdToken,
+} from '../../src/lib/googleAuth';
 import { MobileAuthSession } from '../../src/lib/storage';
 
 type AccountModal =
   | null
   | 'NAME_EMAIL'
+  | 'PASSWORD_SECURITY'
+  | 'EMAIL_VERIFY'
   | 'PHONE'
   | 'CITY_AREA'
   | 'USUALS'
@@ -76,6 +85,7 @@ export default function YouAccountScreen() {
   const [deleting, setDeleting] = useState(false);
 
   const [googleSheetOpen, setGoogleSheetOpen] = useState(false);
+  const [forgotModalOpen, setForgotModalOpen] = useState(false);
   const [googleEmailInput, setGoogleEmailInput] = useState('diya.google@gmail.com');
   const [googleNameInput, setGoogleNameInput] = useState('Diya Verma');
   const [googleBusy, setGoogleBusy] = useState(false);
@@ -110,42 +120,16 @@ export default function YouAccountScreen() {
       return;
     }
 
-    const clientId = gAuth.iosClientId || gAuth.androidClientId || gAuth.clientId;
-    if (!clientId) {
-      Alert.alert('Unavailable', 'Google Client ID is not configured.');
-      return;
-    }
-    const redirectUri = Linking.createURL('/auth');
-    const nonce = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const authUrl =
-      `https://accounts.google.com/o/oauth2/v2/auth` +
-      `?client_id=${encodeURIComponent(clientId)}` +
-      `&redirect_uri=${encodeURIComponent(redirectUri)}` +
-      `&response_type=id_token` +
-      `&scope=${encodeURIComponent('openid email profile')}` +
-      `&nonce=${encodeURIComponent(nonce)}`;
-    const res = await WebBrowser.openAuthSessionAsync(authUrl, redirectUri);
-    if (res.type === 'success' && res.url) {
-      const fragment = res.url.split('#')[1] ?? '';
-      const params = new URLSearchParams(fragment);
-      const idToken = params.get('id_token');
-      if (idToken) {
-        await submitGoogleToken(idToken);
-      } else {
-        Alert.alert('Google Sign-In', 'No ID token returned from Google.');
-      }
+    const result = await promptLiveMobileGoogleIdToken(gAuth);
+    if (result.status === 'success') {
+      await submitGoogleToken(result.idToken);
+    } else if (result.status === 'error') {
+      Alert.alert('Google Sign-In', result.message);
     }
   };
 
   const submitDevGoogle = async (gEmail: string, gName: string) => {
-    const json = JSON.stringify({ email: gEmail.trim(), fullName: gName.trim() });
-    const bytes = new TextEncoder().encode(json);
-    let bin = '';
-    bytes.forEach((b) => {
-      bin += String.fromCharCode(b);
-    });
-    const encoded = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-    await submitGoogleToken(`dev-google:${encoded}`);
+    await submitGoogleToken(buildSimulatedMobileGoogleToken(gEmail, gName));
   };
 
   useEffect(() => {
@@ -179,6 +163,7 @@ export default function YouAccountScreen() {
           }),
         });
         await setSession(res);
+        setActiveModal('EMAIL_VERIFY');
       }
       await refreshProfile();
     } catch (err) {
@@ -405,6 +390,16 @@ export default function YouAccountScreen() {
               secureTextEntry
               style={styles.input}
             />
+            {mode === 'login' ? (
+              <Pressable
+                onPress={() => setForgotModalOpen(true)}
+                style={{ alignSelf: 'flex-end', paddingVertical: 2 }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '800', color: '#0B5D3B' }}>
+                  {t(locale, 'forgotPasswordLink')}
+                </Text>
+              </Pressable>
+            ) : null}
 
             <Pressable
               onPress={() => void handleAuth()}
@@ -467,6 +462,24 @@ export default function YouAccountScreen() {
             ) : null}
           </View>
         </ScrollView>
+
+        <MobilePasswordRecoveryModal
+          visible={forgotModalOpen}
+          initialEmail={email}
+          locale={locale}
+          googleAuth={publicConfig?.googleAuth}
+          onClose={() => setForgotModalOpen(false)}
+          onRecovered={(recoveredEmail) => {
+            setForgotModalOpen(false);
+            setMode('login');
+            setEmail(recoveredEmail);
+            setPassword('');
+            Alert.alert(
+              'Password Updated',
+              'Your password has been reset. You can now sign in with your new password.',
+            );
+          }}
+        />
 
         <Modal
           visible={googleSheetOpen}
@@ -587,6 +600,45 @@ export default function YouAccountScreen() {
             </View>
           </Pressable>
 
+          {/* Unverified Email Security Prompt */}
+          {!user.emailVerified ? (
+            <Pressable
+              onPress={() => setActiveModal('EMAIL_VERIFY')}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                borderRadius: 18,
+                borderWidth: 1,
+                borderColor: '#FCD34D',
+                backgroundColor: '#FFFBEB',
+                padding: 14,
+              }}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 13, fontWeight: '800', color: '#78350F' }}>
+                  {t(locale, 'verifyEmailPromptTitle')}
+                </Text>
+                <Text style={{ fontSize: 11, color: '#92400E', marginTop: 2 }}>
+                  Tap to verify {user.email} via 6-digit OTP
+                </Text>
+              </View>
+              <View
+                style={{
+                  backgroundColor: '#0B5D3B',
+                  borderRadius: 10,
+                  paddingHorizontal: 12,
+                  paddingVertical: 7,
+                }}
+              >
+                <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }}>
+                  Verify
+                </Text>
+              </View>
+            </Pressable>
+          ) : null}
+
           {/* INVITE / BRING CARD — INSIDE PROFILE ONLY */}
           <View style={styles.card}>
             <View style={styles.rowGap}>
@@ -663,6 +715,62 @@ export default function YouAccountScreen() {
                 <Text style={styles.rowSub}>{t(locale, 'nameAndEmailSubtitle')}</Text>
               </View>
               <Ionicons name="chevron-forward" size={16} color="#6E7A72" />
+            </Pressable>
+
+            <Pressable
+              onPress={() => setActiveModal('PASSWORD_SECURITY')}
+              style={styles.menuRow}
+            >
+              <View style={[styles.rowIcon, { backgroundColor: '#E3F2EA' }]}>
+                <Ionicons name="key-outline" size={18} color="#0B5D3B" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowTitle}>{t(locale, 'passwordSecurityTitle')}</Text>
+                <Text style={styles.rowSub}>
+                  {user.hasPasswordSet === false
+                    ? t(locale, 'passwordSecuritySubtitleUnset')
+                    : t(locale, 'passwordSecuritySubtitleSet')}
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color="#6E7A72" />
+            </Pressable>
+
+            <Pressable
+              onPress={() => {
+                if (!user.emailVerified) {
+                  setActiveModal('EMAIL_VERIFY');
+                }
+              }}
+              style={styles.menuRow}
+            >
+              <View style={[styles.rowIcon, { backgroundColor: '#E3F2EA' }]}>
+                <Ionicons name="mail-outline" size={18} color="#0B5D3B" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowTitle}>{t(locale, 'emailVerificationTitle')}</Text>
+                <Text style={styles.rowSub} numberOfLines={1}>
+                  {user.email}
+                </Text>
+              </View>
+              <View
+                style={[
+                  styles.statusBadge,
+                  { backgroundColor: user.emailVerified ? '#E3F2EA' : '#FEF3D6' },
+                ]}
+              >
+                <Text
+                  style={{
+                    fontSize: 11,
+                    fontWeight: '800',
+                    color: user.emailVerified ? '#0B5D3B' : '#8A5A00',
+                  }}
+                >
+                  {user.emailVerified ? 'Verified' : 'Verify'}
+                </Text>
+              </View>
+              {!user.emailVerified ? (
+                <Ionicons name="chevron-forward" size={16} color="#6E7A72" />
+              ) : null}
             </Pressable>
 
             <Pressable onPress={() => setActiveModal('PHONE')} style={styles.menuRow}>
@@ -842,6 +950,48 @@ export default function YouAccountScreen() {
                 </Text>
               </Pressable>
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      <MobilePasswordSecurityModal
+        visible={activeModal === 'PASSWORD_SECURITY'}
+        userEmail={user.email}
+        emailVerified={Boolean(user.emailVerified)}
+        phoneVerified={Boolean(user.phoneVerified)}
+        userPhone={user.phone}
+        hasPasswordSet={user.hasPasswordSet !== false}
+        hasGoogleLinked={Boolean(user.hasGoogleLinked)}
+        locale={locale}
+        googleAuth={publicConfig?.googleAuth}
+        onRequestVerifyEmail={() => setActiveModal('EMAIL_VERIFY')}
+        onRequestVerifyPhone={() => setActiveModal('PHONE')}
+        onClose={() => setActiveModal(null)}
+        onChanged={async (nextSession) => {
+          await setSession(nextSession);
+          Alert.alert('Saved', 'Password updated and other sessions signed out.');
+        }}
+      />
+
+      <Modal
+        visible={activeModal === 'EMAIL_VERIFY'}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setActiveModal(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <EmailVerificationGate
+              initialEmail={user.email}
+              locale={locale}
+              cancelLabel={t(locale, 'verifyLater')}
+              onCancel={() => setActiveModal(null)}
+              onVerified={async () => {
+                await refreshProfile();
+                setActiveModal(null);
+                Alert.alert('Verified', 'Your email address is now verified.');
+              }}
+            />
           </View>
         </View>
       </Modal>
