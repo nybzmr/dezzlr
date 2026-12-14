@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Store } from 'lucide-react';
+import { CheckCircle2, KeyRound, Mail, Phone, Store, X } from 'lucide-react';
 import { BUSINESS_TYPES } from '@dezzlr/shared';
 import { ApiError, apiFetch, MerchantSession } from '../lib/api';
 
@@ -28,7 +28,128 @@ export function AuthMerchantPage({
     'Show QR or 6-digit pickup code at main counter (already prepaid online)',
   );
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
+
+  // Forgot Password state (Email OTP & Verified Phone OTP)
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [recChannel, setRecChannel] = useState<'EMAIL' | 'SMS'>('EMAIL');
+  const [recIdentifier, setRecIdentifier] = useState('');
+  const [recOtpSent, setRecOtpSent] = useState(false);
+  const [recOtp, setRecOtp] = useState('');
+  const [recDevOtp, setRecDevOtp] = useState<string | null>(null);
+  const [recResetToken, setRecResetToken] = useState<string | null>(null);
+  const [recMaskedEmail, setRecMaskedEmail] = useState('');
+  const [recNewPassword, setRecNewPassword] = useState('');
+  const [recConfirmPassword, setRecConfirmPassword] = useState('');
+  const [recBusy, setRecBusy] = useState(false);
+  const [recError, setRecError] = useState('');
+  const [recInfo, setRecInfo] = useState('');
+
+  const openForgotModal = () => {
+    setForgotOpen(true);
+    setRecChannel('EMAIL');
+    setRecIdentifier(email.trim());
+    setRecOtpSent(false);
+    setRecOtp('');
+    setRecDevOtp(null);
+    setRecResetToken(null);
+    setRecMaskedEmail('');
+    setRecNewPassword('');
+    setRecConfirmPassword('');
+    setRecError('');
+    setRecInfo('');
+  };
+
+  const handleRequestRecoveryOtp = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setRecBusy(true);
+    setRecError('');
+    setRecInfo('');
+    try {
+      const res = await apiFetch<{
+        accepted: boolean;
+        message: string;
+        devOtpPreview?: string;
+      }>('/auth/password/forgot/request-otp', {
+        method: 'POST',
+        auth: false,
+        body: JSON.stringify({
+          channel: recChannel,
+          identifier: recIdentifier.trim(),
+        }),
+      });
+      setRecOtpSent(true);
+      setRecInfo(res.message);
+      setRecDevOtp(import.meta.env.DEV && res.devOtpPreview ? res.devOtpPreview : null);
+    } catch (err) {
+      setRecError(err instanceof ApiError ? err.message : 'Unable to send OTP');
+    } finally {
+      setRecBusy(false);
+    }
+  };
+
+  const handleVerifyRecoveryOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRecBusy(true);
+    setRecError('');
+    try {
+      const res = await apiFetch<{
+        resetToken: string;
+        maskedEmail: string;
+      }>('/auth/password/forgot/verify-otp', {
+        method: 'POST',
+        auth: false,
+        body: JSON.stringify({
+          channel: recChannel,
+          identifier: recIdentifier.trim(),
+          otp: recOtp.trim(),
+        }),
+      });
+      setRecResetToken(res.resetToken);
+      setRecMaskedEmail(res.maskedEmail);
+      setRecInfo('');
+    } catch (err) {
+      setRecError(err instanceof ApiError ? err.message : 'Invalid or expired OTP');
+    } finally {
+      setRecBusy(false);
+    }
+  };
+
+  const handleCompleteRecoveryReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!recResetToken) return;
+    if (recNewPassword.length < 8) {
+      setRecError('Password must be at least 8 characters');
+      return;
+    }
+    if (recNewPassword !== recConfirmPassword) {
+      setRecError('Passwords do not match');
+      return;
+    }
+    setRecBusy(true);
+    setRecError('');
+    try {
+      const res = await apiFetch<{ reset: boolean; email: string }>('/auth/password/reset', {
+        method: 'POST',
+        auth: false,
+        body: JSON.stringify({
+          resetToken: recResetToken,
+          newPassword: recNewPassword,
+        }),
+      });
+      setForgotOpen(false);
+      setMode('login');
+      setEmail(res.email);
+      setPassword('');
+      setError('');
+      setNotice('Password updated! You can now sign in with your new password.');
+    } catch (err) {
+      setRecError(err instanceof ApiError ? err.message : 'Could not reset password');
+    } finally {
+      setRecBusy(false);
+    }
+  };
 
   const loginWith = async (em: string, pw: string) => {
     setLoading(true);
@@ -133,6 +254,12 @@ export function AuthMerchantPage({
         {error && (
           <div className="mt-3 rounded-xl bg-red-50 p-3 text-xs text-red-700">
             {error}
+          </div>
+        )}
+        {notice && (
+          <div className="mt-3 flex items-center gap-2 rounded-xl bg-emerald-50 p-3 text-xs font-semibold text-emerald-900">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>{notice}</span>
           </div>
         )}
 
@@ -292,6 +419,17 @@ export function AuthMerchantPage({
                 ? 'Sign In'
                 : 'Submit Merchant Onboarding'}
           </button>
+          {mode === 'login' && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={openForgotModal}
+                className="text-xs font-bold text-emerald-800 hover:underline"
+              >
+                Forgot password?
+              </button>
+            </div>
+          )}
         </form>
 
         {import.meta.env.DEV && (
@@ -314,6 +452,173 @@ export function AuthMerchantPage({
               >
                 Counter Staff (Sadar Bazar)
               </button>
+            </div>
+          </div>
+        )}
+        {forgotOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <div className="w-full max-w-md space-y-4 rounded-3xl bg-white p-6 shadow-xl">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-extrabold text-stone-900">
+                    Reset Merchant Password
+                  </h3>
+                  <p className="mt-0.5 text-xs text-stone-500">
+                    Verify via business email OTP or a verified phone number.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setForgotOpen(false)}
+                  className="rounded-full p-1 text-stone-500 hover:bg-stone-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {recError && (
+                <div className="rounded-xl bg-red-50 p-3 text-xs text-red-700">
+                  {recError}
+                </div>
+              )}
+              {recInfo && !recResetToken && (
+                <div className="rounded-xl bg-emerald-50 p-3 text-xs text-emerald-900">
+                  {recInfo}
+                </div>
+              )}
+
+              {recResetToken ? (
+                <form onSubmit={handleCompleteRecoveryReset} className="space-y-3 text-sm">
+                  <div className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900">
+                    Verified for <strong>{recMaskedEmail}</strong>
+                  </div>
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={recNewPassword}
+                    onChange={(e) => setRecNewPassword(e.target.value)}
+                    placeholder="New password (min 8 chars)"
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2"
+                  />
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={recConfirmPassword}
+                    onChange={(e) => setRecConfirmPassword(e.target.value)}
+                    placeholder="Confirm new password"
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2"
+                  />
+                  <button
+                    type="submit"
+                    disabled={recBusy}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-800 py-2.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    <KeyRound className="h-4 w-4" />
+                    {recBusy ? 'Saving...' : 'Save New Password'}
+                  </button>
+                </form>
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 gap-1 rounded-xl bg-stone-100 p-1 text-xs font-bold">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecChannel('EMAIL');
+                        setRecIdentifier(email.trim());
+                        setRecOtpSent(false);
+                        setRecOtp('');
+                        setRecDevOtp(null);
+                        setRecError('');
+                        setRecInfo('');
+                      }}
+                      className={`flex items-center justify-center gap-1 rounded-lg py-2 ${
+                        recChannel === 'EMAIL' ? 'bg-white shadow-xs' : 'text-stone-500'
+                      }`}
+                    >
+                      <Mail className="h-3.5 w-3.5" /> Email OTP
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecChannel('SMS');
+                        setRecIdentifier('');
+                        setRecOtpSent(false);
+                        setRecOtp('');
+                        setRecDevOtp(null);
+                        setRecError('');
+                        setRecInfo('');
+                      }}
+                      className={`flex items-center justify-center gap-1 rounded-lg py-2 ${
+                        recChannel === 'SMS' ? 'bg-white shadow-xs' : 'text-stone-500'
+                      }`}
+                    >
+                      <Phone className="h-3.5 w-3.5" /> Phone OTP
+                    </button>
+                  </div>
+
+                  {!recOtpSent ? (
+                    <form onSubmit={handleRequestRecoveryOtp} className="space-y-3 text-sm">
+                      <input
+                        type={recChannel === 'EMAIL' ? 'email' : 'tel'}
+                        required
+                        value={recIdentifier}
+                        onChange={(e) => setRecIdentifier(e.target.value)}
+                        placeholder={
+                          recChannel === 'EMAIL'
+                            ? 'Business / Staff Email'
+                            : 'Verified mobile (+91...)'
+                        }
+                        className="w-full rounded-xl border border-stone-300 px-3 py-2"
+                      />
+                      <button
+                        type="submit"
+                        disabled={recBusy}
+                        className="w-full rounded-xl bg-emerald-800 py-2.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        {recBusy ? 'Sending OTP...' : 'Send 6-Digit OTP'}
+                      </button>
+                    </form>
+                  ) : (
+                    <form onSubmit={handleVerifyRecoveryOtp} className="space-y-3 text-sm">
+                      {recDevOtp && (
+                        <div className="rounded-xl bg-stone-50 p-2 font-mono text-xs text-emerald-900">
+                          Dev OTP: <strong>{recDevOtp}</strong>
+                        </div>
+                      )}
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        required
+                        maxLength={6}
+                        pattern="\d{6}"
+                        value={recOtp}
+                        onChange={(e) => setRecOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="Enter 6-digit OTP"
+                        className="w-full rounded-xl border border-stone-300 px-3 py-2 text-center font-mono text-base font-bold tracking-widest"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={recBusy}
+                          onClick={() => void handleRequestRecoveryOtp()}
+                          className="rounded-xl border border-stone-300 px-3 py-2 text-xs font-bold text-stone-700"
+                        >
+                          Resend
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={recBusy || recOtp.length !== 6}
+                          className="flex-1 rounded-xl bg-emerald-800 py-2 text-xs font-bold text-white disabled:opacity-50"
+                        >
+                          {recBusy ? 'Verifying...' : 'Verify OTP'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </>
+              )}
             </div>
           </div>
         )}

@@ -5,14 +5,18 @@ import {
   BarChart3,
   Bell,
   Clock,
+  KeyRound,
   Landmark,
   LogOut,
+  Mail,
   Package,
   QrCode,
   Settings,
   Store,
+  X,
 } from 'lucide-react';
 import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom';
+import { MerchantAccountSecurityCard } from './components/MerchantAccountSecurityCard';
 import { triggerOrderAlert } from './lib/alerts';
 import {
   apiFetch,
@@ -49,6 +53,7 @@ function MerchantShell() {
   const [confirmedCount, setConfirmedCount] = useState(0);
   const [pendingNoShowCount, setPendingNoShowCount] = useState(0);
   const [newOrderToast, setNewOrderToast] = useState<string | null>(null);
+  const [securityModalOpen, setSecurityModalOpen] = useState(false);
   const [notifPerm, setNotifPerm] = useState<string>(() =>
     typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
   );
@@ -63,8 +68,38 @@ function MerchantShell() {
   const loadProfile = useCallback(async () => {
     if (!session) return;
     try {
-      const p = await apiFetch('/merchant/me');
+      const [p, me] = await Promise.all([
+        apiFetch('/merchant/me'),
+        apiFetch<{
+          email?: string;
+          emailVerified?: boolean;
+          phone?: string | null;
+          phoneVerified?: boolean;
+          hasPasswordSet?: boolean;
+        }>('/auth/me').catch(() => null),
+      ]);
       setProfile(p);
+      if (me) {
+        const curr = getMerchantSession();
+        if (
+          curr &&
+          (curr.user.emailVerified !== me.emailVerified ||
+            curr.user.phoneVerified !== me.phoneVerified ||
+            curr.user.email !== me.email)
+        ) {
+          setMerchantSession({
+            ...curr,
+            user: {
+              ...curr.user,
+              email: me.email ?? curr.user.email,
+              emailVerified: me.emailVerified,
+              phone: me.phone ?? curr.user.phone,
+              phoneVerified: me.phoneVerified,
+              hasPasswordSet: me.hasPasswordSet,
+            },
+          });
+        }
+      }
     } catch {
       setProfile(null);
     }
@@ -293,6 +328,20 @@ function MerchantShell() {
           <div className="space-y-2 border-t border-white/10 p-4 text-xs">
             <button
               type="button"
+              onClick={() => setSecurityModalOpen(true)}
+              className="flex w-full items-center justify-between rounded-xl border border-white/15 px-3 py-2 font-semibold text-emerald-50 hover:bg-white/10"
+            >
+              <span className="inline-flex items-center gap-2">
+                <KeyRound className="h-3.5 w-3.5" /> Account Security
+              </span>
+              {!session.user.emailVerified && (
+                <span className="rounded-full bg-[#F3C64F] px-1.5 py-0.5 text-[10px] font-extrabold text-[#18221D]">
+                  Verify
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={toggleLocale}
               className="flex w-full items-center justify-between rounded-xl bg-white/10 px-3 py-2 font-bold text-[#F3C64F] hover:bg-white/20"
             >
@@ -424,6 +473,24 @@ function MerchantShell() {
             </div>
           )}
 
+          {!session.user.emailVerified && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
+              <div className="flex items-center gap-2">
+                <Mail className="h-4 w-4 shrink-0 text-amber-700" />
+                <span>
+                  Verify your account email (<strong>{session.user.email}</strong>) via OTP to secure your account and enable Email OTP password changes.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSecurityModalOpen(true)}
+                className="rounded-xl bg-emerald-800 px-3.5 py-1.5 font-bold text-white hover:bg-emerald-700"
+              >
+                Verify Email
+              </button>
+            </div>
+          )}
+
           {verificationStatus !== 'VERIFIED' && (
             <div className="flex items-center gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
               <AlertCircle className="h-5 w-5 shrink-0 text-amber-600" />
@@ -492,6 +559,30 @@ function MerchantShell() {
         </main>
         </div>
       </div>
+
+      {securityModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-2xl space-y-3 rounded-3xl bg-stone-50 p-4 shadow-xl">
+            <div className="flex items-center justify-between px-1">
+              <div className="text-sm font-extrabold text-stone-900">
+                Merchant Account Security ({session.user.email})
+              </div>
+              <button
+                type="button"
+                onClick={() => setSecurityModalOpen(false)}
+                className="rounded-full p-1 text-stone-500 hover:bg-stone-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <MerchantAccountSecurityCard
+              onVerified={() => {
+                void loadProfile();
+              }}
+            />
+          </div>
+        </div>
+      )}
     </BrowserRouter>
   );
 }

@@ -5,8 +5,12 @@ export interface MerchantSession {
   user: {
     id: string;
     email: string;
+    emailVerified?: boolean;
+    phone?: string | null;
+    phoneVerified?: boolean;
     fullName: string;
     role: string;
+    hasPasswordSet?: boolean;
     merchantId: string | null;
     merchantVerificationStatus: string | null;
   };

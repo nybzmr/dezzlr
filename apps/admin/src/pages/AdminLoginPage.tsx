@@ -88,6 +88,14 @@ export function AdminLoginPage({
           </button>
         </form>
 
+        <p className="mt-3 text-center text-[11px] text-stone-500">
+          Admin password resets are restricted to platform ops via{' '}
+          <code className="rounded bg-stone-100 px-1 py-0.5 font-mono">
+            db:reset-admin-password
+          </code>
+          .
+        </p>
+
         {import.meta.env.DEV && (
           <div className="mt-4 border-t border-stone-100 pt-3">
             <button

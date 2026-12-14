@@ -1,8 +1,14 @@
 import { useState } from 'react';
 import { BellRing } from 'lucide-react';
 import { DOCUMENT_TYPES } from '@dezzlr/shared';
+import { MerchantAccountSecurityCard } from '../components/MerchantAccountSecurityCard';
 import { triggerOrderAlert } from '../lib/alerts';
-import { ApiError, apiFetch, apiUploadFormData, fetchProtectedBlob } from '../lib/api';
+import {
+  ApiError,
+  apiFetch,
+  apiUploadFormData,
+  fetchProtectedBlob,
+} from '../lib/api';
 import { useMerchantI18n } from '../lib/i18n';
 
 interface MerchantProfilePayload {
@@ -389,6 +395,17 @@ export function StoreSettingsPage({
           </div>
         </div>
       </div>
+
+      <MerchantAccountSecurityCard
+        onNotice={(m) => {
+          setErr('');
+          setMsg(m);
+        }}
+        onError={(e2) => {
+          setMsg('');
+          setErr(e2);
+        }}
+      />
     </div>
   );
 }
