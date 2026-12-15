@@ -66,7 +66,7 @@ export function CheckoutPage() {
       });
       setPhoneGateOpen(false);
       clearCart();
-      navigate(`/orders?highlight=${order.id}`);
+      navigate(`/orders?highlight=${order.id}&autopay=1`);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'PHONE_NOT_VERIFIED') {
         setPhoneGateOpen(true);

@@ -4978,6 +4978,84 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .send({ email: 'merchant-1201@test.local', password: 'MerchChangedPass9!' })
       .expect(200);
     expect(merchLogin.body.user.emailVerified).toBe(true);
+
+    // 9. Merchant Portal user changes mobile number & login email via OTP verification
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/phone/change/request-otp`)
+      .set('Authorization', `Bearer ${merchLogin.body.accessToken}`)
+      .send({ phone: '09899112233', currentPassword: 'WrongPassword!' })
+      .expect(401);
+
+    const merchPhoneChangeReq = await request(app.getHttpServer())
+      .post(`${prefix}/auth/phone/change/request-otp`)
+      .set('Authorization', `Bearer ${merchLogin.body.accessToken}`)
+      .send({ phone: '09899112233', currentPassword: 'MerchChangedPass9!' })
+      .expect(200);
+    expect(merchPhoneChangeReq.body.sent).toBe(true);
+    expect(merchPhoneChangeReq.body.phone).toBe('+919899112233');
+    expect(merchPhoneChangeReq.body.devOtpPreview).toMatch(/^\d{6}$/);
+
+    const merchPhoneChangeOk = await request(app.getHttpServer())
+      .post(`${prefix}/auth/phone/change/confirm`)
+      .set('Authorization', `Bearer ${merchLogin.body.accessToken}`)
+      .send({ phone: '9899112233', otp: merchPhoneChangeReq.body.devOtpPreview })
+      .expect(200);
+    expect(merchPhoneChangeOk.body).toEqual({
+      phone: '+919899112233',
+      phoneVerified: true,
+    });
+
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/email/change/request-otp`)
+      .set('Authorization', `Bearer ${merchLogin.body.accessToken}`)
+      .send({ email: 'merchant-1201-updated@test.local', currentPassword: 'WrongPassword!' })
+      .expect(401);
+
+    const merchEmailChangeReq = await request(app.getHttpServer())
+      .post(`${prefix}/auth/email/change/request-otp`)
+      .set('Authorization', `Bearer ${merchLogin.body.accessToken}`)
+      .send({
+        email: 'merchant-1201-updated@test.local',
+        currentPassword: 'MerchChangedPass9!',
+      })
+      .expect(200);
+    expect(merchEmailChangeReq.body.email).toBe('merchant-1201-updated@test.local');
+    expect(merchEmailChangeReq.body.devOtpPreview).toMatch(/^\d{6}$/);
+
+    // Original email remains active until OTP is confirmed
+    const merchBeforeEmailConfirm = await request(app.getHttpServer())
+      .get(`${prefix}/auth/me`)
+      .set('Authorization', `Bearer ${merchLogin.body.accessToken}`)
+      .expect(200);
+    expect(merchBeforeEmailConfirm.body.email).toBe('merchant-1201@test.local');
+    expect(merchBeforeEmailConfirm.body.phone).toBe('+919899112233');
+    expect(merchBeforeEmailConfirm.body.phoneVerified).toBe(true);
+
+    const merchEmailChangeConfirm = await request(app.getHttpServer())
+      .post(`${prefix}/auth/email/change/confirm`)
+      .set('Authorization', `Bearer ${merchLogin.body.accessToken}`)
+      .send({
+        email: 'merchant-1201-updated@test.local',
+        otp: merchEmailChangeReq.body.devOtpPreview,
+      })
+      .expect(200);
+    expect(merchEmailChangeConfirm.body.user.email).toBe('merchant-1201-updated@test.local');
+    expect(merchEmailChangeConfirm.body.user.emailVerified).toBe(true);
+    expect(merchEmailChangeConfirm.body.user.phone).toBe('+919899112233');
+    expect(merchEmailChangeConfirm.body.accessToken).toBeDefined();
+
+    // Old refresh token revoked & new email signs in cleanly
+    await request(app.getHttpServer())
+      .post(`${prefix}/auth/refresh`)
+      .send({ refreshToken: merchLogin.body.refreshToken })
+      .expect(401);
+
+    const newEmailLogin = await request(app.getHttpServer())
+      .post(`${prefix}/auth/login`)
+      .send({ email: 'merchant-1201-updated@test.local', password: 'MerchChangedPass9!' })
+      .expect(200);
+    expect(newEmailLogin.body.user.emailVerified).toBe(true);
+    expect(newEmailLogin.body.user.phone).toBe('+919899112233');
   });
 
   test('19. Reusable Products, fixed 1h future pickup slots, strict slot lock, order snapshot immutability & soft archiving', async () => {

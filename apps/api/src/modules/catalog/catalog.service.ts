@@ -161,7 +161,7 @@ export class CatalogService {
       const batchTag = crypto.randomBytes(3).toString('hex');
       for (const sub of subscribers) {
         const userId = String(sub.user_id);
-        await this.notifications.create({
+        const favNotifId = await this.notifications.create({
           userId,
           type: 'FAVORITE_COUNTER_LISTED',
           title: `${storeName} just listed tonight`,
@@ -175,6 +175,7 @@ export class CatalogService {
           body: `${listingTitle} is now available at ${locName}.`,
           metadata: { listingId, locationId },
           dedupeKey: `notify:fav:${listingId}:${userId}:${batchTag}`,
+          notificationId: favNotifId,
         });
       }
     } catch {
@@ -578,11 +579,60 @@ export class CatalogService {
       this.assertMerchantComplianceForActive(merchantRows[0]);
     }
 
-    const listingId = crypto.randomUUID();
+    let targetListingId: string = crypto.randomUUID();
     const status = publishImmediately ? 'ACTIVE' : 'DRAFT';
     const maxPerOrder = input.maxPerOrder ?? 5;
 
     const createdResult = await this.db.withTransaction(async (conn) => {
+      let replacedSourceRow: RowDataPacket | null = null;
+      let updateExistingInPlace = false;
+
+      if (input.replacesListingId) {
+        const [sourceRows] = await conn.query<RowDataPacket[]>(
+          'SELECT * FROM food_listings WHERE id = ? AND merchant_id = ? FOR UPDATE',
+          [input.replacesListingId, merchantId],
+        );
+        const source = sourceRows[0];
+        if (!source) {
+          throw Errors.notFound('LISTING_NOT_FOUND', 'Expired listing to republish was not found');
+        }
+        if (String(source.status) === 'MODERATED_BLOCKED') {
+          throw Errors.forbidden(
+            'LISTING_MODERATED',
+            'Blocked listings cannot be republished without admin restoration',
+          );
+        }
+        await this.merchants.assertStaffCanOperateLocation(
+          user,
+          merchantId,
+          String(source.location_id),
+        );
+
+        const [activeOrderRows] = await conn.query<RowDataPacket[]>(
+          `SELECT COUNT(*) AS cnt
+           FROM order_items oi
+           JOIN orders o ON o.id = oi.order_id
+           WHERE oi.listing_id = ?
+             AND o.status IN ('FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING', 'CONFIRMED')`,
+          [input.replacesListingId],
+        );
+        if (Number(activeOrderRows[0]?.cnt ?? 0) > 0) {
+          throw Errors.conflict(
+            'LISTING_HAS_ACTIVE_ORDERS',
+            'Cannot replace a listing that still has active or confirmed orders awaiting pickup',
+          );
+        }
+
+        const [orderRefRows] = await conn.query<RowDataPacket[]>(
+          'SELECT COUNT(*) AS cnt FROM order_items WHERE listing_id = ?',
+          [input.replacesListingId],
+        );
+        replacedSourceRow = source;
+        updateExistingInPlace = Number(orderRefRows[0]?.cnt ?? 0) === 0;
+        if (updateExistingInPlace) {
+          targetListingId = String(source.id);
+        }
+      }
       let productId: string;
       let details: {
         title: string;
@@ -744,55 +794,154 @@ export class CatalogService {
         };
       }
 
-      await conn.execute(
-        `INSERT INTO food_listings
-          (id, merchant_id, product_id, location_id, title, description, category, listing_type, image_url,
-           original_price_paise, discounted_price_paise, total_qty, available_qty, reserved_qty, collected_qty,
-           max_per_order, pickup_start, pickup_end, prepared_at, best_before,
-           allergens_json, dietary_tags_json, dietary_type, storage_instructions, collection_instructions, batch_code, portion_label, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          listingId,
-          merchantId,
-          productId,
-          input.locationId,
-          details.title,
-          details.description,
-          details.category,
-          details.listingType,
-          details.imageUrl,
-          input.originalPricePaise,
-          input.discountedPricePaise,
-          input.totalQty,
-          input.totalQty,
-          maxPerOrder,
-          new Date(input.pickupStart),
-          new Date(input.pickupEnd),
-          new Date(input.preparedAt),
-          new Date(input.bestBefore),
-          JSON.stringify(resolvedDiet.allergens),
-          JSON.stringify(resolvedDiet.dietaryTags),
-          resolvedDiet.dietaryType,
-          details.storageInstructions,
-          details.collectionInstructions,
-          input.batchCode ?? null,
-          details.portionLabel,
-          status,
-        ],
-      );
+      if (updateExistingInPlace) {
+        await conn.execute(
+          `UPDATE food_listings
+           SET product_id = ?,
+               location_id = ?,
+               title = ?,
+               description = ?,
+               category = ?,
+               listing_type = ?,
+               image_url = ?,
+               original_price_paise = ?,
+               discounted_price_paise = ?,
+               total_qty = ?,
+               available_qty = ?,
+               reserved_qty = 0,
+               collected_qty = 0,
+               max_per_order = ?,
+               pickup_start = ?,
+               pickup_end = ?,
+               prepared_at = ?,
+               best_before = ?,
+               allergens_json = ?,
+               dietary_tags_json = ?,
+               dietary_type = ?,
+               storage_instructions = ?,
+               collection_instructions = ?,
+               batch_code = ?,
+               portion_label = ?,
+               status = ?,
+               archived_at = NULL,
+               version = version + 1,
+               updated_at = NOW(3)
+           WHERE id = ?`,
+          [
+            productId,
+            input.locationId,
+            details.title,
+            details.description,
+            details.category,
+            details.listingType,
+            details.imageUrl,
+            input.originalPricePaise,
+            input.discountedPricePaise,
+            input.totalQty,
+            input.totalQty,
+            maxPerOrder,
+            new Date(input.pickupStart),
+            new Date(input.pickupEnd),
+            new Date(input.preparedAt),
+            new Date(input.bestBefore),
+            JSON.stringify(resolvedDiet.allergens),
+            JSON.stringify(resolvedDiet.dietaryTags),
+            resolvedDiet.dietaryType,
+            details.storageInstructions,
+            details.collectionInstructions,
+            input.batchCode ?? null,
+            details.portionLabel,
+            status,
+            targetListingId,
+          ],
+        );
+      } else {
+        await conn.execute(
+          `INSERT INTO food_listings
+            (id, merchant_id, product_id, location_id, title, description, category, listing_type, image_url,
+             original_price_paise, discounted_price_paise, total_qty, available_qty, reserved_qty, collected_qty,
+             max_per_order, pickup_start, pickup_end, prepared_at, best_before,
+             allergens_json, dietary_tags_json, dietary_type, storage_instructions, collection_instructions, batch_code, portion_label, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            targetListingId,
+            merchantId,
+            productId,
+            input.locationId,
+            details.title,
+            details.description,
+            details.category,
+            details.listingType,
+            details.imageUrl,
+            input.originalPricePaise,
+            input.discountedPricePaise,
+            input.totalQty,
+            input.totalQty,
+            maxPerOrder,
+            new Date(input.pickupStart),
+            new Date(input.pickupEnd),
+            new Date(input.preparedAt),
+            new Date(input.bestBefore),
+            JSON.stringify(resolvedDiet.allergens),
+            JSON.stringify(resolvedDiet.dietaryTags),
+            resolvedDiet.dietaryType,
+            details.storageInstructions,
+            details.collectionInstructions,
+            input.batchCode ?? null,
+            details.portionLabel,
+            status,
+          ],
+        );
+
+        if (replacedSourceRow && !replacedSourceRow.archived_at) {
+          const prevStatus = String(replacedSourceRow.status);
+          const nextOldStatus =
+            prevStatus === 'ACTIVE' || prevStatus === 'PAUSED'
+              ? 'WITHDRAWN'
+              : prevStatus;
+          await conn.execute(
+            `UPDATE food_listings
+             SET archived_at = NOW(3),
+                 status = ?,
+                 version = version + 1
+             WHERE id = ?`,
+            [nextOldStatus, String(replacedSourceRow.id)],
+          );
+          await this.audit.record(
+            {
+              actorUserId: user.id,
+              actorRole: user.role,
+              action: 'LISTING_ARCHIVED',
+              entityType: 'food_listing',
+              entityId: String(replacedSourceRow.id),
+              before: { status: prevStatus, archivedAt: null },
+              after: {
+                status: nextOldStatus,
+                archived: true,
+                supersededByListingId: targetListingId,
+              },
+              ipAddress: meta?.ip,
+              requestId: meta?.requestId,
+            },
+            conn,
+          );
+        }
+      }
 
       await this.audit.record(
         {
           actorUserId: user.id,
           actorRole: user.role,
-          action: 'LISTING_CREATED',
+          action: replacedSourceRow ? 'LISTING_REPUBLISHED' : 'LISTING_CREATED',
           entityType: 'food_listing',
-          entityId: listingId,
+          entityId: targetListingId,
           after: {
             productId,
             title: details.title,
             status,
             totalQty: input.totalQty,
+            replacesListingId: input.replacesListingId ?? null,
+            inPlaceUpdate: updateExistingInPlace,
           },
           ipAddress: meta?.ip,
           requestId: meta?.requestId,
@@ -805,7 +954,7 @@ export class CatalogService {
          FROM food_listings fl
          JOIN merchant_locations ml ON ml.id = fl.location_id
          WHERE fl.id = ? LIMIT 1`,
-        [listingId],
+        [targetListingId],
       );
       return {
         mapped: mapListingRow(created[0]!),
@@ -815,7 +964,7 @@ export class CatalogService {
 
     if (status === 'ACTIVE') {
       await this.notifyUsualSubscribers(
-        listingId,
+        targetListingId,
         input.locationId,
         createdResult.title,
       );

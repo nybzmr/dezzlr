@@ -1,7 +1,9 @@
 import { useState } from 'react';
+import { ExternalLink } from 'lucide-react';
+import { buildGoogleMapsDirectionsUrl } from '@dezzlr/shared';
 import {
   CheckCircle2,
-  Clock,
+  LocateFixed,
   MapPin,
   Plus,
   Save,
@@ -10,11 +12,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
-  DEFAULT_STORE_PICKUP_SLOTS,
   formatIstDateTime,
   formatListingCategoryLabel,
   formatProfileRequestStatusLabel,
-  formatSlotTimeRangeLabel,
   formatVerificationStatusLabel,
 } from '@dezzlr/shared';
 import {
@@ -24,6 +24,7 @@ import {
   MerchantProfileRequestItem,
   uploadMerchantMedia,
 } from '../lib/api';
+import { detectStoreGpsAddress } from '../lib/location';
 
 interface MerchantProfilePayload {
   merchant: {
@@ -42,18 +43,6 @@ interface MerchantProfilePayload {
   locations: MerchantLocationItem[];
   profileRequests?: MerchantProfileRequestItem[];
 }
-
-const COMMON_SLOT_PRESETS = [
-  '12:00',
-  '15:00',
-  '17:00',
-  '18:00',
-  '19:00',
-  '20:00',
-  '20:45',
-  '21:00',
-  '21:30',
-];
 
 export function StoreProfilePage({
   profile,
@@ -96,17 +85,14 @@ export function StoreProfilePage({
   const [locNeighborhood, setLocNeighborhood] = useState(editingLoc?.neighborhood ?? '');
   const [locCity, setLocCity] = useState(editingLoc?.city ?? '');
   const [locPostal, setLocPostal] = useState(editingLoc?.postalCode ?? '');
+  const [locLat, setLocLat] = useState<number>(editingLoc?.lat ?? 27.9462);
+  const [locLng, setLocLng] = useState<number>(editingLoc?.lng ?? 80.7787);
   const [locPhone, setLocPhone] = useState(editingLoc?.phone ?? '');
   const [locInstructions, setLocInstructions] = useState(
     editingLoc?.pickupInstructions ?? '',
   );
   const [locActive, setLocActive] = useState(editingLoc?.isActive ?? true);
-  const [locSlots, setLocSlots] = useState<string[]>(
-    editingLoc?.pickupSlots?.length
-      ? editingLoc.pickupSlots
-      : [...DEFAULT_STORE_PICKUP_SLOTS],
-  );
-  const [customSlotTime, setCustomSlotTime] = useState('');
+  const [detectingLocGps, setDetectingLocGps] = useState(false);
   const [savingLoc, setSavingLoc] = useState(false);
 
   // Add new branch counter modal/card toggle
@@ -122,6 +108,7 @@ export function StoreProfilePage({
   const [newBranchInstructions, setNewBranchInstructions] = useState(
     'Present your Dezzlr QR pickup code at the billing counter.',
   );
+  const [detectingNewBranchGps, setDetectingNewBranchGps] = useState(false);
   const [addingBranch, setAddingBranch] = useState(false);
 
   const [msg, setMsg] = useState('');
@@ -134,12 +121,51 @@ export function StoreProfilePage({
     setLocNeighborhood(loc.neighborhood);
     setLocCity(loc.city);
     setLocPostal(loc.postalCode);
+    setLocLat(loc.lat);
+    setLocLng(loc.lng);
     setLocPhone(loc.phone ?? '');
     setLocInstructions(loc.pickupInstructions);
     setLocActive(loc.isActive);
-    setLocSlots(
-      loc.pickupSlots?.length ? [...loc.pickupSlots] : [...DEFAULT_STORE_PICKUP_SLOTS],
-    );
+  };
+
+  const detectCurrentStoreLocation = async (mode: 'EDIT' | 'NEW') => {
+    setErr('');
+    setMsg('');
+    if (mode === 'EDIT') setDetectingLocGps(true);
+    else setDetectingNewBranchGps(true);
+
+    try {
+      const detected = await detectStoreGpsAddress();
+      if (mode === 'EDIT') {
+        setLocLat(detected.lat);
+        setLocLng(detected.lng);
+        if (detected.addressLine1) setLocAddress(detected.addressLine1);
+        if (detected.neighborhood) setLocNeighborhood(detected.neighborhood);
+        if (detected.city) setLocCity(detected.city);
+        if (detected.postalCode) setLocPostal(detected.postalCode);
+        setMsg(
+          `Current GPS location captured (${detected.lat.toFixed(5)}, ${detected.lng.toFixed(5)}). Review address fields and click Save Branch Details.`,
+        );
+      } else {
+        setNewBranchLat(detected.lat);
+        setNewBranchLng(detected.lng);
+        if (detected.addressLine1) setNewBranchAddress(detected.addressLine1);
+        if (detected.neighborhood) setNewBranchNeighborhood(detected.neighborhood);
+        if (detected.city) setNewBranchCity(detected.city);
+        if (detected.postalCode) setNewBranchPostal(detected.postalCode);
+        setMsg(
+          `Current GPS location captured (${detected.lat.toFixed(5)}, ${detected.lng.toFixed(5)}) for your new branch.`,
+        );
+      }
+    } catch (e: any) {
+      setErr(
+        e?.message ||
+          'Unable to detect current location. Please allow location permission or enter the address manually.',
+      );
+    } finally {
+      if (mode === 'EDIT') setDetectingLocGps(false);
+      else setDetectingNewBranchGps(false);
+    }
   };
 
   const handleUploadStoreAsset = async (
@@ -207,34 +233,6 @@ export function StoreProfilePage({
     }
   };
 
-  const toggleSlot = (slot: string) => {
-    setLocSlots((prev) => {
-      if (prev.includes(slot)) {
-        if (prev.length <= 1) return prev;
-        return prev.filter((s) => s !== slot);
-      }
-      return [...prev, slot].sort();
-    });
-  };
-
-  const addCustomSlot = () => {
-    const trimmed = customSlotTime.trim();
-    if (!/^\d{2}:\d{2}$/.test(trimmed)) {
-      setErr('Enter a valid 24-hour slot start time in HH:MM format (e.g. 20:45).');
-      return;
-    }
-    const [hh, mm] = trimmed.split(':').map(Number);
-    if (hh! > 22 || (hh === 22 && mm! > 45) || mm! > 59) {
-      setErr('Pickup slot start time must allow a 1-hour window before midnight.');
-      return;
-    }
-    setErr('');
-    if (!locSlots.includes(trimmed)) {
-      setLocSlots([...locSlots, trimmed].sort());
-    }
-    setCustomSlotTime('');
-  };
-
   const handleSaveLocation = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingLoc) return;
@@ -250,13 +248,14 @@ export function StoreProfilePage({
           neighborhood: locNeighborhood.trim(),
           city: locCity.trim(),
           postalCode: locPostal.trim(),
+          lat: Number(locLat),
+          lng: Number(locLng),
           phone: locPhone.trim() || null,
           pickupInstructions: locInstructions.trim(),
-          pickupSlots: locSlots,
           isActive: locActive,
         }),
       });
-      setMsg(`Saved details and 1-hour pickup slots for "${locName.trim()}".`);
+      setMsg(`Saved address and GPS pin for "${locName.trim()}".`);
       await onReload();
     } catch (error) {
       setErr(
@@ -301,9 +300,6 @@ export function StoreProfilePage({
   };
 
   const pendingReq = profile.profileRequests?.find((pr) => pr.status === 'PENDING');
-  const allPresetAndCustomSlots = Array.from(
-    new Set([...COMMON_SLOT_PRESETS, ...locSlots]),
-  ).sort();
 
   return (
     <div className="space-y-6">
@@ -312,7 +308,7 @@ export function StoreProfilePage({
           Store Profile & Locations
         </h1>
         <p className="text-xs text-stone-600">
-          Customize how customers see your bakery or shop, manage store locations, and configure 1-hour pickup slots.
+          Customize how customers see your shop and manage branch addresses and GPS locations for directions.
         </p>
       </div>
 
@@ -559,10 +555,10 @@ export function StoreProfilePage({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-extrabold text-[#18221D]">
-              Store Locations & Predefined Pickup Slots
+              Store Locations & Branches
             </h2>
             <p className="text-xs text-stone-500">
-              Each branch keeps its own address, inventory, and available 1-hour pickup windows.
+              Each branch keeps its own address, GPS coordinates for customer directions, and inventory.
             </p>
           </div>
           <button
@@ -580,7 +576,18 @@ export function StoreProfilePage({
             onSubmit={handleAddBranch}
             className="mt-4 space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 text-xs"
           >
-            <div className="font-extrabold text-[#18221D]">New Counter / Branch</div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-extrabold text-[#18221D]">New Counter / Branch</div>
+              <button
+                type="button"
+                disabled={detectingNewBranchGps}
+                onClick={() => detectCurrentStoreLocation('NEW')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#0B5D3B] bg-white px-3 py-1.5 text-[11px] font-bold text-[#0B5D3B] hover:bg-[#E3F2EA] disabled:opacity-60"
+              >
+                <LocateFixed className="h-3.5 w-3.5" />
+                {detectingNewBranchGps ? 'Detecting location...' : 'Use Current Location (GPS)'}
+              </button>
+            </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <input
                 required
@@ -694,8 +701,8 @@ export function StoreProfilePage({
                 <div className="mt-1 text-[11px] text-stone-600">
                   {loc.addressLine1}, {loc.neighborhood}, {loc.city}
                 </div>
-                <div className="mt-1.5 text-[11px] font-semibold text-[#0B5D3B]">
-                  {(loc.pickupSlots?.length ?? 0) || DEFAULT_STORE_PICKUP_SLOTS.length} pickup slots configured
+                <div className="mt-1 text-[10px] font-medium text-stone-500">
+                  Pin: {loc.lat.toFixed(4)}, {loc.lng.toFixed(4)}
                 </div>
               </button>
             ))}
@@ -741,15 +748,29 @@ export function StoreProfilePage({
                     className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-white px-3 py-2"
                   />
                 </label>
-                <label className="font-bold text-[#18221D] sm:col-span-2">
-                  Address
+                <div className="sm:col-span-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label htmlFor="edit-branch-address" className="font-bold text-[#18221D]">
+                      Address
+                    </label>
+                    <button
+                      type="button"
+                      disabled={detectingLocGps}
+                      onClick={() => detectCurrentStoreLocation('EDIT')}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#0B5D3B]/40 bg-[#EFF7F1] px-2.5 py-1 text-[11px] font-bold text-[#0B5D3B] hover:bg-[#E3F2EA] disabled:opacity-60"
+                    >
+                      <LocateFixed className="h-3 w-3" />
+                      {detectingLocGps ? 'Detecting location...' : 'Use Current Location'}
+                    </button>
+                  </div>
                   <input
+                    id="edit-branch-address"
                     required
                     value={locAddress}
                     onChange={(e) => setLocAddress(e.target.value)}
                     className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-white px-3 py-2"
                   />
-                </label>
+                </div>
                 <label className="font-bold text-[#18221D]">
                   Locality / Area
                   <input
@@ -791,50 +812,71 @@ export function StoreProfilePage({
                 />
               </label>
 
-              {/* 1-Hour Pickup Slot Selector Configuration */}
+              {/* Current GPS Coordinates & Storefront Directions Pin */}
               <div className="space-y-2.5 rounded-xl border border-[#D8D0C2] bg-white p-3.5">
-                <div className="flex items-center gap-1.5 font-extrabold text-[#18221D]">
-                  <Clock className="h-4 w-4 text-[#0B5D3B]" />
-                  Available 1-Hour Pickup Windows for This Branch
-                </div>
-                <p className="text-[11px] text-stone-500">
-                  Selected windows appear directly in New Listing without requiring manual timing calculations.
-                </p>
-
-                <div className="flex flex-wrap gap-1.5">
-                  {allPresetAndCustomSlots.map((slot) => {
-                    const active = locSlots.includes(slot);
-                    return (
-                      <button
-                        key={slot}
-                        type="button"
-                        onClick={() => toggleSlot(slot)}
-                        className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition ${
-                          active
-                            ? 'border-[#0B5D3B] bg-[#0B5D3B] text-white'
-                            : 'border-[#D8D0C2] bg-[#FAF7F2] text-stone-700 hover:border-[#0B5D3B]'
-                        }`}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-extrabold text-[#18221D]">
+                      Store Map Location & Directions Pin
+                    </div>
+                    <p className="text-[11px] text-stone-500">
+                      Record your current GPS location while at the store so customers open exact turn-by-turn directions in one click.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(locLat !== 0 || locLng !== 0 || locAddress.trim() || locCity.trim()) && (
+                      <a
+                        href={
+                          buildGoogleMapsDirectionsUrl({
+                            lat: locLat,
+                            lng: locLng,
+                            addressQuery: [locName, locAddress, locNeighborhood, locCity]
+                              .filter(Boolean)
+                              .join(', '),
+                          }) ?? '#'
+                        }
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-1.5 text-[11px] font-bold text-[#18221D] hover:bg-[#EFE9DC]"
                       >
-                        {formatSlotTimeRangeLabel(slot)}
-                      </button>
-                    );
-                  })}
+                        Preview in Maps <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      disabled={detectingLocGps}
+                      onClick={() => detectCurrentStoreLocation('EDIT')}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#0B5D3B] bg-[#EFF7F1] px-3 py-1.5 text-[11px] font-bold text-[#0B5D3B] hover:bg-[#E3F2EA] disabled:opacity-60"
+                    >
+                      <LocateFixed className="h-3.5 w-3.5" />
+                      {detectingLocGps ? 'Detecting location...' : 'Use Current Location'}
+                    </button>
+                  </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <input
-                    type="time"
-                    value={customSlotTime}
-                    onChange={(e) => setCustomSlotTime(e.target.value)}
-                    className="rounded-lg border border-[#D8D0C2] bg-[#FAF7F2] px-2.5 py-1.5 text-xs font-semibold"
-                  />
-                  <button
-                    type="button"
-                    onClick={addCustomSlot}
-                    className="rounded-lg border border-[#0B5D3B] px-3 py-1.5 text-[11px] font-bold text-[#0B5D3B] hover:bg-emerald-50"
-                  >
-                    + Add 1h Slot
-                  </button>
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="font-bold text-[#18221D]">
+                    Latitude
+                    <input
+                      type="number"
+                      step="0.00001"
+                      required
+                      value={locLat}
+                      onChange={(e) => setLocLat(Number(e.target.value))}
+                      className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 font-mono text-xs"
+                    />
+                  </label>
+                  <label className="font-bold text-[#18221D]">
+                    Longitude
+                    <input
+                      type="number"
+                      step="0.00001"
+                      required
+                      value={locLng}
+                      onChange={(e) => setLocLng(Number(e.target.value))}
+                      className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 font-mono text-xs"
+                    />
+                  </label>
                 </div>
               </div>
 
@@ -845,7 +887,7 @@ export function StoreProfilePage({
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[#0B5D3B] px-5 py-2.5 font-bold text-white hover:bg-[#08452B] disabled:opacity-50"
                 >
                   <Save className="h-4 w-4" />
-                  {savingLoc ? 'Saving...' : 'Save Branch & Pickup Slots'}
+                  {savingLoc ? 'Saving...' : 'Save Branch Details'}
                 </button>
               </div>
             </form>

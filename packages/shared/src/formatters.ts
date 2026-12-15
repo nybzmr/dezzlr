@@ -200,18 +200,125 @@ function lookupLabel(map: Record<string, string>, value: string | null | undefin
 }
 
 const ORDER_STATUS_LABELS: Record<string, string> = {
+  RESERVED: 'Checkout hold',
   FEE_PENDING: 'Payment pending',
+  PAYMENT_PENDING: 'Payment retry pending',
   CONFIRMED: 'Confirmed',
   COLLECTED: 'Collected',
-  CANCELLED: 'Cancelled',
+  CANCELLED: 'Cancelled by customer',
   CUSTOMER_CANCELLED: 'Cancelled by customer',
   MERCHANT_CANCELLED: 'Cancelled by partner',
-  NO_SHOW_FORFEITED: 'Missed pickup',
-  NO_SHOW: 'Missed pickup',
-  REFUND_REQUIRED: 'Refund required',
+  FOOD_SAFETY_BLOCKED: 'Food safety stop',
+  NO_SHOW_FORFEITED: 'Missed pickup · Forfeited',
+  NO_SHOW: 'Missed pickup · Action needed',
+  REFUND_REQUIRED: 'Refunding',
   REFUNDED: 'Refunded',
   EXPIRED: 'Expired',
 };
+
+export interface OrderFilterOption {
+  value: string;
+  label: string;
+  description: string;
+}
+
+export const ORDER_FILTER_OPTIONS: readonly OrderFilterOption[] = [
+  {
+    value: 'CONFIRMED',
+    label: 'Confirmed',
+    description: 'Paid online and ready for handover during the confirmed pickup slot.',
+  },
+  {
+    value: 'FEE_PENDING,RESERVED,PAYMENT_PENDING',
+    label: 'Payment pending',
+    description: 'Order hold active for up to 5 minutes while the customer completes or retries payment.',
+  },
+  {
+    value: 'COLLECTED',
+    label: 'Collected',
+    description: 'Handed over at the counter and verified with QR or pickup code.',
+  },
+  {
+    value: 'NO_SHOW,NO_SHOW_FORFEITED',
+    label: 'Missed pickup',
+    description: 'Pickup window ended uncollected; either awaiting store decision or forfeited.',
+  },
+  {
+    value: 'MERCHANT_CANCELLED,FOOD_SAFETY_BLOCKED',
+    label: 'Cancelled by partner',
+    description: 'Cancelled by store or stopped for food safety. Full refund is processed automatically.',
+  },
+  {
+    value: 'CANCELLED',
+    label: 'Cancelled by customer',
+    description: 'Cancelled by the customer before pickup.',
+  },
+  {
+    value: 'REFUNDED,REFUND_REQUIRED',
+    label: 'Refunded',
+    description: 'Refund queued or completed (cancellation, food safety, dispute, or no-show resale).',
+  },
+  {
+    value: 'EXPIRED',
+    label: 'Expired',
+    description: 'Payment was not completed within the 5-minute hold window; stock was released.',
+  },
+];
+
+export interface OrderDisplayMeta {
+  displayStatus: string;
+  label: string;
+  refundBadge: 'Refunded' | 'Refunding' | null;
+  summaryNote: string | null;
+}
+
+export function resolveOrderDisplayMeta(input: {
+  status: string;
+  originStatus?: string | null;
+  paymentStatus?: string | null;
+  refundedPaise?: number | null;
+}): OrderDisplayMeta {
+  const raw = String(input.status || '').toUpperCase();
+  const origin = input.originStatus ? String(input.originStatus).toUpperCase() : null;
+  const pay = input.paymentStatus ? String(input.paymentStatus).toUpperCase() : '';
+  const hasRefundedAmount = Number(input.refundedPaise ?? 0) > 0;
+
+  const displayStatus =
+    (raw === 'REFUNDED' || raw === 'REFUND_REQUIRED') &&
+    (origin === 'MERCHANT_CANCELLED' ||
+      origin === 'FOOD_SAFETY_BLOCKED' ||
+      origin === 'CANCELLED')
+      ? origin
+      : raw;
+
+  const refundBadge: 'Refunded' | 'Refunding' | null =
+    raw === 'REFUNDED' || pay === 'REFUNDED' || (hasRefundedAmount && pay !== 'REFUND_PENDING')
+      ? 'Refunded'
+      : raw === 'REFUND_REQUIRED' || pay === 'REFUND_PENDING'
+        ? 'Refunding'
+        : null;
+
+  const label = formatOrderStatusLabel(displayStatus);
+  const summaryNote =
+    displayStatus === 'MERCHANT_CANCELLED'
+      ? refundBadge === 'Refunded'
+        ? 'Auto-refunded'
+        : refundBadge === 'Refunding'
+          ? 'Auto-refund queued'
+          : 'No charge'
+      : displayStatus === 'FOOD_SAFETY_BLOCKED'
+        ? refundBadge === 'Refunded'
+          ? 'Auto-refunded'
+          : 'Auto-refund queued'
+        : null;
+
+  return {
+    displayStatus,
+    label,
+    refundBadge,
+    summaryNote,
+  };
+}
 
 const PAYABLE_STATUS_LABELS: Record<string, string> = {
   PENDING_HOLD: 'On hold',
@@ -221,6 +328,39 @@ const PAYABLE_STATUS_LABELS: Record<string, string> = {
   PAID: 'Paid',
   VOID: 'Voided',
 };
+
+export const PAYABLE_FILTER_OPTIONS: readonly OrderFilterOption[] = [
+  {
+    value: 'PENDING_HOLD',
+    label: 'On hold',
+    description: 'Holding period active after pickup or no-show forfeit to allow dispute checks.',
+  },
+  {
+    value: 'ELIGIBLE',
+    label: 'Ready for payout',
+    description: 'Hold period completed with no open dispute; awaiting next finance batch.',
+  },
+  {
+    value: 'BATCHED',
+    label: 'In payout batch',
+    description: 'Included in an admin settlement batch awaiting transfer & UTR.',
+  },
+  {
+    value: 'PAID',
+    label: 'Paid',
+    description: 'Transferred to your verified UPI or bank account with UTR recorded.',
+  },
+  {
+    value: 'HELD_DISPUTE',
+    label: 'Held for dispute',
+    description: 'Temporarily frozen while finance resolves an open customer dispute.',
+  },
+  {
+    value: 'VOID',
+    label: 'Voided',
+    description: 'Voided after full refund or customer-favored dispute resolution.',
+  },
+];
 
 const PAYABLE_KIND_LABELS: Record<string, string> = {
   PAYABLE: 'Order earning',
@@ -612,3 +752,26 @@ export const formatStaffRoleLabel = (v: string | null | undefined, fallback = '�
 
 export const formatProfileRequestStatusLabel = (v: string | null | undefined, fallback = '—'): string =>
   lookupLabel(PROFILE_REQUEST_STATUS_LABELS, v, fallback);
+
+/**
+ * Builds a single-click Google Maps turn-by-turn directions URL from store coordinates,
+ * falling back to a formatted address query when coordinates are absent or (0, 0).
+ */
+export const buildGoogleMapsDirectionsUrl = (input: {
+  lat?: number | null;
+  lng?: number | null;
+  addressQuery?: string | null;
+}): string | null => {
+  const lat =
+    typeof input.lat === 'number' && Number.isFinite(input.lat) && input.lat >= -90 && input.lat <= 90
+      ? input.lat
+      : null;
+  const lng =
+    typeof input.lng === 'number' && Number.isFinite(input.lng) && input.lng >= -180 && input.lng <= 180
+      ? input.lng
+      : null;
+  const hasCoordinates = lat !== null && lng !== null && (lat !== 0 || lng !== 0);
+  const destination = hasCoordinates ? `${lat},${lng}` : (input.addressQuery ?? '').trim();
+  if (!destination) return null;
+  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destination)}`;
+};

@@ -1,22 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
 import jsQR from 'jsqr';
 import {
-  AlertTriangle,
+  Calendar,
   Camera,
   CheckCircle2,
   Clock,
+  HelpCircle,
   QrCode,
   RefreshCw,
+  Search,
   ShieldAlert,
   Upload,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
   formatAllergenLabel,
   formatInr,
   formatIstDate,
+  formatIstDateTime,
   formatIstTimeRange,
   formatOrderStatusLabel,
+  ORDER_FILTER_OPTIONS,
 } from '@dezzlr/shared';
 import { ActionDialog } from '@dezzlr/shared-ui';
 import { ApiError, apiFetch } from '../lib/api';
@@ -29,6 +34,11 @@ interface MerchantOrder {
   customerPhone: string | null;
   locationName: string;
   status: string;
+  originStatus?: string | null;
+  displayStatus?: string;
+  displayStatusLabel?: string;
+  refundBadge?: 'Refunded' | 'Refunding' | null;
+  statusSummaryNote?: string | null;
   foodSubtotalPaise: number;
   platformFeePaise?: number;
   platformFeeTaxPaise?: number;
@@ -90,11 +100,40 @@ function firstNameOnly(fullName: string): string {
   return part || fullName;
 }
 
+function statusBadgeClass(displayStatus: string): string {
+  switch (displayStatus) {
+    case 'CONFIRMED':
+      return 'bg-emerald-100 text-emerald-900';
+    case 'COLLECTED':
+      return 'bg-teal-100 text-teal-900';
+    case 'RESERVED':
+    case 'FEE_PENDING':
+    case 'PAYMENT_PENDING':
+      return 'bg-amber-100 text-amber-900';
+    case 'NO_SHOW':
+      return 'bg-orange-100 text-orange-900';
+    case 'NO_SHOW_FORFEITED':
+      return 'bg-rose-100 text-rose-900';
+    case 'MERCHANT_CANCELLED':
+    case 'FOOD_SAFETY_BLOCKED':
+      return 'bg-red-100 text-red-800';
+    case 'REFUND_REQUIRED':
+    case 'REFUNDED':
+      return 'bg-sky-100 text-sky-900';
+    default:
+      return 'bg-stone-200 text-stone-700';
+  }
+}
+
 export function ScannerOrdersPage() {
   const { t } = useMerchantI18n();
   const [orders, setOrders] = useState<MerchantOrder[]>([]);
   const [loadingOrders, setLoadingOrders] = useState(true);
   const [statusFilter, setStatusFilter] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [showStatusGuide, setShowStatusGuide] = useState(false);
   const [tokenOrCode, setTokenOrCode] = useState('');
   const [inspected, setInspected] = useState<QrInspectResult | null>(null);
   const [activeLookupPayload, setActiveLookupPayload] = useState<{
@@ -117,10 +156,24 @@ export function ScannerOrdersPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const loadOrders = async () => {
+  const loadOrders = async (overrides?: {
+    status?: string;
+    q?: string;
+    from?: string;
+    to?: string;
+  }) => {
     setLoadingOrders(true);
     try {
-      const qs = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : '';
+      const params = new URLSearchParams();
+      const s = overrides?.status ?? statusFilter;
+      const q = (overrides?.q ?? searchQuery).trim();
+      const fd = overrides?.from ?? fromDate;
+      const td = overrides?.to ?? toDate;
+      if (s) params.set('status', s);
+      if (q) params.set('q', q);
+      if (fd) params.set('fromDate', fd);
+      if (td) params.set('toDate', td);
+      const qs = params.toString() ? `?${params.toString()}` : '';
       const data = await apiFetch<MerchantOrder[]>(`/merchant/orders${qs}`);
       setOrders(data);
     } catch (err) {
@@ -133,8 +186,11 @@ export function ScannerOrdersPage() {
   };
 
   useEffect(() => {
-    void loadOrders();
-  }, [statusFilter]);
+    const timer = window.setTimeout(() => {
+      void loadOrders();
+    }, searchQuery.trim() ? 250 : 0);
+    return () => window.clearTimeout(timer);
+  }, [statusFilter, searchQuery, fromDate, toDate]);
 
   const inspectQrCredential = async (rawValue: string) => {
     const trimmed = rawValue.trim();
@@ -189,17 +245,22 @@ export function ScannerOrdersPage() {
     setScanError('');
     setOrderActionMsg('');
     try {
-      const res = await apiFetch<{ status: string; refundQueued: boolean }>(
-        `/merchant/orders/${order.id}/cancel`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ reason: reason.trim(), unsafeFood }),
-        },
-      );
+      const res = await apiFetch<{
+        status: string;
+        displayStatus?: string;
+        refundQueued: boolean;
+      }>(`/merchant/orders/${order.id}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: reason.trim(), unsafeFood }),
+      });
       setOrderActionMsg(
-        `Order ${order.orderNumber} updated to ${formatOrderStatusLabel(res.status)} (${
-          res.refundQueued ? 'full refund queued' : 'no charge'
-        }).`,
+        unsafeFood
+          ? `Order ${order.orderNumber} stopped for food safety & cancelled. Full customer refund initiated automatically.`
+          : res.refundQueued
+            ? `Order ${order.orderNumber} cancelled by partner. Full customer refund (${formatInr(
+                order.foodSubtotalPaise + (order.platformFeePaise ?? 0),
+              )}) initiated automatically.`
+            : `Order ${order.orderNumber} cancelled (no customer payment was charged).`,
       );
       setCancelDialogTarget(null);
       await loadOrders();
@@ -474,8 +535,8 @@ export function ScannerOrdersPage() {
             )}
 
             {orderActionMsg && (
-              <div className="mt-4 flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-semibold text-amber-950">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" />
+              <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 p-3 text-xs font-semibold text-[#0B5D3B]">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-[#0B5D3B]" />
                 <span>{orderActionMsg}</span>
               </div>
             )}
@@ -493,35 +554,34 @@ export function ScannerOrdersPage() {
         <div className="xl:col-span-7">
           <div className="rounded-2xl border border-[#E4DDD0] bg-white p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-base font-extrabold text-[#18221D]">
-                {t('storeBookingsTitle')}
-              </h2>
               <div className="flex items-center gap-2">
-                <select
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
-                  className="rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-1.5 text-xs font-semibold"
+                <h2 className="text-base font-extrabold text-[#18221D]">
+                  {t('storeBookingsTitle')}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setShowStatusGuide((prev) => !prev)}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#D8D0C2] bg-[#FAF7F2] px-2.5 py-0.5 text-[11px] font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
                 >
-                  <option value="">{t('allStatuses')}</option>
-                  <option value="CONFIRMED">{formatOrderStatusLabel('CONFIRMED')}</option>
-                  <option value="COLLECTED">{formatOrderStatusLabel('COLLECTED')}</option>
-                  <option value="NO_SHOW">{formatOrderStatusLabel('NO_SHOW')}</option>
-                  <option value="NO_SHOW_FORFEITED">
-                    {formatOrderStatusLabel('NO_SHOW_FORFEITED')}
-                  </option>
-                  <option value="FEE_PENDING">{formatOrderStatusLabel('FEE_PENDING')}</option>
-                  <option value="PAYMENT_PENDING">
-                    {formatOrderStatusLabel('PAYMENT_PENDING')}
-                  </option>
-                  <option value="EXPIRED">{formatOrderStatusLabel('EXPIRED')}</option>
-                  <option value="MERCHANT_CANCELLED">
-                    {formatOrderStatusLabel('MERCHANT_CANCELLED')}
-                  </option>
-                  <option value="FOOD_SAFETY_BLOCKED">
-                    {formatOrderStatusLabel('FOOD_SAFETY_BLOCKED')}
-                  </option>
-                  <option value="REFUNDED">{formatOrderStatusLabel('REFUNDED')}</option>
-                </select>
+                  <HelpCircle className="h-3 w-3" />
+                  Status guide
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                {(statusFilter || searchQuery || fromDate || toDate) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStatusFilter('');
+                      setSearchQuery('');
+                      setFromDate('');
+                      setToDate('');
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-2.5 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100"
+                  >
+                    <X className="h-3.5 w-3.5" /> Clear
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void loadOrders()}
@@ -533,11 +593,74 @@ export function ScannerOrdersPage() {
               </div>
             </div>
 
+            {showStatusGuide && (
+              <div className="mt-3 grid gap-2 rounded-2xl border border-[#E4DDD0] bg-[#FAF7F2] p-3 text-[11px] sm:grid-cols-2">
+                {ORDER_FILTER_OPTIONS.map((opt) => (
+                  <div key={opt.value}>
+                    <span className="font-extrabold text-[#18221D]">{opt.label}: </span>
+                    <span className="text-stone-600">{opt.description}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Search, Narrowed Status, and IST Date Range Filters */}
+            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-12">
+              <div className="relative sm:col-span-5">
+                <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-stone-400" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search customer name, order ID, or code..."
+                  aria-label="Search customer name, order ID, or pickup code"
+                  className="w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] py-1.5 pr-3 pl-8 text-xs text-[#18221D] placeholder:text-stone-400 focus:border-[#0B5D3B] focus:bg-white focus:outline-none"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  aria-label="Filter bookings by status"
+                  className="w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-1.5 text-xs font-semibold text-[#18221D]"
+                >
+                  <option value="">{t('allStatuses')}</option>
+                  {ORDER_FILTER_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-center gap-1.5 sm:col-span-4">
+                <Calendar className="h-3.5 w-3.5 shrink-0 text-stone-400" />
+                <input
+                  type="date"
+                  value={fromDate}
+                  max={toDate || undefined}
+                  onChange={(e) => setFromDate(e.target.value)}
+                  aria-label="From order date (IST)"
+                  title="From order date (IST)"
+                  className="min-w-0 flex-1 rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-2 py-1.5 text-[11px] font-medium text-[#18221D]"
+                />
+                <span className="text-[11px] text-stone-400">–</span>
+                <input
+                  type="date"
+                  value={toDate}
+                  min={fromDate || undefined}
+                  onChange={(e) => setToDate(e.target.value)}
+                  aria-label="To order date (IST)"
+                  title="To order date (IST)"
+                  className="min-w-0 flex-1 rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-2 py-1.5 text-[11px] font-medium text-[#18221D]"
+                />
+              </div>
+            </div>
+
             {loadingOrders ? (
               <div className="mt-4 h-48 animate-pulse rounded-xl bg-[#FAF7F2]" />
             ) : orders.length === 0 ? (
               <div className="mt-4 rounded-xl border border-dashed border-[#D8D0C2] bg-[#FAF7F2] p-8 text-center text-xs text-stone-600">
-                No store bookings found for this status filter.
+                No store bookings matched your search or filters.
               </div>
             ) : (
               <div className="mt-4 overflow-x-auto">
@@ -554,57 +677,76 @@ export function ScannerOrdersPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-100">
-                    {orders.map((o) => (
-                      <tr key={o.id}>
-                        <td className="py-2.5 pr-3 font-mono font-semibold text-[#18221D]">
-                          {o.orderNumber}
-                        </td>
-                        <td className="py-2.5 pr-3">{firstNameOnly(o.customerName)}</td>
-                        <td className="py-2.5 pr-3">
-                          {o.items.map((i) => `${i.quantity}× ${i.title}`).join(', ')}
-                        </td>
-                        <td className="py-2.5 pr-3 text-stone-600">
-                          {o.pickupSlotStart && o.pickupSlotEnd
-                            ? `${formatIstDate(o.pickupSlotStart)}, ${formatIstTimeRange(
-                                o.pickupSlotStart,
-                                o.pickupSlotEnd,
-                              )}`
-                            : '—'}
-                        </td>
-                        <td className="py-2.5 pr-3 font-bold text-[#0B5D3B]">
-                          {formatInr(o.foodSubtotalPaise)}
-                        </td>
-                        <td className="py-2.5 pr-3">
-                          <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-[11px] font-bold">
-                            {formatOrderStatusLabel(o.status)}
-                          </span>
-                        </td>
-                        <td className="py-2.5">
-                          {o.status === 'CONFIRMED' && (
-                            <div className="flex gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setCancelDialogTarget({ order: o, unsafeFood: false })
-                                }
-                                className="rounded-lg border border-[#D8D0C2] px-2.5 py-1 text-[11px] font-semibold text-stone-700 hover:bg-stone-50"
-                              >
-                                {t('cancel')}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setCancelDialogTarget({ order: o, unsafeFood: true })
-                                }
-                                className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-semibold text-red-700"
-                              >
-                                <ShieldAlert className="h-3 w-3" /> {t('unsafeStop')}
-                              </button>
+                    {orders.map((o) => {
+                      const shownStatus = o.displayStatus ?? o.status;
+                      return (
+                        <tr key={o.id}>
+                          <td className="py-2.5 pr-3">
+                            <div className="font-mono font-semibold text-[#18221D]">
+                              {o.orderNumber}
                             </div>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                            <div className="text-[10px] text-stone-500">
+                              {formatIstDateTime(o.createdAt)}
+                            </div>
+                          </td>
+                          <td className="py-2.5 pr-3">{firstNameOnly(o.customerName)}</td>
+                          <td className="py-2.5 pr-3">
+                            {o.items.map((i) => `${i.quantity}× ${i.title}`).join(', ')}
+                          </td>
+                          <td className="py-2.5 pr-3 text-stone-600">
+                            {o.pickupSlotStart && o.pickupSlotEnd
+                              ? `${formatIstDate(o.pickupSlotStart)}, ${formatIstTimeRange(
+                                  o.pickupSlotStart,
+                                  o.pickupSlotEnd,
+                                )}`
+                              : '—'}
+                          </td>
+                          <td className="py-2.5 pr-3 font-bold text-[#0B5D3B]">
+                            {formatInr(o.foodSubtotalPaise)}
+                          </td>
+                          <td className="py-2.5 pr-3">
+                            <div className="flex flex-col items-start gap-1">
+                              <span
+                                className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${statusBadgeClass(
+                                  shownStatus,
+                                )}`}
+                              >
+                                {formatOrderStatusLabel(shownStatus)}
+                              </span>
+                              {o.refundBadge && shownStatus !== 'REFUNDED' && shownStatus !== 'REFUND_REQUIRED' && (
+                                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-[#0B5D3B]">
+                                  {o.refundBadge === 'Refunded' ? 'Auto-refunded' : 'Refunding'}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-2.5">
+                            {o.status === 'CONFIRMED' && (
+                              <div className="flex gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setCancelDialogTarget({ order: o, unsafeFood: false })
+                                  }
+                                  className="rounded-lg border border-[#D8D0C2] px-2.5 py-1 text-[11px] font-semibold text-stone-700 hover:bg-stone-50"
+                                >
+                                  {t('cancel')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setCancelDialogTarget({ order: o, unsafeFood: true })
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-semibold text-red-700"
+                                >
+                                  <ShieldAlert className="h-3 w-3" /> {t('unsafeStop')}
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

@@ -39,6 +39,23 @@ export class CatalogController {
     });
   }
 
+  @Post(':id/republish')
+  republish(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(createListingSchema)) body: z.infer<typeof createListingSchema>,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.catalogService.createListing(
+      user,
+      { ...body, replacesListingId: id },
+      {
+        ip: req.ip,
+        requestId: req.requestId,
+      },
+    );
+  }
+
   @Patch(':id')
   update(
     @CurrentUser() user: AuthUser,

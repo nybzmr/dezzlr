@@ -40,7 +40,7 @@ export function AccountSecurityPage({
             Account Security & Alerts
           </h1>
           <p className="text-xs text-stone-600">
-            Manage your login password, email and phone verification, and incoming order alerts.
+            Manage your login email, mobile number, password verification, and incoming order alerts.
           </p>
         </div>
       </div>

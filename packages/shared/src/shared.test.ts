@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildGoogleMapsDirectionsUrl,
+  confirmEmailChangeSchema,
+  confirmPhoneChangeSchema,
+  requestEmailChangeOtpSchema,
+  requestPhoneChangeOtpSchema,
+} from './index';
+import {
   calculateDiscountPercent,
   calculateOrderTotals,
   calculateReservationFee,
@@ -56,11 +63,17 @@ import {
   formatListingCategoryLabel,
   formatMaskedPayoutDestination,
   formatProfileRequestStatusLabel,
+  buildIstEndTimeOptions,
   buildIstPickupSlotsForDate,
+  buildIstQuarterHourOptions,
+  extractIstSlotSelectionFromIso,
   getIstDateKey,
   imageUrlSchema,
   merchantProfileRequestSchema,
   maskUpiVpa,
+  ORDER_FILTER_OPTIONS,
+  PAYABLE_FILTER_OPTIONS,
+  resolveOrderDisplayMeta,
 } from './index';
 
 test('calculateReservationFee enforces 5% rounded to nearest rupee clamped [₹5, ₹15]', () => {
@@ -817,6 +830,9 @@ test('shared IST date, price, and sentence-case label formatters work consistent
   assert.equal(formatSignedInr(0), '₹0');
 
   assert.equal(formatOrderStatusLabel('FEE_PENDING'), 'Payment pending');
+  assert.equal(formatOrderStatusLabel('MERCHANT_CANCELLED'), 'Cancelled by partner');
+  assert.equal(formatOrderStatusLabel('NO_SHOW'), 'Missed pickup · Action needed');
+  assert.equal(formatOrderStatusLabel('NO_SHOW_FORFEITED'), 'Missed pickup · Forfeited');
   assert.equal(formatPayableStatusLabel('PENDING_HOLD'), 'On hold');
   assert.equal(formatAllergenLabel('TREE_NUTS'), 'Tree nuts');
   assert.equal(formatListingStatusLabel('ACTIVE'), 'Live');
@@ -824,7 +840,7 @@ test('shared IST date, price, and sentence-case label formatters work consistent
   assert.equal(formatSentenceCase('FSSAI_LICENSE_VERIFIED'), 'FSSAI license verified');
 });
 
-test('fixed 1-hour future pickup slots, reusable product schemas, and food-safety rules hold', () => {
+test('15-minute interval pickup windows, reusable product schemas, and food-safety rules hold', () => {
   const now = Date.now();
   const baseStart = new Date(now + 15 * 60_000);
   // Simulate an 8:45-9:45 PM style 1-hour future window (60 min exact)
@@ -839,13 +855,30 @@ test('fixed 1-hour future pickup slots, reusable product schemas, and food-safet
     validatePickupSlot(slotStart, slotEnd, { nowMs: now, requireFuture: true }).length,
     0,
   );
-  // 30-min and 90-min windows fail
+  // 30-min, 45-min, and 90-min windows in 15-minute intervals are valid!
   assert.equal(
-    validatePickupSlot(slotStart, new Date(slotStart.getTime() + 1800_000), { nowMs: now }).length > 0,
+    validatePickupSlot(slotStart, new Date(slotStart.getTime() + 1800_000), { nowMs: now }).length,
+    0,
+  );
+  assert.equal(
+    validatePickupSlot(slotStart, new Date(slotStart.getTime() + 2700_000), { nowMs: now }).length,
+    0,
+  );
+  assert.equal(
+    validatePickupSlot(slotStart, new Date(slotStart.getTime() + 5400_000), { nowMs: now }).length,
+    0,
+  );
+  // Non-15-minute intervals (e.g. 20 min, 43 min) and > 12h are rejected
+  assert.equal(
+    validatePickupSlot(slotStart, new Date(slotStart.getTime() + 1200_000), { nowMs: now }).length > 0,
     true,
   );
   assert.equal(
-    validatePickupSlot(slotStart, new Date(slotStart.getTime() + 5400_000), { nowMs: now }).length > 0,
+    validatePickupSlot(slotStart, new Date(slotStart.getTime() + 43 * 60_000), { nowMs: now }).length > 0,
+    true,
+  );
+  assert.equal(
+    validatePickupSlot(slotStart, new Date(slotStart.getTime() + 13 * 3600_000), { nowMs: now }).length > 0,
     true,
   );
   // Past start fails
@@ -948,6 +981,13 @@ test('fixed 1-hour future pickup slots, reusable product schemas, and food-safet
       pickupStart: slotStart.toISOString(),
       pickupEnd: new Date(slotStart.getTime() + 5400_000).toISOString(),
     }).success,
+    true,
+  );
+  assert.equal(
+    updateListingSchema.safeParse({
+      pickupStart: slotStart.toISOString(),
+      pickupEnd: new Date(slotStart.getTime() + 1200_000).toISOString(),
+    }).success,
     false,
   );
 });
@@ -968,6 +1008,21 @@ test('IST pickup slot builder, media URL schema, profile requests, and masked de
     validatePickupSlot(slots[1]!.pickupStart, slots[1]!.pickupEnd, { nowMs: refNowMs }).length,
     0,
   );
+
+  const startOpts = buildIstQuarterHourOptions('2026-12-14', refNowMs);
+  assert.equal(startOpts.length, 96);
+  const opt2045 = startOpts.find((o) => o.value === '20:45');
+  assert.equal(opt2045?.label, '8:45 pm IST');
+  assert.equal(opt2045?.isFuture, true);
+
+  const endOpts = buildIstEndTimeOptions('2026-12-14', '20:45');
+  assert.equal(endOpts[0]!.durationMinutes, 15);
+  assert.equal(endOpts[0]!.endTimeLabel, '9:00 pm IST');
+  assert.equal(endOpts[3]!.durationMinutes, 60);
+  assert.equal(endOpts[3]!.rangeLabel, '8:45 pm – 9:45 pm IST');
+
+  const extracted = extractIstSlotSelectionFromIso(endOpts[5]!.pickupStart, endOpts[5]!.pickupEnd);
+  assert.deepEqual(extracted, { dateKey: '2026-12-14', startTime: '20:45', durationMinutes: 90 });
 
   assert.equal(imageUrlSchema.safeParse('/api/v1/media/abc-123').success, true);
   assert.equal(formatListingCategoryLabel('CAFE'), 'Cafe');
@@ -996,5 +1051,86 @@ test('IST pickup slot builder, media URL schema, profile requests, and masked de
       preferredLng: 80.7787,
     }).success,
     true,
+  );
+});
+
+test('narrowed order filter options have unique labels and preserve partner cancel origin metadata', () => {
+  const labels = ORDER_FILTER_OPTIONS.map((o) => o.label);
+  assert.equal(new Set(labels).size, labels.length);
+  assert.equal(ORDER_FILTER_OPTIONS.length, 8);
+
+  const payableLabels = PAYABLE_FILTER_OPTIONS.map((o) => o.label);
+  assert.equal(new Set(payableLabels).size, payableLabels.length);
+  assert.equal(PAYABLE_FILTER_OPTIONS.length, 6);
+
+  const partnerRefunded = resolveOrderDisplayMeta({
+    status: 'REFUNDED',
+    originStatus: 'MERCHANT_CANCELLED',
+    paymentStatus: 'REFUNDED',
+    refundedPaise: 14900,
+  });
+  assert.equal(partnerRefunded.displayStatus, 'MERCHANT_CANCELLED');
+  assert.equal(partnerRefunded.label, 'Cancelled by partner');
+  assert.equal(partnerRefunded.refundBadge, 'Refunded');
+  assert.equal(partnerRefunded.summaryNote, 'Auto-refunded');
+
+  const safetyPending = resolveOrderDisplayMeta({
+    status: 'REFUND_REQUIRED',
+    originStatus: 'FOOD_SAFETY_BLOCKED',
+    paymentStatus: 'REFUND_PENDING',
+  });
+  assert.equal(safetyPending.displayStatus, 'FOOD_SAFETY_BLOCKED');
+  assert.equal(safetyPending.label, 'Food safety stop');
+  assert.equal(safetyPending.refundBadge, 'Refunding');
+});
+
+test('buildGoogleMapsDirectionsUrl prefers exact coordinates and falls back to store address query', () => {
+  assert.equal(
+    buildGoogleMapsDirectionsUrl({
+      lat: 27.9462,
+      lng: 80.7787,
+      addressQuery: 'Sadar Artisan Bakery, Lakhimpur',
+    }),
+    'https://www.google.com/maps/dir/?api=1&destination=27.9462%2C80.7787',
+  );
+  assert.equal(
+    buildGoogleMapsDirectionsUrl({
+      lat: 0,
+      lng: 0,
+      addressQuery: 'Sadar Artisan Bakery, Shop 14, Lakhimpur',
+    }),
+    'https://www.google.com/maps/dir/?api=1&destination=Sadar%20Artisan%20Bakery%2C%20Shop%2014%2C%20Lakhimpur',
+  );
+  assert.equal(buildGoogleMapsDirectionsUrl({ lat: 0, lng: 0, addressQuery: '   ' }), null);
+});
+
+test('contact change schemas normalize email and Indian phone numbers and require 6-digit OTPs', () => {
+  const emailReq = requestEmailChangeOtpSchema.parse({
+    email: '  NewOwner@Bakery.IN ',
+    currentPassword: 'Password1!',
+  });
+  assert.equal(emailReq.email, 'newowner@bakery.in');
+  assert.equal(emailReq.currentPassword, 'Password1!');
+  assert.equal(
+    confirmEmailChangeSchema.safeParse({ email: 'newowner@bakery.in', otp: '123456' }).success,
+    true,
+  );
+  assert.equal(
+    confirmEmailChangeSchema.safeParse({ email: 'newowner@bakery.in', otp: '12ab' }).success,
+    false,
+  );
+
+  const phoneReq = requestPhoneChangeOtpSchema.parse({
+    phone: '09876543210',
+    currentPassword: 'Password1!',
+  });
+  assert.equal(phoneReq.phone, '+919876543210');
+  assert.equal(
+    confirmPhoneChangeSchema.parse({ phone: '9876543210', otp: '654321' }).phone,
+    '+919876543210',
+  );
+  assert.equal(
+    requestPhoneChangeOtpSchema.safeParse({ phone: '12345' }).success,
+    false,
   );
 });

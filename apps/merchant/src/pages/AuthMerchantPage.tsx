@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { CheckCircle2, KeyRound, Mail, Phone, Store, X } from 'lucide-react';
+import { CheckCircle2, KeyRound, LocateFixed, Mail, Phone, Store, X } from 'lucide-react';
 import { BUSINESS_TYPES } from '@dezzlr/shared';
 import { ApiError, apiFetch, MerchantSession } from '../lib/api';
+import { detectStoreGpsAddress } from '../lib/location';
 
 export function AuthMerchantPage({
   onAuth,
@@ -30,6 +31,32 @@ export function AuthMerchantPage({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
+  const [detectingGps, setDetectingGps] = useState(false);
+
+  const handleUseCurrentLocation = async () => {
+    setError('');
+    setNotice('');
+    setDetectingGps(true);
+    try {
+      const detected = await detectStoreGpsAddress();
+      setLat(detected.lat);
+      setLng(detected.lng);
+      if (detected.addressLine1) setAddressLine1(detected.addressLine1);
+      if (detected.neighborhood) setNeighborhood(detected.neighborhood);
+      if (detected.city) setCity(detected.city);
+      if (detected.postalCode) setPostalCode(detected.postalCode);
+      setNotice(
+        `Store GPS pin captured (${detected.lat.toFixed(5)}, ${detected.lng.toFixed(5)}). Review address fields below before submitting.`,
+      );
+    } catch (e: any) {
+      setError(
+        e?.message ||
+          'Unable to detect current location. Enter your address manually below.',
+      );
+    } finally {
+      setDetectingGps(false);
+    }
+  };
 
   // Forgot Password state (Email OTP & Verified Phone OTP)
   const [forgotOpen, setForgotOpen] = useState(false);
@@ -339,8 +366,19 @@ export function AuthMerchantPage({
                 />
               </div>
               <div className="rounded-xl bg-stone-50 p-3 space-y-2">
-                <div className="text-xs font-bold text-stone-700">
-                  First Pickup Location
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-stone-700">
+                    First Pickup Location
+                  </div>
+                  <button
+                    type="button"
+                    disabled={detectingGps}
+                    onClick={() => void handleUseCurrentLocation()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-700 bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-50 disabled:opacity-60"
+                  >
+                    <LocateFixed className="h-3 w-3" />
+                    {detectingGps ? 'Detecting...' : 'Use Current Location'}
+                  </button>
                 </div>
                 <div className="grid grid-cols-2 gap-2 text-xs">
                   <input

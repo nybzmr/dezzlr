@@ -1,13 +1,17 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Banknote,
+  Calendar,
   CheckCircle2,
   Clock,
+  HelpCircle,
   Info,
   Landmark,
   RefreshCw,
+  Search,
   ShieldCheck,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
@@ -19,6 +23,7 @@ import {
   formatPayableStatusLabel,
   formatSettlementOutcomeLabel,
   formatSignedInr,
+  PAYABLE_FILTER_OPTIONS,
 } from '@dezzlr/shared';
 import { ApiError, apiFetch } from '../lib/api';
 import { useMerchantI18n } from '../lib/i18n';
@@ -86,12 +91,28 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
   const [bankIfsc, setBankIfsc] = useState('');
   const [saving, setSaving] = useState(false);
 
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [showLifecycleGuide, setShowLifecycleGuide] = useState(false);
+  const [showStatusGuide, setShowStatusGuide] = useState(false);
+  const [showAccountForm, setShowAccountForm] = useState(false);
+  const accountSectionRef = useRef<HTMLDivElement | null>(null);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
+      const params = new URLSearchParams();
+      if (statusFilter) params.set('status', statusFilter);
+      if (searchQuery.trim()) params.set('q', searchQuery.trim());
+      if (fromDate) params.set('fromDate', fromDate);
+      if (toDate) params.set('toDate', toDate);
+      const qs = params.toString() ? `?${params.toString()}` : '';
+
       const [payoutRes, acctRes] = await Promise.all([
-        apiFetch<MerchantPayoutsResponse>('/merchant/payouts'),
+        apiFetch<MerchantPayoutsResponse>(`/merchant/payouts${qs}`),
         isOwner
           ? apiFetch<PayoutAccountResponse>('/merchant/payout-account')
           : Promise.resolve(null),
@@ -99,6 +120,9 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
       setPayouts(payoutRes);
       if (acctRes) {
         setAccountInfo(acctRes);
+        if (!acctRes.configured || !acctRes.verified) {
+          setShowAccountForm(true);
+        }
         if (acctRes.account) {
           setMethod(acctRes.account.method);
           setHolderName(acctRes.account.accountHolderName);
@@ -111,11 +135,24 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
     } finally {
       setLoading(false);
     }
-  }, [isOwner]);
+  }, [isOwner, statusFilter, searchQuery, fromDate, toDate]);
 
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    const timer = window.setTimeout(
+      () => {
+        void loadData();
+      },
+      searchQuery.trim() ? 250 : 0,
+    );
+    return () => window.clearTimeout(timer);
+  }, [loadData, searchQuery]);
+
+  const jumpToDestinationEditor = () => {
+    setShowAccountForm(true);
+    window.setTimeout(() => {
+      accountSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 50);
+  };
 
   const handleSaveAccount = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -137,6 +174,7 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
       });
       setAccountInfo(updated);
       setBankAccountNumber('');
+      setShowAccountForm(false);
       setMessage(t('payoutAccountSavedMsg'));
       await loadData();
     } catch (err) {
@@ -158,24 +196,99 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
       ? `${payouts.accountHolderName ?? 'Store account'} · ${payouts.accountMaskedDestination}`
       : null;
 
+  const shortDestinationTag = accountInfo?.account
+    ? formatMaskedPayoutDestination(accountInfo.account)
+    : payouts?.accountMaskedDestination ?? null;
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div>
           <h1 className="text-xl font-extrabold tracking-tight text-[#18221D]">
             {t('payoutsTitle')}
           </h1>
           <p className="text-xs text-stone-600">{t('payoutsSubtitle')}</p>
         </div>
-        <button
-          type="button"
-          onClick={() => void loadData()}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8D0C2] bg-white px-3.5 py-2 text-xs font-bold text-[#18221D] hover:bg-stone-50"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          {t('refresh')}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {configured && (
+            <button
+              type="button"
+              onClick={isOwner ? jumpToDestinationEditor : undefined}
+              disabled={!isOwner}
+              title={destinationSummary ?? 'Payout destination'}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                verified
+                  ? 'border-[#CBE2D2] bg-[#EFF7F1] text-[#0B5D3B] hover:bg-[#E3F2EA]'
+                  : 'border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100'
+              } disabled:cursor-default`}
+            >
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {verified ? 'Verified' : t('statusPendingVerify')}
+                {shortDestinationTag ? ` · ${shortDestinationTag}` : ''}
+              </span>
+              {isOwner && (
+                <span className="text-[11px] font-semibold underline decoration-current/50 underline-offset-2">
+                  Manage
+                </span>
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowLifecycleGuide((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-1.5 text-xs font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
+          >
+            <Info className="h-3.5 w-3.5" />
+            {showLifecycleGuide ? 'Hide payout guide' : 'How payouts work'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadData()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8D0C2] bg-white px-3 py-1.5 text-xs font-bold text-[#18221D] hover:bg-stone-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            {t('refresh')}
+          </button>
+        </div>
       </div>
+
+      {showLifecycleGuide && (
+        <div className="rounded-2xl border border-[#E4DDD0] bg-white p-5">
+          <div className="flex items-start gap-2.5">
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#0B5D3B]" />
+            <div className="min-w-0 flex-1 space-y-3">
+              <div>
+                <h2 className="text-sm font-extrabold text-[#18221D]">
+                  How Your Order Payouts Work
+                </h2>
+                <p className="mt-0.5 text-xs text-stone-600">
+                  Verifying your UPI ID or bank account confirms where funds will be sent — it does not send money automatically. Every collected or forfeited order moves through the five steps below:
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-5">
+                {[
+                  ['1. Collected Order', 'Customer pays online. Food portion enters your payout ledger.'],
+                  ['2. Hold Period', `Held for ${holdHours} hours to allow customer issue reports or disputes.`],
+                  ['3. Eligible for Payout', 'Automatically released after hold expires with no open disputes.'],
+                  ['4. Processing Batch', 'Finance reviews eligible balances and queues a bank or UPI transfer.'],
+                  ['5. Paid (UTR Recorded)', 'Funds transferred to your verified account and UTR appears below.'],
+                ].map(([stepTitle, stepDesc]) => (
+                  <div
+                    key={stepTitle}
+                    className="rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-3"
+                  >
+                    <div className="text-xs font-extrabold text-[#0B5D3B]">{stepTitle}</div>
+                    <p className="mt-1 text-[11px] leading-relaxed text-stone-600">
+                      {stepDesc}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {message && (
         <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-900">
@@ -192,108 +305,342 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
 
       {/* Totals Summary */}
       {payouts && (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="rounded-2xl border border-[#E4DDD0] bg-white p-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-2xl border border-[#E4DDD0] bg-white p-3.5">
             <div className="flex items-center justify-between text-xs font-semibold text-stone-500">
               <span>{t('totalOnHold')}</span>
               <Clock className="h-4 w-4 text-amber-600" />
             </div>
-            <div className="mt-2 text-2xl font-extrabold text-[#18221D]">
+            <div className="mt-1 text-xl font-extrabold text-[#18221D]">
               {formatSignedInr(payouts.totals.pendingHoldPaise)}
             </div>
-            <div className="mt-1 text-[11px] text-stone-500">
+            <div className="mt-0.5 text-[11px] text-stone-500">
               Releases after {holdHours}h hold window
             </div>
             {payouts.totals.heldDisputePaise !== 0 && (
-              <div className="mt-1 text-[11px] font-semibold text-red-700">
+              <div className="mt-0.5 text-[11px] font-semibold text-red-700">
                 {t('heldInDisputeNote')}:{' '}
                 {formatSignedInr(payouts.totals.heldDisputePaise)}
               </div>
             )}
           </div>
 
-          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
             <div className="flex items-center justify-between text-xs font-semibold text-[#0B5D3B]">
               <span>{t('totalEligible')}</span>
               <Banknote className="h-4 w-4 text-[#0B5D3B]" />
             </div>
-            <div className="mt-2 text-2xl font-extrabold text-[#0B5D3B]">
+            <div className="mt-1 text-xl font-extrabold text-[#0B5D3B]">
               {formatSignedInr(payouts.totals.eligiblePaise)}
             </div>
-            <div className="mt-1 text-[11px] text-emerald-900">
+            <div className="mt-0.5 text-[11px] text-emerald-900">
               {verified
                 ? 'Ready for next admin payout batch'
                 : 'Awaiting verified payout account'}
             </div>
           </div>
 
-          <div className="rounded-2xl border border-[#E4DDD0] bg-white p-4">
+          <div className="rounded-2xl border border-[#E4DDD0] bg-white p-3.5">
             <div className="flex items-center justify-between text-xs font-semibold text-stone-500">
               <span>{t('totalInTransit')}</span>
               <Landmark className="h-4 w-4 text-sky-700" />
             </div>
-            <div className="mt-2 text-2xl font-extrabold text-[#18221D]">
+            <div className="mt-1 text-xl font-extrabold text-[#18221D]">
               {formatSignedInr(payouts.totals.inFlightPaise)}
             </div>
-            <div className="mt-1 text-[11px] text-stone-500">
+            <div className="mt-0.5 text-[11px] text-stone-500">
               In payout batch awaiting bank transfer
             </div>
           </div>
 
-          <div className="rounded-2xl border border-[#E4DDD0] bg-white p-4">
+          <div className="rounded-2xl border border-[#E4DDD0] bg-white p-3.5">
             <div className="flex items-center justify-between text-xs font-semibold text-stone-500">
               <span>{t('totalPaid')}</span>
               <ShieldCheck className="h-4 w-4 text-[#0B5D3B]" />
             </div>
-            <div className="mt-2 text-2xl font-extrabold text-[#18221D]">
+            <div className="mt-1 text-xl font-extrabold text-[#18221D]">
               {formatSignedInr(payouts.totals.paidPaise)}
             </div>
-            <div className="mt-1 text-[11px] text-stone-500">
+            <div className="mt-0.5 text-[11px] text-stone-500">
               Transferred & confirmed with UTR
             </div>
           </div>
         </div>
       )}
 
-      {/* Payout Lifecycle Guide */}
-      <div className="rounded-2xl border border-[#E4DDD0] bg-white p-5">
-        <div className="flex items-start gap-2.5">
-          <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#0B5D3B]" />
-          <div className="min-w-0 flex-1 space-y-3">
+      {/* Urgent CTA only when destination account has not been configured yet */}
+      {!configured && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0 text-amber-700" />
+            <span className="font-semibold">
+              Add a UPI ID or bank account below so finance can batch eligible payouts.
+            </span>
+          </div>
+          {isOwner && (
+            <button
+              type="button"
+              onClick={jumpToDestinationEditor}
+              className="rounded-xl border border-amber-300 bg-white px-3 py-1 text-[11px] font-bold text-amber-950 hover:bg-amber-100"
+            >
+              Configure destination
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Per-Order Payout Lines (Primary Operational Section) */}
+      <div className="rounded-2xl border border-[#E4DDD0] bg-white p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
             <div>
-              <h2 className="text-sm font-extrabold text-[#18221D]">
-                How Your Order Payouts Work
+              <h2 className="text-base font-extrabold text-[#18221D]">
+                {t('payoutLinesHeading')}
               </h2>
-              <p className="mt-0.5 text-xs text-stone-600">
-                Verifying your UPI ID or bank account confirms where funds will be sent — it does not send money automatically. Every collected or forfeited order moves through the five steps below:
+              <p className="text-xs text-stone-500">
+                Individual order amounts, release schedule, current stage, and bank UTR references.
               </p>
             </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowStatusGuide((prev) => !prev)}
+              className="inline-flex items-center gap-1 rounded-full border border-[#D8D0C2] bg-[#FAF7F2] px-2.5 py-1 text-[11px] font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
+            >
+              <HelpCircle className="h-3 w-3" />
+              Status guide
+            </button>
+            {(statusFilter || searchQuery || fromDate || toDate) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter('');
+                  setSearchQuery('');
+                  setFromDate('');
+                  setToDate('');
+                }}
+                className="inline-flex items-center gap-1 rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-2.5 py-1 text-xs font-semibold text-stone-700 hover:bg-stone-100"
+              >
+                <X className="h-3.5 w-3.5" /> Clear
+              </button>
+            )}
+          </div>
+        </div>
 
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-5">
-              {[
-                ['1. Collected Order', 'Customer pays online. Food portion enters your payout ledger.'],
-                ['2. Hold Period', `Held for ${holdHours} hours to allow customer issue reports or disputes.`],
-                ['3. Eligible for Payout', 'Automatically released after hold expires with no open disputes.'],
-                ['4. Processing Batch', 'Finance reviews eligible balances and queues a bank or UPI transfer.'],
-                ['5. Paid (UTR Recorded)', 'Funds transferred to your verified account and UTR appears below.'],
-              ].map(([stepTitle, stepDesc]) => (
+        {showStatusGuide && (
+          <div className="mt-3 grid gap-2 rounded-2xl border border-[#E4DDD0] bg-[#FAF7F2] p-3 text-[11px] sm:grid-cols-2">
+            {PAYABLE_FILTER_OPTIONS.map((opt) => (
+              <div key={opt.value}>
+                <span className="font-extrabold text-[#18221D]">{opt.label}: </span>
+                <span className="text-stone-600">{opt.description}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Search, Status, and IST Date Range Filters */}
+        <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-12">
+          <div className="relative sm:col-span-5">
+            <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-stone-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search order ID or UTR reference..."
+              aria-label="Search order ID or UTR reference"
+              className="w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] py-1.5 pr-3 pl-8 text-xs text-[#18221D] placeholder:text-stone-400 focus:border-[#0B5D3B] focus:bg-white focus:outline-none"
+            />
+          </div>
+          <div className="sm:col-span-3">
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filter payout lines by status"
+              className="w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-1.5 text-xs font-semibold text-[#18221D]"
+            >
+              <option value="">{t('allStatuses')}</option>
+              {PAYABLE_FILTER_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex items-center gap-1.5 sm:col-span-4">
+            <Calendar className="h-3.5 w-3.5 shrink-0 text-stone-400" />
+            <input
+              type="date"
+              value={fromDate}
+              max={toDate || undefined}
+              onChange={(e) => setFromDate(e.target.value)}
+              aria-label="From payout line date (IST)"
+              title="From payout line date (IST)"
+              className="min-w-0 flex-1 rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-2 py-1.5 text-[11px] font-medium text-[#18221D]"
+            />
+            <span className="text-[11px] text-stone-400">–</span>
+            <input
+              type="date"
+              value={toDate}
+              min={fromDate || undefined}
+              onChange={(e) => setToDate(e.target.value)}
+              aria-label="To payout line date (IST)"
+              title="To payout line date (IST)"
+              className="min-w-0 flex-1 rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-2 py-1.5 text-[11px] font-medium text-[#18221D]"
+            />
+          </div>
+        </div>
+
+        {loading && !payouts ? (
+          <div className="mt-4 h-36 animate-pulse rounded-xl bg-[#FAF7F2]" />
+        ) : !payouts || payouts.lines.length === 0 ? (
+          <div className="mt-4 rounded-xl border border-dashed border-[#D8D0C2] bg-[#FAF7F2] p-8 text-center text-xs text-stone-600">
+            {statusFilter || searchQuery || fromDate || toDate
+              ? 'No payout lines matched your search or filters.'
+              : t('noPayoutLines')}
+          </div>
+        ) : (
+          <>
+            {/* Mobile Cards */}
+            <div className="mt-4 space-y-3 md:hidden">
+              {payouts.lines.map((line) => (
                 <div
-                  key={stepTitle}
-                  className="rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-3"
+                  key={line.payableId}
+                  className="space-y-2 rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-3.5 text-xs"
                 >
-                  <div className="text-xs font-extrabold text-[#0B5D3B]">{stepTitle}</div>
-                  <p className="mt-1 text-[11px] leading-relaxed text-stone-600">
-                    {stepDesc}
-                  </p>
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <span className="font-mono font-bold text-[#18221D]">
+                        {line.orderNumber}
+                      </span>
+                      <div className="text-[10px] text-stone-500">
+                        {formatIstDateTime(line.createdAt)}
+                      </div>
+                    </div>
+                    <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-[#0B5D3B]">
+                      {formatPayableStatusLabel(line.status)}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between">
+                    <span className="text-stone-600">
+                      {formatPayableKindLabel(line.kind)} ·{' '}
+                      {line.settlementOutcome
+                        ? formatSettlementOutcomeLabel(line.settlementOutcome)
+                        : formatOrderStatusLabel(line.orderStatus)}
+                    </span>
+                    <span
+                      className={`text-sm font-extrabold ${
+                        line.amountPaise < 0 ? 'text-red-700' : 'text-[#0B5D3B]'
+                      }`}
+                    >
+                      {formatSignedInr(line.amountPaise)}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-stone-600">
+                    <div>Expected release: {formatIstDateTime(line.eligibleAt)}</div>
+                    <div>
+                      UTR:{' '}
+                      {line.utr
+                        ? `${line.utr}${line.paidAt ? ` (${formatIstDate(line.paidAt)})` : ''}`
+                        : line.status === 'PENDING_HOLD'
+                          ? 'In hold window'
+                          : line.status === 'ELIGIBLE'
+                            ? 'Ready for next batch'
+                            : line.status === 'BATCHED'
+                              ? 'Batch transfer in progress'
+                              : 'Pending'}
+                    </div>
+                  </div>
                 </div>
               ))}
             </div>
-          </div>
-        </div>
+
+            {/* Desktop Table */}
+            <div className="mt-3 hidden overflow-x-auto md:block">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[#E4DDD0] text-stone-500">
+                  <tr>
+                    <th className="py-2 pr-3">{t('colOrder')}</th>
+                    <th className="py-2 pr-3">{t('colKind')}</th>
+                    <th className="py-2 pr-3">{t('colOutcome')}</th>
+                    <th className="py-2 pr-3">{t('colAmount')}</th>
+                    <th className="py-2 pr-3">{t('colStatus')}</th>
+                    <th className="py-2 pr-3">Release Date</th>
+                    <th className="py-2">{t('colUtrPaid')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stone-100">
+                  {payouts.lines.map((line) => (
+                    <tr key={line.payableId}>
+                      <td className="py-2 pr-3">
+                        <div className="font-mono font-semibold text-[#18221D]">
+                          {line.orderNumber}
+                        </div>
+                        <div className="text-[10px] text-stone-500">
+                          {formatIstDateTime(line.createdAt)}
+                        </div>
+                      </td>
+                      <td className="py-2 pr-3 text-stone-700">
+                        {formatPayableKindLabel(line.kind)}
+                      </td>
+                      <td className="py-2 pr-3 text-stone-700">
+                        {line.settlementOutcome
+                          ? formatSettlementOutcomeLabel(line.settlementOutcome)
+                          : formatOrderStatusLabel(line.orderStatus)}
+                      </td>
+                      <td
+                        className={`py-2 pr-3 font-extrabold ${
+                          line.amountPaise < 0 ? 'text-red-700' : 'text-[#0B5D3B]'
+                        }`}
+                      >
+                        {formatSignedInr(line.amountPaise)}
+                      </td>
+                      <td className="py-2 pr-3">
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                            line.status === 'PAID'
+                              ? 'bg-emerald-100 text-[#0B5D3B]'
+                              : line.status === 'ELIGIBLE'
+                                ? 'bg-emerald-50 text-[#0B5D3B]'
+                                : line.status === 'HELD_DISPUTE'
+                                  ? 'bg-red-100 text-red-800'
+                                  : 'bg-stone-100 text-stone-700'
+                          }`}
+                        >
+                          {formatPayableStatusLabel(line.status)}
+                        </span>
+                      </td>
+                      <td className="py-2 pr-3 text-stone-600">
+                        {formatIstDateTime(line.eligibleAt)}
+                      </td>
+                      <td className="py-2 text-stone-600">
+                        {line.utr ? (
+                          <span className="font-mono font-semibold text-[#18221D]">
+                            {line.utr}
+                            {line.paidAt ? ` (${formatIstDate(line.paidAt)})` : ''}
+                          </span>
+                        ) : line.status === 'BATCHED' ? (
+                          'Transfer queued'
+                        ) : line.status === 'ELIGIBLE' ? (
+                          'Awaiting admin batch'
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
       </div>
 
-      {/* Payout Destination Account Section */}
-      <div className="rounded-2xl border border-[#E4DDD0] bg-white p-5">
+      {/* Payout Destination Account Section (Secondary, Below Ledger) */}
+      <div
+        ref={accountSectionRef}
+        className="rounded-2xl border border-[#E4DDD0] bg-white p-5"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-extrabold text-[#18221D]">
@@ -303,21 +650,32 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
               Used for manual NEFT/IMPS or UPI settlements once order balances are eligible and batched.
             </p>
           </div>
-          <span
-            className={`rounded-full px-3 py-1 text-xs font-extrabold ${
-              verified
-                ? 'bg-emerald-100 text-[#0B5D3B]'
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`rounded-full px-3 py-1 text-xs font-extrabold ${
+                verified
+                  ? 'bg-emerald-100 text-[#0B5D3B]'
+                  : configured
+                    ? 'bg-amber-100 text-amber-900'
+                    : 'bg-stone-200 text-stone-700'
+              }`}
+            >
+              {verified
+                ? 'Destination Verified'
                 : configured
-                  ? 'bg-amber-100 text-amber-900'
-                  : 'bg-stone-200 text-stone-700'
-            }`}
-          >
-            {verified
-              ? 'Destination Verified'
-              : configured
-                ? t('statusPendingVerify')
-                : t('statusNotConfigured')}
-          </span>
+                  ? t('statusPendingVerify')
+                  : t('statusNotConfigured')}
+            </span>
+            {isOwner && (
+              <button
+                type="button"
+                onClick={() => setShowAccountForm((prev) => !prev)}
+                className="rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-1 text-xs font-bold text-[#18221D] hover:bg-stone-100"
+              >
+                {showAccountForm ? 'Hide form' : configured ? 'Update account' : 'Set up account'}
+              </button>
+            )}
+          </div>
         </div>
 
         {(accountInfo?.verifiedAt || payouts?.accountVerifiedAt) && (
@@ -353,7 +711,7 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
           <p className="mt-3 rounded-xl bg-[#FAF7F2] p-3 text-xs text-stone-600">
             {t('managerReadOnlyNotice')}
           </p>
-        ) : (
+        ) : showAccountForm ? (
           <form onSubmit={handleSaveAccount} className="mt-4 space-y-3 text-xs">
             <div className="flex gap-2">
               <button
@@ -450,153 +808,7 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
               {saving ? t('saving') : t('savePayoutAccountBtn')}
             </button>
           </form>
-        )}
-      </div>
-
-      {/* Per-Order Payout Lines */}
-      <div className="rounded-2xl border border-[#E4DDD0] bg-white p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-extrabold text-[#18221D]">
-              {t('payoutLinesHeading')}
-            </h2>
-            <p className="text-xs text-stone-500">
-              Individual order amounts, release schedule, current stage, and bank UTR references.
-            </p>
-          </div>
-        </div>
-
-        {loading && !payouts ? (
-          <div className="mt-4 h-36 animate-pulse rounded-xl bg-[#FAF7F2]" />
-        ) : !payouts || payouts.lines.length === 0 ? (
-          <div className="mt-4 rounded-xl border border-dashed border-[#D8D0C2] bg-[#FAF7F2] p-8 text-center text-xs text-stone-600">
-            {t('noPayoutLines')}
-          </div>
-        ) : (
-          <>
-            {/* Mobile Cards */}
-            <div className="mt-4 space-y-3 md:hidden">
-              {payouts.lines.map((line) => (
-                <div
-                  key={line.payableId}
-                  className="space-y-2 rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-3.5 text-xs"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono font-bold text-[#18221D]">
-                      {line.orderNumber}
-                    </span>
-                    <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-[#0B5D3B]">
-                      {formatPayableStatusLabel(line.status)}
-                    </span>
-                  </div>
-                  <div className="flex items-baseline justify-between">
-                    <span className="text-stone-600">
-                      {formatPayableKindLabel(line.kind)} ·{' '}
-                      {line.settlementOutcome
-                        ? formatSettlementOutcomeLabel(line.settlementOutcome)
-                        : formatOrderStatusLabel(line.orderStatus)}
-                    </span>
-                    <span
-                      className={`text-sm font-extrabold ${
-                        line.amountPaise < 0 ? 'text-red-700' : 'text-[#0B5D3B]'
-                      }`}
-                    >
-                      {formatSignedInr(line.amountPaise)}
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-stone-600">
-                    <div>Expected release: {formatIstDateTime(line.eligibleAt)}</div>
-                    <div>
-                      UTR:{' '}
-                      {line.utr
-                        ? `${line.utr}${line.paidAt ? ` (${formatIstDate(line.paidAt)})` : ''}`
-                        : line.status === 'PENDING_HOLD'
-                          ? 'In hold window'
-                          : line.status === 'ELIGIBLE'
-                            ? 'Ready for next batch'
-                            : line.status === 'BATCHED'
-                              ? 'Batch transfer in progress'
-                              : 'Pending'}
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            {/* Desktop Table */}
-            <div className="mt-4 hidden overflow-x-auto md:block">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-[#E4DDD0] text-stone-500">
-                  <tr>
-                    <th className="py-2.5 pr-3">{t('colOrder')}</th>
-                    <th className="py-2.5 pr-3">{t('colKind')}</th>
-                    <th className="py-2.5 pr-3">{t('colOutcome')}</th>
-                    <th className="py-2.5 pr-3">{t('colAmount')}</th>
-                    <th className="py-2.5 pr-3">{t('colStatus')}</th>
-                    <th className="py-2.5 pr-3">Release Date</th>
-                    <th className="py-2.5">{t('colUtrPaid')}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-stone-100">
-                  {payouts.lines.map((line) => (
-                    <tr key={line.payableId}>
-                      <td className="py-3 pr-3 font-mono font-semibold text-[#18221D]">
-                        {line.orderNumber}
-                      </td>
-                      <td className="py-3 pr-3 text-stone-700">
-                        {formatPayableKindLabel(line.kind)}
-                      </td>
-                      <td className="py-3 pr-3 text-stone-700">
-                        {line.settlementOutcome
-                          ? formatSettlementOutcomeLabel(line.settlementOutcome)
-                          : formatOrderStatusLabel(line.orderStatus)}
-                      </td>
-                      <td
-                        className={`py-3 pr-3 font-extrabold ${
-                          line.amountPaise < 0 ? 'text-red-700' : 'text-[#0B5D3B]'
-                        }`}
-                      >
-                        {formatSignedInr(line.amountPaise)}
-                      </td>
-                      <td className="py-3 pr-3">
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                            line.status === 'PAID'
-                              ? 'bg-emerald-100 text-[#0B5D3B]'
-                              : line.status === 'ELIGIBLE'
-                                ? 'bg-emerald-50 text-[#0B5D3B]'
-                                : line.status === 'HELD_DISPUTE'
-                                  ? 'bg-red-100 text-red-800'
-                                  : 'bg-stone-100 text-stone-700'
-                          }`}
-                        >
-                          {formatPayableStatusLabel(line.status)}
-                        </span>
-                      </td>
-                      <td className="py-3 pr-3 text-stone-600">
-                        {formatIstDateTime(line.eligibleAt)}
-                      </td>
-                      <td className="py-3 text-stone-600">
-                        {line.utr ? (
-                          <span className="font-mono font-semibold text-[#18221D]">
-                            {line.utr}
-                            {line.paidAt ? ` (${formatIstDate(line.paidAt)})` : ''}
-                          </span>
-                        ) : line.status === 'BATCHED' ? (
-                          'Transfer queued'
-                        ) : line.status === 'ELIGIBLE' ? (
-                          'Awaiting admin batch'
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
+        ) : null}
       </div>
     </div>
   );

@@ -583,4 +583,133 @@ describe('Password Recovery, Email Providers & Admin Reset CLI Unit Tests', () =
       expect.objectContaining({ purpose: 'PASSWORD_CHANGE' }),
     );
   });
+
+  test('requestEmailChangeOtp and requestPhoneChangeOtp enforce current password and target conflicts before dispatching OTP', async () => {
+    const emailProvider: EmailProvider = {
+      sendPasswordResetOtp: jest.fn().mockResolvedValue(undefined),
+      sendSecurityNotice: jest.fn().mockResolvedValue(undefined),
+    };
+    const smsProvider: SmsProvider = {
+      sendOtp: jest.fn().mockResolvedValue(undefined),
+    };
+    const audit = { record: jest.fn() } as unknown as AuditService;
+    const pwdHash = hashPassword('CorrectPass1!');
+
+    const baseUser = {
+      id: 'm-1',
+      email: 'owner@bakery.local',
+      email_verified_at: new Date(),
+      phone: '+919800000010',
+      verified_phone: '+919800000010',
+      password_hash: pwdHash,
+      has_password_set: 1,
+      full_name: 'Bakery Owner',
+      role: 'MERCHANT_OWNER',
+      status: 'ACTIVE',
+    };
+
+    const wrongPwdDb = {
+      query: jest.fn().mockResolvedValue([baseUser]),
+      execute: jest.fn().mockResolvedValue({ affectedRows: 1 }),
+    } as unknown as DatabaseService;
+    const authWrongPwd = new AuthService(
+      wrongPwdDb,
+      { ...baseConfig, NODE_ENV: 'development' },
+      audit,
+      smsProvider,
+      undefined,
+      undefined,
+      undefined,
+      emailProvider,
+    );
+
+    await expect(
+      authWrongPwd.requestEmailChangeOtp('m-1', {
+        email: 'new-owner@bakery.local',
+        currentPassword: 'WrongPassword!',
+      }),
+    ).rejects.toMatchObject({
+      status: HttpStatus.UNAUTHORIZED,
+      response: expect.objectContaining({ code: 'INVALID_CURRENT_PASSWORD' }),
+    });
+
+    await expect(
+      authWrongPwd.requestPhoneChangeOtp('m-1', {
+        phone: '+919811112222',
+        currentPassword: 'WrongPassword!',
+      }),
+    ).rejects.toMatchObject({
+      status: HttpStatus.UNAUTHORIZED,
+      response: expect.objectContaining({ code: 'INVALID_CURRENT_PASSWORD' }),
+    });
+
+    await expect(
+      authWrongPwd.requestEmailChangeOtp('m-1', {
+        email: 'owner@bakery.local',
+        currentPassword: 'CorrectPass1!',
+      }),
+    ).rejects.toMatchObject({
+      status: HttpStatus.CONFLICT,
+      response: expect.objectContaining({ code: 'EMAIL_UNCHANGED' }),
+    });
+
+    const dupPhoneDb = {
+      query: jest
+        .fn()
+        .mockResolvedValueOnce([baseUser])
+        .mockResolvedValueOnce([{ id: 'other-user' }]),
+      execute: jest.fn().mockResolvedValue({ affectedRows: 1 }),
+    } as unknown as DatabaseService;
+    const authDupPhone = new AuthService(
+      dupPhoneDb,
+      { ...baseConfig, NODE_ENV: 'development' },
+      audit,
+      smsProvider,
+      undefined,
+      undefined,
+      undefined,
+      emailProvider,
+    );
+    await expect(
+      authDupPhone.requestPhoneChangeOtp('m-1', {
+        phone: '09811112222',
+        currentPassword: 'CorrectPass1!',
+      }),
+    ).rejects.toMatchObject({
+      status: HttpStatus.CONFLICT,
+      response: expect.objectContaining({ code: 'PHONE_ALREADY_VERIFIED' }),
+    });
+    expect(smsProvider.sendOtp).not.toHaveBeenCalled();
+
+    const okEmailDb = {
+      query: jest
+        .fn()
+        .mockResolvedValueOnce([baseUser])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ cooldown_count: 0, hour_count: 0, day_count: 0 }]),
+      execute: jest.fn().mockResolvedValue({ affectedRows: 1 }),
+    } as unknown as DatabaseService;
+    const authOk = new AuthService(
+      okEmailDb,
+      { ...baseConfig, NODE_ENV: 'production' },
+      audit,
+      smsProvider,
+      undefined,
+      undefined,
+      undefined,
+      emailProvider,
+    );
+    const reqRes = await authOk.requestEmailChangeOtp('m-1', {
+      email: 'new-owner@bakery.local',
+      currentPassword: 'CorrectPass1!',
+    });
+    expect(reqRes.sent).toBe(true);
+    expect(reqRes.email).toBe('new-owner@bakery.local');
+    expect((reqRes as { devOtpPreview?: string }).devOtpPreview).toBeUndefined();
+    expect(emailProvider.sendPasswordResetOtp).toHaveBeenCalledWith(
+      'new-owner@bakery.local',
+      expect.stringMatching(/^\d{6}$/),
+      expect.objectContaining({ purpose: 'EMAIL_VERIFICATION' }),
+    );
+  });
 });

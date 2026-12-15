@@ -7,6 +7,7 @@ import {
   evaluateDisputeEligibility,
   OrderStatus,
   ReservationFeeConfig,
+  resolveOrderDisplayMeta,
 } from '@dezzlr/shared';
 import { Errors } from '../../common/errors';
 import { AppConfig } from '../../config/env';
@@ -25,6 +26,14 @@ function formatOrderNumber(): string {
   const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
   return `DZ-${datePart}-${rand}`;
+}
+
+function parseIstDateBoundary(dateStr: string | undefined, endOfDay: boolean): Date | null {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) return null;
+  const parsed = new Date(
+    `${dateStr.trim()}${endOfDay ? 'T23:59:59.999+05:30' : 'T00:00:00.000+05:30'}`,
+  );
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
 @Injectable()
@@ -550,12 +559,12 @@ export class ReservationsService {
 
     if (targetStatus === 'EXPIRED') {
       this.obs.inc('dezzlr_reservations_expired_total');
-      await this.notifications.create(
+      const expiryNotifId = await this.notifications.create(
         {
           userId: String(order.customer_id),
           type: 'RESERVATION_EXPIRED',
-          title: `Reservation ${order.order_number} expired`,
-          body: 'Reservation fee was not completed within the hold window; items returned to the store.',
+          title: `Order ${order.order_number} expired`,
+          body: 'Online payment was not completed within the 5-minute hold window, so items were returned to the store.',
           metadata: { orderId },
         },
         conn,
@@ -564,10 +573,11 @@ export class ReservationsService {
         {
           userId: String(order.customer_id),
           type: 'RESERVATION_EXPIRED',
-          title: `Reservation ${order.order_number} expired`,
-          body: 'Reservation fee was not completed in time and held food was released.',
+          title: `Order ${order.order_number} expired`,
+          body: 'Online payment was not completed within the 5-minute hold window, so items were returned to the store.',
           metadata: { orderId },
           dedupeKey: `notify:expired:${orderId}`,
+          notificationId: expiryNotifId,
         },
         conn,
       );
@@ -603,7 +613,7 @@ export class ReservationsService {
         'EXPIRED',
         'SYSTEM',
         null,
-        'Reservation fee hold TTL elapsed',
+        'Online payment hold window elapsed before checkout completed',
       );
       return res.released;
     });
@@ -635,7 +645,7 @@ export class ReservationsService {
           'CANCELLED',
           'CUSTOMER',
           customerId,
-          'Cancelled by customer prior to reservation fee payment',
+          'Cancelled by customer prior to online payment',
         );
         return { id: orderId, status: res.orderStatus, refundEligible: false };
       }
@@ -643,7 +653,7 @@ export class ReservationsService {
       if (order.status !== 'CONFIRMED') {
         throw Errors.conflict(
           'ORDER_CANNOT_CANCEL',
-          `Cannot cancel reservation in status ${order.status}`,
+          `Cannot cancel order in status ${order.status}`,
         );
       }
 
@@ -661,7 +671,7 @@ export class ReservationsService {
         'CUSTOMER',
         customerId,
         refundEligible
-          ? 'Cancelled by customer before cutoff window (reservation fee refundable)'
+          ? 'Cancelled by customer before cutoff window (full refund eligible)'
           : 'Cancelled by customer inside non-refundable cutoff window',
       );
 
@@ -788,14 +798,19 @@ export class ReservationsService {
         });
       }
 
-      await this.notifications.create(
+      const cancelNotifTitle = input.unsafeFood
+        ? `Order ${order.order_number} stopped for food safety`
+        : `Order ${order.order_number} cancelled by partner`;
+      const cancelNotifBody = wasPaid
+        ? `The store cancelled this order (${input.reason}). A full refund of your payment has been initiated automatically.`
+        : `The store cancelled this order (${input.reason}). No payment was charged.`;
+
+      const cancelNotifId = await this.notifications.create(
         {
           userId: String(order.customer_id),
           type: 'MERCHANT_CANCELLED_REFUND',
-          title: `Reservation ${order.order_number} cancelled by merchant`,
-          body: wasPaid
-            ? `Merchant cancelled (${input.reason}). Your Dezzlr reservation fee will be refunded automatically.`
-            : `Merchant cancelled (${input.reason}).`,
+          title: cancelNotifTitle,
+          body: cancelNotifBody,
           metadata: { orderId },
         },
         conn,
@@ -805,12 +820,11 @@ export class ReservationsService {
         {
           userId: String(order.customer_id),
           type: 'MERCHANT_CANCELLED_REFUND',
-          title: `Reservation ${order.order_number} cancelled by merchant`,
-          body: wasPaid
-            ? `Refund initiated for your reservation fee (${input.reason}).`
-            : input.reason,
+          title: cancelNotifTitle,
+          body: cancelNotifBody,
           metadata: { orderId },
           dedupeKey: `notify:m_cancel_cust:${orderId}`,
+          notificationId: cancelNotifId,
         },
         conn,
       );
@@ -834,6 +848,7 @@ export class ReservationsService {
       return {
         id: orderId,
         status: wasPaid ? 'REFUND_REQUIRED' : targetStatus,
+        displayStatus: targetStatus,
         refundQueued: wasPaid,
       };
     });
@@ -857,6 +872,12 @@ export class ReservationsService {
               od.id AS dispute_id, od.status AS dispute_row_status, od.kind AS dispute_kind,
               od.resolution AS dispute_resolution, od.description AS dispute_description,
               od.admin_note AS dispute_admin_note, od.created_at AS dispute_created_at, od.resolved_at AS dispute_resolved_at,
+              (SELECT oe.to_status
+               FROM order_events oe
+               WHERE oe.order_id = o.id
+                 AND oe.to_status IN ('MERCHANT_CANCELLED', 'FOOD_SAFETY_BLOCKED', 'CANCELLED')
+               ORDER BY oe.created_at DESC
+               LIMIT 1) AS origin_status,
               (SELECT COUNT(*) FROM reviews rv WHERE rv.order_id = o.id) AS has_review
        FROM orders o
        JOIN merchants m ON m.id = o.merchant_id
@@ -903,6 +924,12 @@ export class ReservationsService {
               od.id AS dispute_id, od.status AS dispute_row_status, od.kind AS dispute_kind,
               od.resolution AS dispute_resolution, od.description AS dispute_description,
               od.admin_note AS dispute_admin_note, od.created_at AS dispute_created_at, od.resolved_at AS dispute_resolved_at,
+              (SELECT oe.to_status
+               FROM order_events oe
+               WHERE oe.order_id = o.id
+                 AND oe.to_status IN ('MERCHANT_CANCELLED', 'FOOD_SAFETY_BLOCKED', 'CANCELLED')
+               ORDER BY oe.created_at DESC
+               LIMIT 1) AS origin_status,
               (SELECT COUNT(*) FROM reviews rv WHERE rv.order_id = o.id) AS has_review
        FROM orders o
        JOIN merchants m ON m.id = o.merchant_id
@@ -946,7 +973,13 @@ export class ReservationsService {
 
   async listMerchantOrders(
     user: AuthUser,
-    filters: { status?: string; locationId?: string; q?: string },
+    filters: {
+      status?: string;
+      locationId?: string;
+      q?: string;
+      fromDate?: string;
+      toDate?: string;
+    },
   ) {
     const merchantId = await this.merchants.resolveMerchantIdForUser(user);
     if (filters.locationId) {
@@ -972,17 +1005,48 @@ export class ReservationsService {
     }
 
     if (filters.status) {
-      where.push('o.status = ?');
-      params.push(filters.status);
+      const requested = filters.status
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
+      if (requested.length > 0) {
+        const originCandidates = requested.filter(
+          (s) =>
+            s === 'MERCHANT_CANCELLED' ||
+            s === 'FOOD_SAFETY_BLOCKED' ||
+            s === 'CANCELLED',
+        );
+        const statusPlaceholders = requested.map(() => '?').join(',');
+        if (originCandidates.length > 0) {
+          const originPlaceholders = originCandidates.map(() => '?').join(',');
+          where.push(
+            `(o.status IN (${statusPlaceholders}) OR (o.status IN ('REFUND_REQUIRED', 'REFUNDED') AND EXISTS (SELECT 1 FROM order_events oe WHERE oe.order_id = o.id AND oe.to_status IN (${originPlaceholders}))))`,
+          );
+          params.push(...requested, ...originCandidates);
+        } else {
+          where.push(`o.status IN (${statusPlaceholders})`);
+          params.push(...requested);
+        }
+      }
     }
     if (filters.locationId) {
       where.push('o.location_id = ?');
       params.push(filters.locationId);
     }
-    if (filters.q) {
-      const like = `%${filters.q}%`;
+    if (filters.q && filters.q.trim()) {
+      const like = `%${filters.q.trim()}%`;
       where.push('(o.order_number LIKE ? OR o.pickup_code LIKE ? OR u.full_name LIKE ?)');
       params.push(like, like, like);
+    }
+    const fromBoundary = parseIstDateBoundary(filters.fromDate, false);
+    if (fromBoundary) {
+      where.push('o.created_at >= ?');
+      params.push(fromBoundary);
+    }
+    const toBoundary = parseIstDateBoundary(filters.toDate, true);
+    if (toBoundary) {
+      where.push('o.created_at <= ?');
+      params.push(toBoundary);
     }
 
     const orders = await this.db.query<RowDataPacket[]>(
@@ -991,6 +1055,12 @@ export class ReservationsService {
               od.id AS dispute_id, od.status AS dispute_row_status, od.kind AS dispute_kind,
               od.resolution AS dispute_resolution, od.description AS dispute_description,
               od.admin_note AS dispute_admin_note, od.created_at AS dispute_created_at, od.resolved_at AS dispute_resolved_at,
+              (SELECT oe.to_status
+               FROM order_events oe
+               WHERE oe.order_id = o.id
+                 AND oe.to_status IN ('MERCHANT_CANCELLED', 'FOOD_SAFETY_BLOCKED', 'CANCELLED')
+               ORDER BY oe.created_at DESC
+               LIMIT 1) AS origin_status,
               u.full_name AS customer_name, u.phone AS customer_phone
        FROM orders o
        JOIN merchants m ON m.id = o.merchant_id
@@ -999,7 +1069,7 @@ export class ReservationsService {
        LEFT JOIN order_disputes od ON od.order_id = o.id
        WHERE ${where.join(' AND ')}
        ORDER BY o.created_at DESC
-       LIMIT 100`,
+       LIMIT 200`,
       params,
     );
 
@@ -1126,6 +1196,16 @@ export class ReservationsService {
       hasExistingDispute,
     });
 
+    const originStatus = o.origin_status ? String(o.origin_status) : null;
+    const displayMeta = resolveOrderDisplayMeta({
+      status,
+      originStatus,
+      paymentStatus: o.reservation_fee_payment_status
+        ? String(o.reservation_fee_payment_status)
+        : null,
+      refundedPaise: Number(o.refunded_paise ?? 0),
+    });
+
     return {
       id: String(o.id),
       orderNumber: String(o.order_number),
@@ -1145,6 +1225,11 @@ export class ReservationsService {
       city: o.city ? String(o.city) : '',
       pickupInstructions: String(o.pickup_instructions),
       status,
+      originStatus,
+      displayStatus: displayMeta.displayStatus,
+      displayStatusLabel: displayMeta.label,
+      refundBadge: displayMeta.refundBadge,
+      statusSummaryNote: displayMeta.summaryNote,
       reservationFeePaymentStatus: String(o.reservation_fee_payment_status ?? 'UNPAID'),
       merchantPaymentStatus: String(o.merchant_payment_status ?? 'UNPAID'),
       merchantConfirmedAmountPaise:

@@ -472,28 +472,51 @@ export class RefundsService {
     const orderNumber = String(order.order_number);
     const customerId = String(order.customer_id);
 
-    await this.notifications.create(
-      {
-        userId: customerId,
-        type: 'ORDER_REFUNDED',
-        title: `Refund processed (${orderNumber})`,
-        body: `Your refund of ${amountDisplay} has been processed (${String(lockedRefund.reason)}).`,
-        metadata: { orderId, refundId, amountPaise: refundAmount, kind },
-      },
-      conn,
+    const [existingCancelNotif] = await conn.query<RowDataPacket[]>(
+      `SELECT id FROM notifications
+       WHERE user_id = ?
+         AND type = 'MERCHANT_CANCELLED_REFUND'
+         AND JSON_UNQUOTE(JSON_EXTRACT(metadata_json, '$.orderId')) = ?
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [customerId, orderId],
     );
 
-    await this.notifications.enqueueNotifyUserJob(
-      {
-        userId: customerId,
-        type: 'ORDER_REFUNDED',
-        title: `Refund processed (${orderNumber})`,
-        body: `Your refund of ${amountDisplay} has been processed.`,
-        metadata: { orderId, refundId, amountPaise: refundAmount, kind },
-        dedupeKey: `notify:refunded:${refundId}`,
-      },
-      conn,
-    );
+    if (existingCancelNotif[0]?.id) {
+      await conn.execute(
+        `UPDATE notifications
+         SET body = ?, is_read = 0
+         WHERE id = ?`,
+        [
+          `The store cancelled this order. Your full refund of ${amountDisplay} has been processed automatically.`,
+          String(existingCancelNotif[0].id),
+        ],
+      );
+    } else {
+      const refundNotifId = await this.notifications.create(
+        {
+          userId: customerId,
+          type: 'ORDER_REFUNDED',
+          title: `Refund processed (${orderNumber})`,
+          body: `Your refund of ${amountDisplay} has been processed (${String(lockedRefund.reason)}).`,
+          metadata: { orderId, refundId, amountPaise: refundAmount, kind },
+        },
+        conn,
+      );
+
+      await this.notifications.enqueueNotifyUserJob(
+        {
+          userId: customerId,
+          type: 'ORDER_REFUNDED',
+          title: `Refund processed (${orderNumber})`,
+          body: `Your refund of ${amountDisplay} has been processed.`,
+          metadata: { orderId, refundId, amountPaise: refundAmount, kind },
+          dedupeKey: `notify:refunded:${refundId}`,
+          notificationId: refundNotifId,
+        },
+        conn,
+      );
+    }
 
     await this.audit.record(
       {

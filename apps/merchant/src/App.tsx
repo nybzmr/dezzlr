@@ -106,7 +106,9 @@ function MerchantShellInner() {
           curr &&
           (curr.user.emailVerified !== me.emailVerified ||
             curr.user.phoneVerified !== me.phoneVerified ||
-            curr.user.email !== me.email)
+            curr.user.email !== me.email ||
+            (curr.user.phone ?? null) !== (me.phone ?? null) ||
+            curr.user.hasPasswordSet !== me.hasPasswordSet)
         ) {
           setMerchantSession({
             ...curr,
@@ -114,7 +116,7 @@ function MerchantShellInner() {
               ...curr.user,
               email: me.email ?? curr.user.email,
               emailVerified: me.emailVerified,
-              phone: me.phone ?? curr.user.phone,
+              phone: me.phone ?? null,
               phoneVerified: me.phoneVerified,
               hasPasswordSet: me.hasPasswordSet,
             },

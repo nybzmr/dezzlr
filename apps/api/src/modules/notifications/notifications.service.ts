@@ -23,8 +23,25 @@ export class NotificationsService {
     },
     executor?: SqlExecutor,
   ): Promise<string> {
-    const id = crypto.randomUUID();
     const exec = executor ?? this.db.getPool();
+    const orderIdMeta =
+      typeof input.metadata?.orderId === 'string' ? input.metadata.orderId : null;
+    if (orderIdMeta) {
+      const [existing] = await exec.query<RowDataPacket[]>(
+        `SELECT id FROM notifications
+         WHERE user_id = ?
+           AND type = ?
+           AND JSON_UNQUOTE(JSON_EXTRACT(metadata_json, '$.orderId')) = ?
+           AND created_at >= DATE_SUB(NOW(3), INTERVAL 120 SECOND)
+         LIMIT 1`,
+        [input.userId, input.type, orderIdMeta],
+      );
+      if (existing[0]?.id) {
+        return String(existing[0].id);
+      }
+    }
+
+    const id = crypto.randomUUID();
     await exec.execute(
       `INSERT INTO notifications (id, user_id, type, title, body, metadata_json)
        VALUES (?, ?, ?, ?, ?, ?)`,
@@ -48,6 +65,7 @@ export class NotificationsService {
       body: string;
       metadata?: Record<string, unknown>;
       dedupeKey?: string;
+      notificationId?: string;
     },
     executor?: SqlExecutor,
   ): Promise<void> {
@@ -66,6 +84,7 @@ export class NotificationsService {
           title: input.title,
           body: input.body,
           metadata: input.metadata ?? {},
+          ...(input.notificationId ? { notificationId: input.notificationId } : {}),
         }),
       ],
     );
@@ -246,5 +265,13 @@ export class NotificationsService {
       [notificationId, userId],
     );
     return { id: notificationId, isRead: true };
+  }
+
+  async markAllRead(userId: string) {
+    await this.db.execute(
+      'UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_read = 0',
+      [userId],
+    );
+    return { markedAllRead: true };
   }
 }

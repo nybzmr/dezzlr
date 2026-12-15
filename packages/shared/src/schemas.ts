@@ -105,6 +105,26 @@ export const verifyEmailOtpSchema = z.object({
   otp: z.string().trim().regex(/^\d{6}$/, 'OTP must be 6 digits'),
 });
 
+export const requestEmailChangeOtpSchema = z.object({
+  email: z.string().trim().toLowerCase().email().max(190),
+  currentPassword: z.string().min(1).max(128).optional(),
+});
+
+export const confirmEmailChangeSchema = z.object({
+  email: z.string().trim().toLowerCase().email().max(190),
+  otp: z.string().trim().regex(/^\d{6}$/, 'OTP must be 6 digits'),
+});
+
+export const requestPhoneChangeOtpSchema = z.object({
+  phone: indianPhoneSchema,
+  currentPassword: z.string().min(1).max(128).optional(),
+});
+
+export const confirmPhoneChangeSchema = z.object({
+  phone: indianPhoneSchema,
+  otp: z.string().trim().regex(/^\d{6}$/, 'OTP must be 6 digits'),
+});
+
 function validateRecoveryTarget(
   channel: (typeof PASSWORD_RECOVERY_CHANNELS)[number],
   identifier: string,
@@ -213,6 +233,10 @@ export const createLocationSchema = z.object({
 
 export const FIXED_PICKUP_SLOT_MINUTES = 60;
 export const FIXED_PICKUP_SLOT_MS = FIXED_PICKUP_SLOT_MINUTES * 60 * 1000;
+export const PICKUP_SLOT_INTERVAL_MINUTES = 15;
+export const PICKUP_SLOT_INTERVAL_MS = PICKUP_SLOT_INTERVAL_MINUTES * 60 * 1000;
+export const MIN_PICKUP_SLOT_MINUTES = 15;
+export const MAX_PICKUP_SLOT_MINUTES = 12 * 60;
 
 export const imageUrlSchema = z
   .string()
@@ -232,7 +256,17 @@ export const imageUrlSchema = z
 export const slotStartTimeSchema = z
   .string()
   .trim()
-  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Slot start time must be HH:MM (24-hour IST)');
+  .regex(
+    /^([01]\d|2[0-3]):(00|15|30|45)$/,
+    'Pickup time must be in 15-minute intervals (HH:00, HH:15, HH:30, or HH:45 IST)',
+  );
+
+export const QUARTER_HOUR_TIMES: readonly string[] = Array.from({ length: 96 }, (_, idx) => {
+  const totalMins = idx * PICKUP_SLOT_INTERVAL_MINUTES;
+  const hh = String(Math.floor(totalMins / 60)).padStart(2, '0');
+  const mm = String(totalMins % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+});
 
 export const DEFAULT_STORE_PICKUP_SLOTS = [
   '17:00',
@@ -261,6 +295,34 @@ export interface GeneratedIstPickupSlot {
   isFuture: boolean;
 }
 
+export interface IstQuarterHourOption {
+  value: string;
+  label: string;
+  minutesFromMidnight: number;
+  iso: string;
+  isFuture: boolean;
+}
+
+export interface IstEndTimeOption {
+  durationMinutes: number;
+  endTimeLabel: string;
+  durationLabel: string;
+  label: string;
+  pickupStart: string;
+  pickupEnd: string;
+  rangeLabel: string;
+  isNextDay: boolean;
+}
+
+function parseIstDateBaseUtcMs(istDateStr: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(istDateStr.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  return Date.UTC(year, month - 1, day, 0, 0, 0, 0) - IST_OFFSET_MS;
+}
+
 function format12hClockFromMinutes(totalMinutes: number): string {
   const normalized = ((totalMinutes % 1440) + 1440) % 1440;
   const h24 = Math.floor(normalized / 60);
@@ -268,6 +330,22 @@ function format12hClockFromMinutes(totalMinutes: number): string {
   const suffix = h24 >= 12 ? 'pm' : 'am';
   const h12 = h24 % 12 || 12;
   return `${h12}:${String(mins).padStart(2, '0')} ${suffix}`;
+}
+
+export function formatIstClockLabel(hhMm: string): string {
+  const [hh, mm] = hhMm.split(':').map(Number);
+  if (hh === undefined || mm === undefined || !Number.isFinite(hh) || !Number.isFinite(mm)) {
+    return hhMm;
+  }
+  return `${format12hClockFromMinutes(hh * 60 + mm)} IST`;
+}
+
+export function formatSlotDurationLabel(minutes: number): string {
+  const hrs = Math.floor(minutes / 60);
+  const mins = minutes % 60;
+  if (hrs === 0) return `${mins} min`;
+  const hrWord = hrs === 1 ? '1 hr' : `${hrs} hrs`;
+  return mins === 0 ? hrWord : `${hrWord} ${mins} min`;
 }
 
 export function formatSlotTimeRangeLabel(startTime: string): string {
@@ -280,17 +358,112 @@ export function formatSlotTimeRangeLabel(startTime: string): string {
   return `${format12hClockFromMinutes(startMins)} – ${format12hClockFromMinutes(endMins)} IST`;
 }
 
+export function buildIstQuarterHourOptions(
+  istDateStr: string,
+  nowMs = Date.now(),
+): IstQuarterHourOption[] {
+  const baseUtcMidnight = parseIstDateBaseUtcMs(istDateStr);
+  if (baseUtcMidnight === null) return [];
+
+  return QUARTER_HOUR_TIMES.map((timeHm, idx) => {
+    const minutesFromMidnight = idx * PICKUP_SLOT_INTERVAL_MINUTES;
+    const utcMs = baseUtcMidnight + minutesFromMidnight * 60_000;
+    return {
+      value: timeHm,
+      label: formatIstClockLabel(timeHm),
+      minutesFromMidnight,
+      iso: new Date(utcMs).toISOString(),
+      isFuture: utcMs > nowMs,
+    };
+  });
+}
+
+export function buildIstEndTimeOptions(
+  istDateStr: string,
+  startHhMm: string,
+): IstEndTimeOption[] {
+  const baseUtcMidnight = parseIstDateBaseUtcMs(istDateStr);
+  if (baseUtcMidnight === null) return [];
+  if (!slotStartTimeSchema.safeParse(startHhMm).success) return [];
+
+  const [hh, mm] = startHhMm.split(':').map(Number);
+  const startMins = hh! * 60 + mm!;
+  const startMs = baseUtcMidnight + startMins * 60_000;
+  const pickupStart = new Date(startMs).toISOString();
+  const startClock = format12hClockFromMinutes(startMins);
+
+  const options: IstEndTimeOption[] = [];
+  for (
+    let durationMinutes = MIN_PICKUP_SLOT_MINUTES;
+    durationMinutes <= MAX_PICKUP_SLOT_MINUTES;
+    durationMinutes += PICKUP_SLOT_INTERVAL_MINUTES
+  ) {
+    const endMins = startMins + durationMinutes;
+    const isNextDay = endMins >= 1440;
+    const endClock = format12hClockFromMinutes(endMins);
+    const endTimeLabel = `${endClock}${isNextDay ? ' (+1 day)' : ''} IST`;
+    const durationLabel = formatSlotDurationLabel(durationMinutes);
+    const pickupEnd = new Date(startMs + durationMinutes * 60_000).toISOString();
+    options.push({
+      durationMinutes,
+      endTimeLabel,
+      durationLabel,
+      label: `${endTimeLabel} (${durationLabel})`,
+      pickupStart,
+      pickupEnd,
+      rangeLabel: `${startClock} – ${endClock}${isNextDay ? ' (+1 day)' : ''} IST`,
+      isNextDay,
+    });
+  }
+  return options;
+}
+
+export function extractIstSlotSelectionFromIso(
+  pickupStartIso: string,
+  pickupEndIso: string,
+): {
+  dateKey: string;
+  startTime: string;
+  durationMinutes: number;
+} | null {
+  const startMs = Date.parse(pickupStartIso);
+  const endMs = Date.parse(pickupEndIso);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+    return null;
+  }
+  const snappedStartMs =
+    Math.round(startMs / PICKUP_SLOT_INTERVAL_MS) * PICKUP_SLOT_INTERVAL_MS;
+  const istStart = new Date(snappedStartMs + IST_OFFSET_MS);
+  const y = istStart.getUTCFullYear();
+  const m = String(istStart.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(istStart.getUTCDate()).padStart(2, '0');
+  const hh = String(istStart.getUTCHours()).padStart(2, '0');
+  const mm = String(istStart.getUTCMinutes()).padStart(2, '0');
+
+  const rawDurationMins = Math.round((endMs - startMs) / 60_000);
+  const snappedDuration = Math.max(
+    MIN_PICKUP_SLOT_MINUTES,
+    Math.min(
+      MAX_PICKUP_SLOT_MINUTES,
+      Math.round(rawDurationMins / PICKUP_SLOT_INTERVAL_MINUTES) *
+        PICKUP_SLOT_INTERVAL_MINUTES,
+    ),
+  );
+
+  return {
+    dateKey: `${y}-${m}-${d}`,
+    startTime: `${hh}:${mm}`,
+    durationMinutes: snappedDuration,
+  };
+}
+
 export function buildIstPickupSlotsForDate(
   istDateStr: string,
   startTimes: readonly string[] = DEFAULT_STORE_PICKUP_SLOTS,
   nowMs = Date.now(),
 ): GeneratedIstPickupSlot[] {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(istDateStr.trim());
-  if (!match) return [];
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const baseUtcMidnight = Date.UTC(year, month - 1, day, 0, 0, 0, 0) - IST_OFFSET_MS;
+  const baseUtcMidnight = parseIstDateBaseUtcMs(istDateStr);
+  if (baseUtcMidnight === null) return [];
 
   const uniqueTimes = [...new Set(startTimes)]
     .filter((t) => slotStartTimeSchema.safeParse(t).success)
@@ -353,11 +526,19 @@ export function validatePickupSlot(
       path: 'pickupEnd',
       message: 'pickupEnd must be after pickupStart',
     });
-  } else if (endMs - startMs !== FIXED_PICKUP_SLOT_MS) {
-    issues.push({
-      path: 'pickupEnd',
-      message: `Pickup slot must be a fixed ${FIXED_PICKUP_SLOT_MINUTES}-minute (1-hour) window`,
-    });
+  } else {
+    const durationMs = endMs - startMs;
+    if (
+      durationMs < MIN_PICKUP_SLOT_MINUTES * 60_000 ||
+      durationMs > MAX_PICKUP_SLOT_MINUTES * 60_000 ||
+      durationMs % PICKUP_SLOT_INTERVAL_MS !== 0
+    ) {
+      issues.push({
+        path: 'pickupEnd',
+        message:
+          'Pickup window duration must be in 15-minute intervals (between 15 minutes and 12 hours)',
+      });
+    }
   }
   return issues;
 }
@@ -679,6 +860,7 @@ export const updateProductSchema = z
 export const createListingSchema = z
   .object({
     productId: z.string().uuid().optional(),
+    replacesListingId: z.string().uuid().optional(),
     locationId: z.string().uuid(),
     title: baseProductShape.title.optional(),
     description: baseProductShape.description.optional(),
@@ -1037,6 +1219,10 @@ export type RequestPasswordOtpInput = z.infer<typeof requestPasswordOtpSchema>;
 export type VerifyPasswordOtpInput = z.infer<typeof verifyPasswordOtpSchema>;
 export type RequestEmailOtpInput = z.infer<typeof requestEmailOtpSchema>;
 export type VerifyEmailOtpInput = z.infer<typeof verifyEmailOtpSchema>;
+export type RequestEmailChangeOtpInput = z.infer<typeof requestEmailChangeOtpSchema>;
+export type ConfirmEmailChangeInput = z.infer<typeof confirmEmailChangeSchema>;
+export type RequestPhoneChangeOtpInput = z.infer<typeof requestPhoneChangeOtpSchema>;
+export type ConfirmPhoneChangeInput = z.infer<typeof confirmPhoneChangeSchema>;
 export type RequestChangePasswordOtpInput = z.infer<typeof requestChangePasswordOtpSchema>;
 export type GooglePasswordRecoveryInput = z.infer<typeof googlePasswordRecoverySchema>;
 export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;

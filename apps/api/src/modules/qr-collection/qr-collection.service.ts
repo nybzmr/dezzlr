@@ -279,7 +279,7 @@ export class QrCollectionService {
       if (order.reservation_fee_payment_status !== 'PAID') {
         throw Errors.conflict(
           'RESERVATION_FEE_UNPAID',
-          'Reservation fee must be verified PAID before collection',
+          'Order payment must be verified PAID before collection',
         );
       }
 
@@ -347,7 +347,7 @@ export class QrCollectionService {
         ],
       );
 
-      await this.notifications.create(
+      const collectedNotifId = await this.notifications.create(
         {
           userId: String(order.customer_id),
           type: 'ORDER_COLLECTED',
@@ -366,6 +366,7 @@ export class QrCollectionService {
           body: 'Thanks for rescuing surplus food! Share a quick review in your order history.',
           metadata: { orderId: order.id },
           dedupeKey: `notify:collected:${order.id}`,
+          notificationId: collectedNotifId,
         },
         conn,
       );

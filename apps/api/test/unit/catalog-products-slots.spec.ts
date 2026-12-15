@@ -177,11 +177,11 @@ describe('Products separation, 1h pickup slots, archiving, and food-safety consi
     ).rejects.toThrow('Cannot publish a listing from an archived product');
   });
 
-  test('createListing rejects non-1-hour slots and past pickupStart', async () => {
+  test('createListing rejects non-15-minute interval windows and past pickupStart while accepting 30/45/90-min windows', async () => {
     const svc = makeCatalogService({ query: jest.fn(), withTransaction: jest.fn() });
     const now = Date.now();
 
-    // 45-min slot rejected
+    // Non-15-minute window (43 min) rejected
     await expect(
       svc.createListing(merchantUser, {
         productId: 'prod-1',
@@ -191,14 +191,14 @@ describe('Products separation, 1h pickup slots, archiving, and food-safety consi
         totalQty: 4,
         maxPerOrder: 2,
         pickupStart: new Date(now + 3_600_000).toISOString(),
-        pickupEnd: new Date(now + 3_600_000 + 45 * 60_000).toISOString(),
+        pickupEnd: new Date(now + 3_600_000 + 43 * 60_000).toISOString(),
         preparedAt: new Date(now - 60_000).toISOString(),
         bestBefore: new Date(now + 10_800_000).toISOString(),
         publishImmediately: true,
       }),
-    ).rejects.toThrow('fixed 60-minute (1-hour) window');
+    ).rejects.toThrow('15-minute intervals');
 
-    // Past 1-hour slot rejected
+    // Past 45-min slot rejected
     await expect(
       svc.createListing(merchantUser, {
         productId: 'prod-1',
@@ -208,12 +208,46 @@ describe('Products separation, 1h pickup slots, archiving, and food-safety consi
         totalQty: 4,
         maxPerOrder: 2,
         pickupStart: new Date(now - 600_000).toISOString(),
-        pickupEnd: new Date(now + 3_000_000).toISOString(),
+        pickupEnd: new Date(now + 2_100_000).toISOString(),
         preparedAt: new Date(now - 3_600_000).toISOString(),
         bestBefore: new Date(now + 10_800_000).toISOString(),
         publishImmediately: true,
       }),
     ).rejects.toThrow('future');
+
+    // Custom 45-minute window in future succeeds cleanly
+    const connExecute = jest.fn().mockResolvedValue([{ affectedRows: 1 }]);
+    const customStart = new Date(now + 3_600_000);
+    const customEnd = new Date(customStart.getTime() + 45 * 60_000);
+    const customRow = makeListingRow({ pickup_start: customStart, pickup_end: customEnd });
+    const svcValid45 = makeCatalogService({
+      query: jest.fn().mockResolvedValueOnce([
+        { verification_status: 'VERIFIED', fssai_status: 'VERIFIED', fssai_valid_until: null },
+      ]),
+      withTransaction: jest.fn((fn: (c: unknown) => Promise<unknown>) =>
+        fn({
+          query: jest
+            .fn()
+            .mockResolvedValueOnce([[makeProductRow()]])
+            .mockResolvedValueOnce([[customRow]]),
+          execute: connExecute,
+        }),
+      ),
+    });
+    const created45 = await svcValid45.createListing(merchantUser, {
+      productId: 'prod-1',
+      locationId: 'loc-1',
+      originalPricePaise: 30000,
+      discountedPricePaise: 15000,
+      totalQty: 4,
+      maxPerOrder: 2,
+      pickupStart: customStart.toISOString(),
+      pickupEnd: customEnd.toISOString(),
+      preparedAt: new Date(now - 60_000).toISOString(),
+      bestBefore: new Date(now + 10_800_000).toISOString(),
+      publishImmediately: true,
+    });
+    expect(created45.id).toBe('listing-1');
   });
 
   test('updateListing locks slot once CONFIRMED order exists, blocks qty < reserved, allows non-slot edits', async () => {
@@ -511,5 +545,89 @@ describe('Products separation, 1h pickup slots, archiving, and food-safety consi
     expect(detail.items[0]?.imageUrl).toBe('/assets/original-photo.svg');
     expect(detail.items[0]?.pickupStart).toBe(snapSlotStart.toISOString());
     expect(detail.items[0]?.pickupEnd).toBe(snapSlotEnd.toISOString());
+  });
+
+  test('republishing an expired listing updates in place when unreferenced by orders and auto-archives when orders exist', async () => {
+    const expiredSource = makeListingRow({ id: 'listing-exp-1', status: 'EXPIRED' });
+    const productRow = makeProductRow();
+    const updatedLive = makeListingRow({ id: 'listing-exp-1', status: 'ACTIVE', total_qty: 10, available_qty: 10 });
+    const slotStart = new Date(Date.now() + 2 * 3600_000);
+    const slotEnd = new Date(slotStart.getTime() + 3600_000);
+
+    // 1) Zero historical orders -> updates the expired listing row IN PLACE (zero duplicate insert)
+    const connExecute1 = jest.fn().mockResolvedValue([{ affectedRows: 1 }]);
+    const connQuery1 = jest
+      .fn()
+      .mockResolvedValueOnce([[expiredSource]]) // FOR UPDATE on source
+      .mockResolvedValueOnce([[{ cnt: 0 }]]) // active holds/orders check
+      .mockResolvedValueOnce([[{ cnt: 0 }]]) // order_items count = 0
+      .mockResolvedValueOnce([[productRow]]) // product lookup
+      .mockResolvedValueOnce([[updatedLive]]); // re-read updated listing
+
+    const svc1 = makeCatalogService({
+      query: jest.fn().mockResolvedValueOnce([
+        { verification_status: 'VERIFIED', fssai_status: 'VERIFIED', fssai_valid_until: null },
+      ]),
+      withTransaction: jest.fn((fn: (c: unknown) => Promise<unknown>) =>
+        fn({ query: connQuery1, execute: connExecute1 }),
+      ),
+    });
+
+    const inPlaceResult = await svc1.createListing(merchantUser, {
+      productId: 'prod-1',
+      replacesListingId: 'listing-exp-1',
+      locationId: 'loc-1',
+      originalPricePaise: 32000,
+      discountedPricePaise: 16000,
+      totalQty: 10,
+      maxPerOrder: 3,
+      pickupStart: slotStart.toISOString(),
+      pickupEnd: slotEnd.toISOString(),
+      preparedAt: new Date(Date.now() - 1800_000).toISOString(),
+      bestBefore: new Date(slotEnd.getTime() + 3600_000).toISOString(),
+      publishImmediately: true,
+    });
+    expect(inPlaceResult.id).toBe('listing-exp-1');
+    expect(String(connExecute1.mock.calls[0]?.[0])).toContain('UPDATE food_listings');
+    expect(String(connExecute1.mock.calls[0]?.[0])).not.toContain('INSERT INTO food_listings');
+
+    // 2) Historical orders exist -> inserts fresh ACTIVE row AND auto-archives old expired listing
+    const freshLive = makeListingRow({ id: 'listing-new-2', status: 'ACTIVE' });
+    const connExecute2 = jest.fn().mockResolvedValue([{ affectedRows: 1 }]);
+    const connQuery2 = jest
+      .fn()
+      .mockResolvedValueOnce([[expiredSource]])
+      .mockResolvedValueOnce([[{ cnt: 0 }]])
+      .mockResolvedValueOnce([[{ cnt: 2 }]]) // 2 historical order_items
+      .mockResolvedValueOnce([[productRow]])
+      .mockResolvedValueOnce([[freshLive]]);
+
+    const svc2 = makeCatalogService({
+      query: jest.fn().mockResolvedValueOnce([
+        { verification_status: 'VERIFIED', fssai_status: 'VERIFIED', fssai_valid_until: null },
+      ]),
+      withTransaction: jest.fn((fn: (c: unknown) => Promise<unknown>) =>
+        fn({ query: connQuery2, execute: connExecute2 }),
+      ),
+    });
+
+    const replacedResult = await svc2.createListing(merchantUser, {
+      productId: 'prod-1',
+      replacesListingId: 'listing-exp-1',
+      locationId: 'loc-1',
+      originalPricePaise: 32000,
+      discountedPricePaise: 16000,
+      totalQty: 6,
+      maxPerOrder: 3,
+      pickupStart: slotStart.toISOString(),
+      pickupEnd: slotEnd.toISOString(),
+      preparedAt: new Date(Date.now() - 1800_000).toISOString(),
+      bestBefore: new Date(slotEnd.getTime() + 3600_000).toISOString(),
+      publishImmediately: true,
+    });
+    expect(replacedResult.id).toBe('listing-new-2');
+    const sqlStatements = connExecute2.mock.calls.map((c) => String(c[0]));
+    expect(sqlStatements.some((s) => s.includes('INSERT INTO food_listings'))).toBe(true);
+    expect(sqlStatements.some((s) => s.includes('SET archived_at = NOW(3)'))).toBe(true);
   });
 });

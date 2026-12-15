@@ -26,8 +26,10 @@ import { ApiError, apiFetch, CustomerOrder } from '../lib/api';
 
 interface InboxNotification {
   id: string;
+  type?: string;
   title: string;
   body: string;
+  metadata?: Record<string, unknown> | null;
   isRead: boolean;
   createdAt: string;
 }
@@ -155,7 +157,56 @@ export function InboxSupportPage() {
     }
   };
 
+  const [notifFilter, setNotifFilter] = useState<'ALL' | 'UNREAD'>('ALL');
+  const [showAllNotifs, setShowAllNotifs] = useState(false);
+
   const unreadCount = notifications.filter((n) => !n.isRead).length;
+
+  const markAllNotificationsRead = async () => {
+    try {
+      await apiFetch('/notifications/read-all', { method: 'PATCH', body: '{}' });
+      setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+      await refreshUnreadCount();
+    } catch {
+      // Ignore transient mark-all-read failure
+    }
+  };
+
+  // Deduplicate legacy redundant/twin notifications per order so the inbox stays calm and clear
+  const cleanNotifications = (() => {
+    const seen = new Set<string>();
+    const result: InboxNotification[] = [];
+    for (const item of notifications) {
+      const meta = item.metadata as { orderId?: string } | null | undefined;
+      const orderId =
+        meta?.orderId
+          ? String(meta.orderId)
+          : (item.title.match(/DZ-\d{8}-[A-Z0-9]+/)?.[0] ?? '');
+      const notifType = String(item.type || item.title.replace(/DZ-\d{8}-[A-Z0-9]+/, '').trim());
+      const groupKey = orderId
+        ? notifType === 'MERCHANT_CANCELLED_REFUND' || notifType === 'ORDER_REFUNDED'
+          ? `${orderId}:CANCEL_REFUND`
+          : `${orderId}:${notifType}`
+        : `single:${item.id}`;
+      if (seen.has(groupKey)) continue;
+      seen.add(groupKey);
+      const normalizedTitle = item.title.replace(/^Reservation\s+/, 'Order ');
+      const normalizedBody = item.body
+        .replace(/Reservation fee was not completed/gi, 'Online payment was not completed')
+        .replace(/Your Dezzlr reservation fee will be refunded automatically\.?/gi, 'Your full online payment is refunded automatically.')
+        .replace(/Refund initiated for your reservation fee/gi, 'Full refund initiated');
+      result.push({
+        ...item,
+        title: normalizedTitle,
+        body: normalizedBody,
+      });
+    }
+    return notifFilter === 'UNREAD' ? result.filter((n) => !n.isRead) : result;
+  })();
+
+  const displayedNotifications = showAllNotifs
+    ? cleanNotifications
+    : cleanNotifications.slice(0, 8);
 
   return (
     <div className="space-y-6">
@@ -371,31 +422,65 @@ export function InboxSupportPage() {
             <>
               {/* Notifications */}
               <div className="rounded-3xl border border-[#E6DFD1] bg-white p-5 shadow-xs">
-                <div className="mb-3 flex items-center justify-between">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Bell className="h-4 w-4 text-[#0B5D3B]" />
                     <h2 className="text-base font-extrabold text-[#18221D]">
-                      Updates & Counter Alerts
+                      Order & Store Updates
                     </h2>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void loadData()}
-                    disabled={loading}
-                    className="rounded-full bg-[#FBF9F4] px-3 py-1 text-[11px] font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
-                  >
-                    Refresh
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setNotifFilter('ALL')}
+                      className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
+                        notifFilter === 'ALL'
+                          ? 'bg-[#0B5D3B] text-white'
+                          : 'bg-[#FBF9F4] text-[#5E6B63]'
+                      }`}
+                    >
+                      All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNotifFilter('UNREAD')}
+                      className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
+                        notifFilter === 'UNREAD'
+                          ? 'bg-[#0B5D3B] text-white'
+                          : 'bg-[#FBF9F4] text-[#5E6B63]'
+                      }`}
+                    >
+                      Unread ({unreadCount})
+                    </button>
+                    {unreadCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void markAllNotificationsRead()}
+                        className="rounded-full border border-[#CBE2D2] bg-white px-2.5 py-1 text-[11px] font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
+                      >
+                        Mark all read
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void loadData()}
+                      disabled={loading}
+                      className="rounded-full bg-[#FBF9F4] px-3 py-1 text-[11px] font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
+                    >
+                      Refresh
+                    </button>
+                  </div>
                 </div>
 
-                {notifications.length === 0 ? (
+                {displayedNotifications.length === 0 ? (
                   <p className="rounded-2xl bg-[#FBF9F4] p-4 text-xs text-[#5E6B63]">
-                    No notifications yet. Follow a bakery with the bell icon on Tonight to
-                    hear when fresh batches go live!
+                    {notifFilter === 'UNREAD'
+                      ? 'All caught up — no unread updates.'
+                      : 'No notifications yet. Follow a store with the bell icon on Discover to hear when fresh items go live.'}
                   </p>
                 ) : (
                   <div className="space-y-2.5">
-                    {notifications.map((notif) => (
+                    {displayedNotifications.map((notif) => (
                       <div
                         key={notif.id}
                         className={`flex items-start justify-between gap-3 rounded-2xl border p-3.5 ${
@@ -431,6 +516,17 @@ export function InboxSupportPage() {
                         )}
                       </div>
                     ))}
+                    {cleanNotifications.length > 8 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllNotifs((prev) => !prev)}
+                        className="w-full rounded-xl border border-[#EFE8DA] bg-[#FAF7F2] py-2 text-xs font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
+                      >
+                        {showAllNotifs
+                          ? 'Show fewer updates'
+                          : `Show ${cleanNotifications.length - 8} earlier updates`}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

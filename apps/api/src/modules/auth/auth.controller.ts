@@ -15,6 +15,8 @@ import { Request, Response } from 'express';
 import { z } from 'zod';
 import {
   changePasswordSchema,
+  confirmEmailChangeSchema,
+  confirmPhoneChangeSchema,
   googlePasswordRecoverySchema,
   googleSignInSchema,
   loginSchema,
@@ -22,8 +24,10 @@ import {
   registerCustomerSchema,
   registerMerchantSchema,
   requestChangePasswordOtpSchema,
+  requestEmailChangeOtpSchema,
   requestEmailOtpSchema,
   requestPasswordOtpSchema,
+  requestPhoneChangeOtpSchema,
   requestPhoneOtpSchema,
   resetPasswordSchema,
   SUPPORTED_LOCALES,
@@ -194,6 +198,38 @@ export class AuthController {
       ip: req.ip,
       requestId: req.requestId,
     });
+  }
+
+  @ApiBearerAuth()
+  @HttpCode(200)
+  @Post('email/change/request-otp')
+  requestEmailChangeOtp(
+    @CurrentUser() user: AuthUser,
+    @Body(new ZodValidationPipe(requestEmailChangeOtpSchema))
+    body: z.infer<typeof requestEmailChangeOtpSchema>,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.authService.requestEmailChangeOtp(user.id, body, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+  }
+
+  @ApiBearerAuth()
+  @HttpCode(200)
+  @Post('email/change/confirm')
+  async confirmEmailChange(
+    @CurrentUser() user: AuthUser,
+    @Body(new ZodValidationPipe(confirmEmailChangeSchema))
+    body: z.infer<typeof confirmEmailChangeSchema>,
+    @Req() req: RequestWithContext,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const tokens = await this.authService.confirmEmailChange(user.id, body, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+    return this.formatAuthResponse(req, res, tokens);
   }
 
   @Public()
@@ -371,6 +407,36 @@ export class AuthController {
     body: z.infer<typeof verifyPhoneOtpSchema>,
   ) {
     return this.authService.verifyPhoneOtp(user.id, body.phone, body.otp);
+  }
+
+  @ApiBearerAuth()
+  @HttpCode(200)
+  @Post('phone/change/request-otp')
+  requestPhoneChangeOtp(
+    @CurrentUser() user: AuthUser,
+    @Body(new ZodValidationPipe(requestPhoneChangeOtpSchema))
+    body: z.infer<typeof requestPhoneChangeOtpSchema>,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.authService.requestPhoneChangeOtp(user.id, body, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+  }
+
+  @ApiBearerAuth()
+  @HttpCode(200)
+  @Post('phone/change/confirm')
+  confirmPhoneChange(
+    @CurrentUser() user: AuthUser,
+    @Body(new ZodValidationPipe(confirmPhoneChangeSchema))
+    body: z.infer<typeof confirmPhoneChangeSchema>,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.authService.confirmPhoneChange(user.id, body, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
   }
 
   @ApiBearerAuth()

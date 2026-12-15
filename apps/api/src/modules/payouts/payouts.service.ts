@@ -25,6 +25,14 @@ export interface CreatePayableInput {
   now?: Date;
 }
 
+function parseIstDateBoundary(dateStr: string | undefined, endOfDay: boolean): Date | null {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) return null;
+  const parsed = new Date(
+    `${dateStr.trim()}${endOfDay ? 'T23:59:59.999+05:30' : 'T00:00:00.000+05:30'}`,
+  );
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
 function formatPaiseToRupeesString(paise: number): string {
   const sign = paise < 0 ? '-' : '';
   const abs = Math.abs(paise);
@@ -501,9 +509,47 @@ export class PayoutsService {
     });
   }
 
-  async getMerchantPayouts(user: AuthUser) {
+  async getMerchantPayouts(
+    user: AuthUser,
+    filters?: {
+      status?: string;
+      q?: string;
+      fromDate?: string;
+      toDate?: string;
+    },
+  ) {
     const merchantId = await this.merchants.resolveMerchantIdForUser(user);
     await this.ensureElapsedPayablesPromoted();
+
+    const lineWhere: string[] = ['mp.merchant_id = ?'];
+    const lineParams: unknown[] = [merchantId];
+
+    if (filters?.status) {
+      const requested = filters.status
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
+      if (requested.length > 0) {
+        const placeholders = requested.map(() => '?').join(',');
+        lineWhere.push(`mp.status IN (${placeholders})`);
+        lineParams.push(...requested);
+      }
+    }
+    if (filters?.q && filters.q.trim()) {
+      const like = `%${filters.q.trim()}%`;
+      lineWhere.push('(o.order_number LIKE ? OR COALESCE(pbi.utr, \'\') LIKE ? OR mp.id LIKE ?)');
+      lineParams.push(like, like, like);
+    }
+    const fromBoundary = parseIstDateBoundary(filters?.fromDate, false);
+    if (fromBoundary) {
+      lineWhere.push('mp.created_at >= ?');
+      lineParams.push(fromBoundary);
+    }
+    const toBoundary = parseIstDateBoundary(filters?.toDate, true);
+    if (toBoundary) {
+      lineWhere.push('mp.created_at <= ?');
+      lineParams.push(toBoundary);
+    }
 
     const [sumRows, lineRows, accountRows] = await Promise.all([
       this.db.query<RowDataPacket[]>(
@@ -521,10 +567,10 @@ export class PayoutsService {
          JOIN orders o ON o.id = mp.order_id
          LEFT JOIN payout_batch_items pbi
            ON pbi.batch_id = mp.batch_id AND pbi.merchant_id = mp.merchant_id
-         WHERE mp.merchant_id = ?
+         WHERE ${lineWhere.join(' AND ')}
          ORDER BY mp.created_at DESC
          LIMIT 200`,
-        [merchantId],
+        lineParams,
       ),
       this.db.query<RowDataPacket[]>(
         `SELECT verified_at, account_holder_name, upi_vpa, bank_ifsc, bank_account_last4,

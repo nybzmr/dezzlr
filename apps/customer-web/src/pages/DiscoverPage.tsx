@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   ALLERGENS,
+  buildGoogleMapsDirectionsUrl,
   DIETARY_TYPES,
   formatAllergenLabel,
   formatDietaryTypeLabel,
@@ -160,7 +161,19 @@ function StorePinsMap({
               </div>
 
               <a
-                href={`https://www.google.com/maps/search/?api=1&query=${activeStore.lat},${activeStore.lng}`}
+                href={
+                  buildGoogleMapsDirectionsUrl({
+                    lat: activeStore.lat,
+                    lng: activeStore.lng,
+                    addressQuery: [
+                      activeStore.businessName,
+                      activeStore.locationName,
+                      activeStore.neighborhood,
+                    ]
+                      .filter(Boolean)
+                      .join(', '),
+                  }) ?? '#'
+                }
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#0B5D3B]/30 bg-[#E3F2EA] px-3 py-1.5 text-[11px] font-bold text-[#0B5D3B]"

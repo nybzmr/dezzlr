@@ -11,12 +11,12 @@ import {
   Store,
 } from 'lucide-react';
 import {
+  buildGoogleMapsDirectionsUrl,
   DIETARY_TYPES,
   formatDietaryTypeLabel,
   formatInr,
   formatIstDate,
   formatListingCategoryLabel,
-  formatSlotTimeRangeLabel,
 } from '@dezzlr/shared';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { DietaryBadge } from '../components/DietaryBadge';
@@ -115,6 +115,19 @@ export function StoreDetailPage() {
 
   const { store, location, otherLocations, reviews } = storefront;
   const fav = isFavorited(location.id);
+  const directionsHref =
+    buildGoogleMapsDirectionsUrl({
+      lat: location.lat,
+      lng: location.lng,
+      addressQuery: [
+        store.businessName,
+        location.addressLine1,
+        location.neighborhood,
+        location.city,
+      ]
+        .filter(Boolean)
+        .join(', '),
+    }) ?? '#';
 
   return (
     <div className="space-y-6 px-4 pt-4 md:px-0 md:pt-0">
@@ -208,12 +221,14 @@ export function StoreDetailPage() {
               )}
 
               <a
-                href={`https://www.google.com/maps/search/?api=1&query=${location.lat},${location.lng}`}
+                href={directionsHref}
                 target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 rounded-2xl border border-[#0B5D3B]/30 bg-[#E3F2EA] px-3.5 py-2 text-xs font-bold text-[#0B5D3B]"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-2xl border border-[#0B5D3B]/30 bg-[#E3F2EA] px-3.5 py-2 text-xs font-bold text-[#0B5D3B] hover:bg-[#D1EADF]"
               >
-                Directions <ExternalLink className="h-3.5 w-3.5" />
+                <MapPin className="h-3.5 w-3.5" />
+                Directions
+                <ExternalLink className="h-3.5 w-3.5" />
               </a>
             </div>
           </div>
@@ -222,20 +237,6 @@ export function StoreDetailPage() {
             <p className="max-w-3xl text-sm leading-relaxed text-[#38443E]">
               {store.publicDescription}
             </p>
-          )}
-
-          {location.pickupSlots.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2 border-t border-[#EFEAE0] pt-3 text-xs">
-              <span className="font-bold text-[#18221D]">Pickup slots:</span>
-              {location.pickupSlots.map((s) => (
-                <span
-                  key={s}
-                  className="rounded-full bg-[#FAF7F0] px-2.5 py-1 text-[11px] font-semibold text-[#18221D]"
-                >
-                  {formatSlotTimeRangeLabel(s)}
-                </span>
-              ))}
-            </div>
           )}
 
           {otherLocations.length > 1 && (

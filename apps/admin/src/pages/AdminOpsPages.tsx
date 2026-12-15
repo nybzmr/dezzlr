@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   formatInr,
   formatIncidentSeverityLabel,
@@ -15,6 +15,7 @@ import {
   formatTicketStatusLabel,
   LISTING_TYPE_LABELS,
   ListingType,
+  ORDER_FILTER_OPTIONS,
 } from '@dezzlr/shared';
 import { ActionDialog, ConfirmDialog } from '@dezzlr/shared-ui';
 import { ApiError, apiFetch } from '../lib/api';
@@ -198,6 +199,50 @@ export function AdminOrdersView({
 }) {
   const [refundTarget, setRefundTarget] = useState<any | null>(null);
   const [busy, setBusy] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [showStatusGuide, setShowStatusGuide] = useState(false);
+
+  const filteredOrders = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const statuses = statusFilter
+      ? statusFilter.split(',').map((s) => s.trim().toUpperCase())
+      : [];
+
+    return orders.filter((o) => {
+      if (q) {
+        const matches =
+          String(o.orderNumber || '').toLowerCase().includes(q) ||
+          String(o.customerName || '').toLowerCase().includes(q) ||
+          String(o.customerEmail || '').toLowerCase().includes(q) ||
+          String(o.businessName || '').toLowerCase().includes(q);
+        if (!matches) return false;
+      }
+
+      if (statuses.length > 0) {
+        const raw = String(o.status || '').toUpperCase();
+        const origin = o.originStatus ? String(o.originStatus).toUpperCase() : '';
+        const matchesStatus =
+          statuses.includes(raw) ||
+          ((raw === 'REFUNDED' || raw === 'REFUND_REQUIRED') &&
+            Boolean(origin) &&
+            statuses.includes(origin));
+        if (!matchesStatus) return false;
+      }
+
+      if (fromDate || toDate) {
+        const istDay = new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Kolkata',
+        }).format(new Date(o.createdAt));
+        if (fromDate && istDay < fromDate) return false;
+        if (toDate && istDay > toDate) return false;
+      }
+
+      return true;
+    });
+  }, [orders, searchQuery, statusFilter, fromDate, toDate]);
 
   const submitRefund = async (reason: string) => {
     if (!refundTarget) return;
@@ -219,19 +264,96 @@ export function AdminOrdersView({
 
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-xl font-extrabold tracking-tight text-[#18221D]">
-          Orders & Refunds
-        </h1>
-        <p className="text-xs text-stone-600">
-          Monitor customer orders, confirmed IST pickup windows, receipts, and process support refunds.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-extrabold tracking-tight text-[#18221D]">
+            Orders & Refunds
+          </h1>
+          <p className="text-xs text-stone-600">
+            Monitor customer orders, confirmed IST pickup windows, receipts, and process support refunds.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowStatusGuide((prev) => !prev)}
+          className="rounded-full border border-[#D8D0C2] bg-white px-3 py-1 text-xs font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
+        >
+          {showStatusGuide ? 'Hide status guide' : 'Status guide'}
+        </button>
+      </div>
+
+      {showStatusGuide && (
+        <div className="grid gap-2 rounded-2xl border border-[#E4DDD0] bg-[#FAF7F2] p-3.5 text-xs sm:grid-cols-2">
+          {ORDER_FILTER_OPTIONS.map((opt) => (
+            <div key={opt.value}>
+              <span className="font-extrabold text-[#18221D]">{opt.label}: </span>
+              <span className="text-stone-600">{opt.description}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-2 rounded-2xl border border-[#E4DDD0] bg-white p-3 sm:grid-cols-12">
+        <input
+          type="text"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="Search customer name, email, order ID, or partner..."
+          aria-label="Search customer, order ID, or partner"
+          className="rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-xs sm:col-span-5"
+        />
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          aria-label="Filter orders by status"
+          className="rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-xs font-semibold sm:col-span-3"
+        >
+          <option value="">All Statuses</option>
+          {ORDER_FILTER_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+        <div className="flex items-center gap-1.5 sm:col-span-4">
+          <input
+            type="date"
+            value={fromDate}
+            max={toDate || undefined}
+            onChange={(e) => setFromDate(e.target.value)}
+            aria-label="From order date (IST)"
+            className="min-w-0 flex-1 rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-2.5 py-2 text-xs"
+          />
+          <span className="text-xs text-stone-400">–</span>
+          <input
+            type="date"
+            value={toDate}
+            min={fromDate || undefined}
+            onChange={(e) => setToDate(e.target.value)}
+            aria-label="To order date (IST)"
+            className="min-w-0 flex-1 rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-2.5 py-2 text-xs"
+          />
+          {(searchQuery || statusFilter || fromDate || toDate) && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setStatusFilter('');
+                setFromDate('');
+                setToDate('');
+              }}
+              className="rounded-xl border border-[#D8D0C2] px-2.5 py-2 text-xs font-bold text-stone-600 hover:bg-stone-50"
+            >
+              Clear
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="overflow-x-auto rounded-2xl border border-[#E4DDD0] bg-white p-4">
-        {orders.length === 0 ? (
+        {filteredOrders.length === 0 ? (
           <div className="py-10 text-center text-xs text-stone-500">
-            No customer orders found.
+            No customer orders matched the selected filters.
           </div>
         ) : (
           <table className="w-full text-left text-xs">
@@ -248,59 +370,72 @@ export function AdminOrdersView({
               </tr>
             </thead>
             <tbody className="divide-y divide-stone-100">
-              {orders.map((o) => (
-                <tr key={o.id} className="hover:bg-[#FAF7F2]/60">
-                  <td className="py-3 pr-3">
-                    <div className="font-mono font-bold text-[#18221D]">{o.orderNumber}</div>
-                    {o.dezzlrReceiptNumber && (
-                      <div className="font-mono text-[10px] text-stone-500">
-                        {o.dezzlrReceiptNumber}
+              {filteredOrders.map((o) => {
+                const shownStatus = o.displayStatus ?? o.status;
+                return (
+                  <tr key={o.id} className="hover:bg-[#FAF7F2]/60">
+                    <td className="py-3 pr-3">
+                      <div className="font-mono font-bold text-[#18221D]">{o.orderNumber}</div>
+                      <div className="text-[10px] text-stone-500">
+                        {formatIstDateTime(o.createdAt)}
                       </div>
-                    )}
-                  </td>
-                  <td className="py-3 pr-3">{o.customerName}</td>
-                  <td className="py-3 pr-3">
-                    <div className="font-semibold text-[#18221D]">{o.businessName}</div>
-                    <div className="text-[11px] text-stone-500">{o.locationName}</div>
-                    {o.itemsSummary && (
-                      <div className="text-[11px] text-stone-600">{o.itemsSummary}</div>
-                    )}
-                  </td>
-                  <td className="py-3 pr-3 text-stone-600">
-                    {o.pickupSlotStart && o.pickupSlotEnd
-                      ? `${formatIstDate(o.pickupSlotStart)}, ${formatIstTimeRange(
-                          o.pickupSlotStart,
-                          o.pickupSlotEnd,
-                        )}`
-                      : '—'}
-                  </td>
-                  <td className="py-3 pr-3 font-semibold text-amber-900">
-                    {formatInr(o.foodSubtotalPaise)}
-                  </td>
-                  <td className="py-3 pr-3 font-bold text-[#0B5D3B]">
-                    {formatInr(o.amountCollectedByDezzlrPaise)}
-                  </td>
-                  <td className="py-3 pr-3">
-                    <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-[11px] font-bold">
-                      {formatOrderStatusLabel(o.status)}
-                    </span>
-                    <div className="mt-1 text-[10px] text-stone-500">
-                      Payment: {formatPaymentStatusLabel(o.reservationFeePaymentStatus)}
-                    </div>
-                  </td>
-                  <td className="py-3">
-                    {(o.status === 'CONFIRMED' || o.status === 'REFUND_REQUIRED') && (
-                      <button
-                        type="button"
-                        onClick={() => setRefundTarget(o)}
-                        className="rounded-xl bg-amber-100 px-3 py-1.5 font-bold text-amber-950 hover:bg-amber-200"
-                      >
-                        Refund Full
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
+                      {o.dezzlrReceiptNumber && (
+                        <div className="font-mono text-[10px] text-stone-400">
+                          {o.dezzlrReceiptNumber}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-3 pr-3">{o.customerName}</td>
+                    <td className="py-3 pr-3">
+                      <div className="font-semibold text-[#18221D]">{o.businessName}</div>
+                      <div className="text-[11px] text-stone-500">{o.locationName}</div>
+                      {o.itemsSummary && (
+                        <div className="text-[11px] text-stone-600">{o.itemsSummary}</div>
+                      )}
+                    </td>
+                    <td className="py-3 pr-3 text-stone-600">
+                      {o.pickupSlotStart && o.pickupSlotEnd
+                        ? `${formatIstDate(o.pickupSlotStart)}, ${formatIstTimeRange(
+                            o.pickupSlotStart,
+                            o.pickupSlotEnd,
+                          )}`
+                        : '—'}
+                    </td>
+                    <td className="py-3 pr-3 font-semibold text-amber-900">
+                      {formatInr(o.foodSubtotalPaise)}
+                    </td>
+                    <td className="py-3 pr-3 font-bold text-[#0B5D3B]">
+                      {formatInr(o.amountCollectedByDezzlrPaise)}
+                    </td>
+                    <td className="py-3 pr-3">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-[11px] font-bold">
+                          {formatOrderStatusLabel(shownStatus)}
+                        </span>
+                        {o.refundBadge && shownStatus !== 'REFUNDED' && shownStatus !== 'REFUND_REQUIRED' && (
+                          <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-[#0B5D3B]">
+                            {o.refundBadge}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 text-[10px] text-stone-500">
+                        Payment: {formatPaymentStatusLabel(o.reservationFeePaymentStatus)}
+                      </div>
+                    </td>
+                    <td className="py-3">
+                      {(o.status === 'CONFIRMED' || o.status === 'REFUND_REQUIRED') && (
+                        <button
+                          type="button"
+                          onClick={() => setRefundTarget(o)}
+                          className="rounded-xl bg-amber-100 px-3 py-1.5 font-bold text-amber-950 hover:bg-amber-200"
+                        >
+                          Refund Full
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}

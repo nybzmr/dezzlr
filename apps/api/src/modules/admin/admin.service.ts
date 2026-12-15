@@ -4,7 +4,11 @@ import {
 } from '@nestjs/common';
 import { RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
-import { resolveIncidentSchema, ReviewProfileRequestInput } from '@dezzlr/shared';
+import {
+  resolveIncidentSchema,
+  resolveOrderDisplayMeta,
+  ReviewProfileRequestInput,
+} from '@dezzlr/shared';
 import { Errors } from '../../common/errors';
 import { PrivateStorageService } from '../../common/storage.service';
 import { DatabaseService } from '../../database/database.service';
@@ -618,6 +622,12 @@ export class AdminService {
     const rows = await this.db.query<RowDataPacket[]>(
       `SELECT o.*, c.full_name AS customer_name, c.email AS customer_email,
               m.business_name, ml.name AS location_name,
+              (SELECT oe.to_status
+               FROM order_events oe
+               WHERE oe.order_id = o.id
+                 AND oe.to_status IN ('MERCHANT_CANCELLED', 'FOOD_SAFETY_BLOCKED', 'CANCELLED')
+               ORDER BY oe.created_at DESC
+               LIMIT 1) AS origin_status,
               (SELECT GROUP_CONCAT(CONCAT(oi.quantity, 'x ', oi.title_snapshot) SEPARATOR ', ')
                FROM order_items oi
                WHERE oi.order_id = o.id) AS items_summary
@@ -626,36 +636,51 @@ export class AdminService {
        JOIN merchants m ON m.id = o.merchant_id
        JOIN merchant_locations ml ON ml.id = o.location_id
        ORDER BY o.created_at DESC
-       LIMIT 100`,
+       LIMIT 200`,
     );
-    return rows.map((r) => ({
-      id: String(r.id),
-      orderNumber: String(r.order_number),
-      status: String(r.status),
-      reservationFeePaymentStatus: String(r.reservation_fee_payment_status ?? 'UNPAID'),
-      merchantPaymentStatus: String(r.merchant_payment_status ?? 'UNPAID'),
-      merchantConfirmedPaymentMethod: r.merchant_confirmed_payment_method,
-      merchantConfirmedAmountPaise:
-        r.merchant_confirmed_amount_paise !== null
-          ? Number(r.merchant_confirmed_amount_paise)
+    return rows.map((r) => {
+      const originStatus = r.origin_status ? String(r.origin_status) : null;
+      const displayMeta = resolveOrderDisplayMeta({
+        status: String(r.status),
+        originStatus,
+        paymentStatus: r.reservation_fee_payment_status
+          ? String(r.reservation_fee_payment_status)
           : null,
-      customerName: String(r.customer_name),
-      customerEmail: String(r.customer_email),
-      businessName: String(r.business_name),
-      locationName: String(r.location_name),
-      itemsSummary: r.items_summary ? String(r.items_summary) : null,
-      foodSubtotalPaise: Number(r.food_subtotal_paise || r.subtotal_paise),
-      reservationFeePaise: Number(r.reservation_fee_paise || 0),
-      reservationFeeTaxPaise: Number(r.reservation_fee_tax_paise || 0),
-      amountCollectedByDezzlrPaise:
-        Number(r.reservation_fee_paise || 0) + Number(r.reservation_fee_tax_paise || 0),
-      dezzlrReceiptNumber: r.dezzlr_receipt_number,
-      pickupSlotStart: r.pickup_slot_start ?? null,
-      pickupSlotEnd: r.pickup_slot_end ?? null,
-      confirmedAt: r.confirmed_at,
-      collectedAt: r.collected_at,
-      createdAt: r.created_at,
-    }));
+        refundedPaise: Number(r.refunded_paise ?? 0),
+      });
+      return {
+        id: String(r.id),
+        orderNumber: String(r.order_number),
+        status: String(r.status),
+        originStatus,
+        displayStatus: displayMeta.displayStatus,
+        displayStatusLabel: displayMeta.label,
+        refundBadge: displayMeta.refundBadge,
+        reservationFeePaymentStatus: String(r.reservation_fee_payment_status ?? 'UNPAID'),
+        merchantPaymentStatus: String(r.merchant_payment_status ?? 'UNPAID'),
+        merchantConfirmedPaymentMethod: r.merchant_confirmed_payment_method,
+        merchantConfirmedAmountPaise:
+          r.merchant_confirmed_amount_paise !== null
+            ? Number(r.merchant_confirmed_amount_paise)
+            : null,
+        customerName: String(r.customer_name),
+        customerEmail: String(r.customer_email),
+        businessName: String(r.business_name),
+        locationName: String(r.location_name),
+        itemsSummary: r.items_summary ? String(r.items_summary) : null,
+        foodSubtotalPaise: Number(r.food_subtotal_paise || r.subtotal_paise),
+        reservationFeePaise: Number(r.reservation_fee_paise || 0),
+        reservationFeeTaxPaise: Number(r.reservation_fee_tax_paise || 0),
+        amountCollectedByDezzlrPaise:
+          Number(r.reservation_fee_paise || 0) + Number(r.reservation_fee_tax_paise || 0),
+        dezzlrReceiptNumber: r.dezzlr_receipt_number,
+        pickupSlotStart: r.pickup_slot_start ?? null,
+        pickupSlotEnd: r.pickup_slot_end ?? null,
+        confirmedAt: r.confirmed_at,
+        collectedAt: r.collected_at,
+        createdAt: r.created_at,
+      };
+    });
   }
 
   async listUsers() {

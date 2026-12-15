@@ -52,18 +52,31 @@ export function getOrderStatusMeta(
 
 export function OrderStatusBadge({
   status,
+  refundBadge,
   locale = 'en',
 }: {
   status: string;
+  refundBadge?: 'Refunded' | 'Refunding' | null;
   locale?: SupportedLocale;
 }) {
   const meta = getOrderStatusMeta(status, locale);
+  const showRefundTag =
+    refundBadge &&
+    status !== 'REFUNDED' &&
+    status !== 'REFUND_REQUIRED';
   return (
-    <span
-      data-status={status}
-      className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-bold ${meta.badgeClass}`}
-    >
-      {meta.label}
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      <span
+        data-status={status}
+        className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-bold ${meta.badgeClass}`}
+      >
+        {meta.label}
+      </span>
+      {showRefundTag && (
+        <span className="inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-[#0B5D3B]">
+          {refundBadge}
+        </span>
+      )}
     </span>
   );
 }

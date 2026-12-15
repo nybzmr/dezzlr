@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Inject, Put, Req } from '@nestjs/common';
+import { Body, Controller, Get, Inject, Put, Query, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import { upsertPayoutAccountSchema } from '@dezzlr/shared';
@@ -38,8 +38,19 @@ export class MerchantPayoutsController {
   }
 
   @Get('payouts')
-  getPayouts(@CurrentUser() user: AuthUser) {
-    return this.payouts.getMerchantPayouts(user);
+  getPayouts(
+    @CurrentUser() user: AuthUser,
+    @Query('status') status?: string,
+    @Query('q') q?: string,
+    @Query('fromDate') fromDate?: string,
+    @Query('toDate') toDate?: string,
+  ) {
+    return this.payouts.getMerchantPayouts(user, {
+      status,
+      q,
+      fromDate,
+      toDate,
+    });
   }
 
   /**

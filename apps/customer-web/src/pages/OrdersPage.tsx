@@ -12,7 +12,7 @@ import {
   Sparkles,
   Star,
 } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   formatInr,
   formatIstDate,
@@ -187,7 +187,9 @@ export function OrdersPage() {
   const [submittingReview, setSubmittingReview] = useState(false);
   const [phoneGateOrder, setPhoneGateOrder] = useState<CustomerOrder | null>(null);
 
+  const [searchParams, setSearchParams] = useSearchParams();
   const pollTimerRef = useRef<number | null>(null);
+  const autoPayTriggeredRef = useRef<string | null>(null);
 
   const loadOrders = useCallback(async () => {
     if (!session) return;
@@ -307,6 +309,30 @@ export function OrdersPage() {
     }
   };
 
+  useEffect(() => {
+    const highlightId = searchParams.get('highlight');
+    const shouldAutoPay = searchParams.get('autopay') === '1';
+    if (!shouldAutoPay || !highlightId || orders.length === 0) return;
+    if (autoPayTriggeredRef.current === highlightId) return;
+
+    const targetOrder = orders.find((o) => o.id === highlightId);
+    if (!targetOrder) return;
+
+    const unpaid =
+      targetOrder.status === 'RESERVED' ||
+      targetOrder.status === 'FEE_PENDING' ||
+      targetOrder.status === 'PAYMENT_PENDING';
+    autoPayTriggeredRef.current = highlightId;
+
+    const next = new URLSearchParams(searchParams);
+    next.delete('autopay');
+    setSearchParams(next, { replace: true });
+
+    if (unpaid) {
+      void startPayment(targetOrder);
+    }
+  }, [orders, searchParams, setSearchParams]);
+
   const handleSimulatedConfirm = async () => {
     if (!simModal) return;
     setBusyOrderId(simModal.order.id);
@@ -331,6 +357,30 @@ export function OrdersPage() {
       setBusyOrderId(null);
     }
   };
+
+  useEffect(() => {
+    const highlightId = searchParams.get('highlight');
+    const shouldAutoPay = searchParams.get('autopay') === '1';
+    if (!shouldAutoPay || !highlightId || orders.length === 0) return;
+    if (autoPayTriggeredRef.current === highlightId) return;
+
+    const targetOrder = orders.find((o) => o.id === highlightId);
+    if (!targetOrder) return;
+
+    const unpaid =
+      targetOrder.status === 'RESERVED' ||
+      targetOrder.status === 'FEE_PENDING' ||
+      targetOrder.status === 'PAYMENT_PENDING';
+    autoPayTriggeredRef.current = highlightId;
+
+    const next = new URLSearchParams(searchParams);
+    next.delete('autopay');
+    setSearchParams(next, { replace: true });
+
+    if (unpaid) {
+      void startPayment(targetOrder);
+    }
+  }, [orders, searchParams, setSearchParams]);
 
   const [cancelTarget, setCancelTarget] = useState<CustomerOrder | null>(null);
 
@@ -362,6 +412,30 @@ export function OrdersPage() {
       setBusyOrderId(null);
     }
   };
+
+  useEffect(() => {
+    const highlightId = searchParams.get('highlight');
+    const shouldAutoPay = searchParams.get('autopay') === '1';
+    if (!shouldAutoPay || !highlightId || orders.length === 0) return;
+    if (autoPayTriggeredRef.current === highlightId) return;
+
+    const targetOrder = orders.find((o) => o.id === highlightId);
+    if (!targetOrder) return;
+
+    const unpaid =
+      targetOrder.status === 'RESERVED' ||
+      targetOrder.status === 'FEE_PENDING' ||
+      targetOrder.status === 'PAYMENT_PENDING';
+    autoPayTriggeredRef.current = highlightId;
+
+    const next = new URLSearchParams(searchParams);
+    next.delete('autopay');
+    setSearchParams(next, { replace: true });
+
+    if (unpaid) {
+      void startPayment(targetOrder);
+    }
+  }, [orders, searchParams, setSearchParams]);
 
   const handleCopyToken = async (order: CustomerOrder) => {
     if (!order.qrToken) return;
@@ -595,7 +669,11 @@ export function OrdersPage() {
                           <span className="text-base font-extrabold text-[#18221D]">
                             {order.businessName}
                           </span>
-                          <OrderStatusBadge status={order.status} locale={locale} />
+                          <OrderStatusBadge
+                            status={order.displayStatus ?? order.status}
+                            refundBadge={order.refundBadge}
+                            locale={locale}
+                          />
                         </div>
                         <div className="mt-0.5 flex items-center gap-1 text-xs text-[#5E6B63]">
                           <MapPin className="h-3 w-3 text-[#0B5D3B]" />
@@ -807,6 +885,12 @@ export function OrdersPage() {
                         <p className="mt-1 text-[11px] text-stone-600">
                           {t(locale, 'noShowForfeitedDetail')}
                         </p>
+                      </div>
+                    )}
+
+                    {order.status === 'EXPIRED' && (
+                      <div className="rounded-2xl border border-stone-200 bg-stone-50 p-3 text-xs text-stone-700">
+                        Online payment was not completed within the 5-minute hold window, so held items returned to the store.
                       </div>
                     )}
 

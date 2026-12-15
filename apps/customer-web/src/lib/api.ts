@@ -262,6 +262,11 @@ export interface CustomerOrder {
   neighborhood: string;
   pickupInstructions: string;
   status: string;
+  originStatus?: string | null;
+  displayStatus?: string;
+  displayStatusLabel?: string;
+  refundBadge?: 'Refunded' | 'Refunding' | null;
+  statusSummaryNote?: string | null;
   reservationFeePaymentStatus: string;
   merchantPaymentStatus: string;
   merchantConfirmedPaymentMethod: string | null;

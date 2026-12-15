@@ -2,13 +2,14 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ALLERGENS,
   Allergen,
-  buildIstPickupSlotsForDate,
+  buildIstEndTimeOptions,
+  buildIstQuarterHourOptions,
   calculateDiscountPercent,
-  DEFAULT_STORE_PICKUP_SLOTS,
   DIETARY_TAGS,
   DIETARY_TYPES,
   DietaryTag,
   DietaryType,
+  extractIstSlotSelectionFromIso,
   formatAllergenLabel,
   formatDietaryTagLabel,
   formatDietaryTypeLabel,
@@ -18,7 +19,6 @@ import {
   formatIstTimeRange,
   formatListingCategoryLabel,
   formatListingStatusLabel,
-  GeneratedIstPickupSlot,
   getIstDateKey,
   LISTING_CATEGORIES,
   LISTING_TYPE_LABELS,
@@ -112,6 +112,7 @@ export function ListingEditorPage({
   const isCreateMode = !id || id === 'new';
   const initialProductId = searchParams.get('productId') ?? '';
   const initialReuseListingId = searchParams.get('reuseListingId') ?? '';
+  const isRepublishMode = isCreateMode && Boolean(initialReuseListingId);
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -159,11 +160,12 @@ export function ListingEditorPage({
     verificationStatus === 'VERIFIED',
   );
 
-  // Predefined 1-hour IST pickup slot selection
+  // 15-minute interval IST pickup window selection (Start + End time)
   const todayKey = useMemo(() => getIstDateKey(0), []);
   const tomorrowKey = useMemo(() => getIstDateKey(1), []);
   const [slotDateKey, setSlotDateKey] = useState<string>(todayKey);
   const [selectedSlotStartTime, setSelectedSlotStartTime] = useState<string>('');
+  const [selectedDurationMinutes, setSelectedDurationMinutes] = useState<number>(60);
   const [slotChangeEnabled, setSlotChangeEnabled] = useState(true);
 
   // Dialogs
@@ -175,42 +177,48 @@ export function ListingEditorPage({
     [locations, locationId],
   );
 
-  const configuredStartTimes = useMemo(() => {
-    const raw = selectedLocation?.pickupSlots;
-    return raw && raw.length > 0 ? raw : [...DEFAULT_STORE_PICKUP_SLOTS];
-  }, [selectedLocation]);
-
-  const availableDateSlots: GeneratedIstPickupSlot[] = useMemo(
-    () => buildIstPickupSlotsForDate(slotDateKey, configuredStartTimes),
-    [slotDateKey, configuredStartTimes],
+  const quarterHourStartOptions = useMemo(
+    () => buildIstQuarterHourOptions(slotDateKey),
+    [slotDateKey],
   );
 
-  // Automatically pick tomorrow if all of today's slots have already passed in create mode
-  useEffect(() => {
-    if (!isCreateMode) return;
-    const todaySlots = buildIstPickupSlotsForDate(todayKey, configuredStartTimes);
-    const firstFutureToday = todaySlots.find((s) => s.isFuture);
-    const tomorrowSlots = buildIstPickupSlotsForDate(tomorrowKey, configuredStartTimes);
+  const selectableStartOptions = useMemo(
+    () => quarterHourStartOptions.filter((o) => o.isFuture),
+    [quarterHourStartOptions],
+  );
 
-    if (slotDateKey === todayKey && !firstFutureToday && tomorrowSlots.some((s) => s.isFuture)) {
+  const endTimeOptions = useMemo(
+    () =>
+      selectedSlotStartTime
+        ? buildIstEndTimeOptions(slotDateKey, selectedSlotStartTime)
+        : [],
+    [slotDateKey, selectedSlotStartTime],
+  );
+
+  // Default to next valid 15-minute start time when creating/republishing or editing slot
+  useEffect(() => {
+    if (!isCreateMode && !slotChangeEnabled) return;
+    if (slotDateKey === todayKey && selectableStartOptions.length === 0) {
       setSlotDateKey(tomorrowKey);
       return;
     }
 
-    const currentValid = availableDateSlots.find(
-      (s) => s.startTime === selectedSlotStartTime && s.isFuture,
+    const currentValid = selectableStartOptions.find(
+      (s) => s.value === selectedSlotStartTime,
     );
     if (!currentValid) {
-      const nextBest = availableDateSlots.find((s) => s.isFuture);
-      setSelectedSlotStartTime(nextBest?.startTime ?? '');
+      const eveningDefault = selectableStartOptions.find((s) => s.value >= '17:00');
+      setSelectedSlotStartTime(
+        (eveningDefault ?? selectableStartOptions[0])?.value ?? '',
+      );
     }
   }, [
     isCreateMode,
+    slotChangeEnabled,
     slotDateKey,
     todayKey,
     tomorrowKey,
-    configuredStartTimes,
-    availableDateSlots,
+    selectableStartOptions,
     selectedSlotStartTime,
   ]);
 
@@ -276,6 +284,15 @@ export function ListingEditorPage({
         setTotalQty(found.totalQty);
         setMaxPerOrder(found.maxPerOrder);
         setBatchCode(found.batchCode ?? '');
+        const existingWindow = extractIstSlotSelectionFromIso(
+          found.pickupStart,
+          found.pickupEnd,
+        );
+        if (existingWindow) {
+          setSlotDateKey(existingWindow.dateKey);
+          setSelectedSlotStartTime(existingWindow.startTime);
+          setSelectedDurationMinutes(existingWindow.durationMinutes);
+        }
         setSlotChangeEnabled(false);
         return;
       }
@@ -376,10 +393,20 @@ export function ListingEditorPage({
     }
   };
 
-  const selectedSlotObj = useMemo(
-    () => availableDateSlots.find((s) => s.startTime === selectedSlotStartTime) ?? null,
-    [availableDateSlots, selectedSlotStartTime],
-  );
+  const selectedSlotWindow = useMemo(() => {
+    const startOpt = selectableStartOptions.find((s) => s.value === selectedSlotStartTime);
+    const endOpt = endTimeOptions.find(
+      (e) => e.durationMinutes === selectedDurationMinutes,
+    ) ?? endTimeOptions[0];
+    if (!startOpt || !endOpt) return null;
+    return {
+      pickupStart: endOpt.pickupStart,
+      pickupEnd: endOpt.pickupEnd,
+      label: endOpt.rangeLabel,
+      durationLabel: endOpt.durationLabel,
+      isFuture: startOpt.isFuture,
+    };
+  }, [selectableStartOptions, selectedSlotStartTime, endTimeOptions, selectedDurationMinutes]);
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -390,8 +417,8 @@ export function ListingEditorPage({
       setError('Select a store location first.');
       return;
     }
-    if (!selectedSlotObj || !selectedSlotObj.isFuture) {
-      setError('Choose a valid future 1-hour pickup slot.');
+    if (!selectedSlotWindow || !selectedSlotWindow.isFuture) {
+      setError('Choose a valid future start and end time in 15-minute intervals.');
       return;
     }
     if (discountedRupees >= originalRupees) {
@@ -405,8 +432,8 @@ export function ListingEditorPage({
 
     setSaving(true);
     try {
-      const pickupStartMs = Date.parse(selectedSlotObj.pickupStart);
-      const pickupEndMs = Date.parse(selectedSlotObj.pickupEnd);
+      const pickupStartMs = Date.parse(selectedSlotWindow.pickupStart);
+      const pickupEndMs = Date.parse(selectedSlotWindow.pickupEnd);
       const preparedAt = new Date(
         Math.min(Date.now() - 5 * 60_000, pickupStartMs - 15 * 60_000),
       ).toISOString();
@@ -432,7 +459,10 @@ export function ListingEditorPage({
           });
         }
 
-        const created = await apiFetch<{ id: string }>('/merchant/listings', {
+        const createEndpoint = isRepublishMode
+          ? `/merchant/listings/${initialReuseListingId}/republish`
+          : '/merchant/listings';
+        await apiFetch<{ id: string }>(createEndpoint, {
           method: 'POST',
           body: JSON.stringify({
             productId: selectedProductId,
@@ -441,19 +471,31 @@ export function ListingEditorPage({
             discountedPricePaise: Math.round(discountedRupees * 100),
             totalQty,
             maxPerOrder,
-            pickupStart: selectedSlotObj.pickupStart,
-            pickupEnd: selectedSlotObj.pickupEnd,
+            pickupStart: selectedSlotWindow.pickupStart,
+            pickupEnd: selectedSlotWindow.pickupEnd,
             preparedAt,
             bestBefore,
             batchCode: batchCode.trim() || undefined,
             publishImmediately: publishImmediately && verificationStatus === 'VERIFIED',
           }),
         });
-        navigate(`/listings/${created.id}`);
+        navigate('/listings', {
+          replace: true,
+          state: {
+            flash: isRepublishMode
+              ? `"${title.trim()}" is back live for the new pickup window.`
+              : publishImmediately && verificationStatus === 'VERIFIED'
+                ? `"${title.trim()}" published live.`
+                : `"${title.trim()}" saved as draft.`,
+          },
+        });
         return;
       }
 
-      const created = await apiFetch<{ id: string }>('/merchant/listings', {
+      const createEndpoint = isRepublishMode
+        ? `/merchant/listings/${initialReuseListingId}/republish`
+        : '/merchant/listings';
+      await apiFetch<{ id: string }>(createEndpoint, {
         method: 'POST',
         body: JSON.stringify({
           locationId,
@@ -468,8 +510,8 @@ export function ListingEditorPage({
           discountedPricePaise: Math.round(discountedRupees * 100),
           totalQty,
           maxPerOrder,
-          pickupStart: selectedSlotObj.pickupStart,
-          pickupEnd: selectedSlotObj.pickupEnd,
+          pickupStart: selectedSlotWindow.pickupStart,
+          pickupEnd: selectedSlotWindow.pickupEnd,
           preparedAt,
           bestBefore,
           allergens,
@@ -480,7 +522,16 @@ export function ListingEditorPage({
           publishImmediately: publishImmediately && verificationStatus === 'VERIFIED',
         }),
       });
-      navigate(`/listings/${created.id}`);
+      navigate('/listings', {
+        replace: true,
+        state: {
+          flash: isRepublishMode
+            ? `"${title.trim()}" is back live for the new pickup window.`
+            : publishImmediately && verificationStatus === 'VERIFIED'
+              ? `"${title.trim()}" published live.`
+              : `"${title.trim()}" saved as draft.`,
+        },
+      });
     } catch (err: any) {
       setError(err?.message || 'Unable to publish listing right now.');
     } finally {
@@ -528,10 +579,10 @@ export function ListingEditorPage({
         payload.dietaryTags = dietaryTags;
       }
 
-      if (slotChangeEnabled && selectedSlotObj && selectedSlotObj.isFuture) {
-        const pickupEndMs = Date.parse(selectedSlotObj.pickupEnd);
-        payload.pickupStart = selectedSlotObj.pickupStart;
-        payload.pickupEnd = selectedSlotObj.pickupEnd;
+      if (slotChangeEnabled && selectedSlotWindow && selectedSlotWindow.isFuture) {
+        const pickupEndMs = Date.parse(selectedSlotWindow.pickupEnd);
+        payload.pickupStart = selectedSlotWindow.pickupStart;
+        payload.pickupEnd = selectedSlotWindow.pickupEnd;
         payload.bestBefore = new Date(pickupEndMs + 2 * 3600_000).toISOString();
       }
 
@@ -559,8 +610,10 @@ export function ListingEditorPage({
         });
       }
 
-      setSuccess('Listing changes saved.');
-      await loadEditorData();
+      navigate('/listings', {
+        replace: true,
+        state: { flash: `"${title.trim()}" changes saved.` },
+      });
     } catch (err: any) {
       setError(err?.message || 'Unable to save changes to this listing.');
     } finally {
@@ -630,12 +683,18 @@ export function ListingEditorPage({
           </Link>
           <div>
             <h1 className="text-xl font-extrabold tracking-tight text-[#18221D]">
-              {isCreateMode ? 'Create Surplus Listing' : existingListing?.title ?? 'Manage Listing'}
+              {isRepublishMode
+                ? 'Republish Expired Listing'
+                : isCreateMode
+                  ? 'Create Surplus Listing'
+                  : existingListing?.title ?? 'Manage Listing'}
             </h1>
             <p className="text-xs text-stone-600">
-              {isCreateMode
-                ? 'Reuse a saved product or add a new item and select a predefined 1-hour pickup slot.'
-                : 'Update stock, price, or product details while protecting confirmed customer reservations.'}
+              {isRepublishMode
+                ? 'Brings your existing expired listing back live for a new pickup window (without duplicating cards).'
+                : isCreateMode
+                  ? 'Reuse a saved product or create a new item and set any start and end time in 15-minute intervals.'
+                  : 'Update stock, price, or product details while protecting confirmed customer reservations.'}
             </p>
           </div>
         </div>
@@ -754,8 +813,22 @@ export function ListingEditorPage({
         >
           {/* Main Structured Form */}
           <div className="space-y-5 lg:col-span-8">
-            {/* Mode Switcher when creating */}
-            {isCreateMode && (
+            {isRepublishMode && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#CBE2D2] bg-[#EFF7F1] px-4 py-3 text-xs text-[#0B5D3B]">
+                <span>
+                  Updating & republishing expired listing for a new pickup window. Past orders remain intact.
+                </span>
+                <Link
+                  to="/listings/new"
+                  className="font-bold underline underline-offset-2 hover:text-[#08452B]"
+                >
+                  Create a separate new listing instead
+                </Link>
+              </div>
+            )}
+
+            {/* Mode Switcher when creating (not republishing) */}
+            {isCreateMode && !isRepublishMode && (
               <section className="rounded-2xl border border-[#E4DDD0] bg-white p-5">
                 <h2 className="text-sm font-extrabold text-[#18221D]">
                   1. Product Selection
@@ -1256,15 +1329,15 @@ export function ListingEditorPage({
                 </label>
               </div>
 
-              {/* Predefined 1-Hour IST Pickup Slot Selector */}
+              {/* 15-Minute Interval IST Pickup Start & End Time Selector */}
               <div className="space-y-3 rounded-2xl border border-[#E4DDD0] bg-[#FAF7F2] p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-xs font-extrabold text-[#18221D]">
-                      1-Hour Store Pickup Window (IST)
+                      Pickup Window (15-minute intervals · IST)
                     </div>
                     <div className="text-[11px] text-stone-500">
-                      Configured slots can be customized under Store Profile & Locations.
+                      Set any pickup start time and end time on 15-minute intervals.
                     </div>
                   </div>
 
@@ -1329,38 +1402,57 @@ export function ListingEditorPage({
                       </button>
                     </div>
 
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                      {availableDateSlots.map((slot) => {
-                        const selected = selectedSlotStartTime === slot.startTime;
-                        return (
-                          <button
-                            key={slot.startTime}
-                            type="button"
-                            disabled={!slot.isFuture}
-                            onClick={() => setSelectedSlotStartTime(slot.startTime)}
-                            className={`flex items-center justify-between rounded-xl border px-3 py-2.5 text-xs font-bold transition ${
-                              !slot.isFuture
-                                ? 'cursor-not-allowed border-stone-200 bg-stone-100 text-stone-400 line-through'
-                                : selected
-                                  ? 'border-[#0B5D3B] bg-[#0B5D3B] text-white'
-                                  : 'border-[#D8D0C2] bg-white text-[#18221D] hover:border-[#0B5D3B]'
-                            }`}
-                          >
-                            <span className="inline-flex items-center gap-1.5">
-                              <Clock className="h-3.5 w-3.5" />
-                              {slot.label}
-                            </span>
-                            {selected && slot.isFuture && (
-                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {availableDateSlots.every((s) => !s.isFuture) && (
+                    {selectableStartOptions.length === 0 ? (
                       <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                        All predefined slots for this date have passed. Switch to Tomorrow above or add evening slots in Store Profile & Locations.
+                        All 15-minute start intervals for today have passed. Switch to Tomorrow above.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <label className="block text-xs font-bold text-[#18221D]">
+                          Start Time (IST · 15-min steps)
+                          <select
+                            value={selectedSlotStartTime}
+                            onChange={(e) => setSelectedSlotStartTime(e.target.value)}
+                            className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-white px-3 py-2 text-xs font-bold text-[#18221D]"
+                          >
+                            {selectableStartOptions.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <label className="block text-xs font-bold text-[#18221D]">
+                          End Time (IST · 15-min steps)
+                          <select
+                            value={selectedDurationMinutes}
+                            onChange={(e) => setSelectedDurationMinutes(Number(e.target.value))}
+                            className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-white px-3 py-2 text-xs font-bold text-[#0B5D3B]"
+                          >
+                            {endTimeOptions.map((opt) => (
+                              <option key={opt.durationMinutes} value={opt.durationMinutes}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                    )}
+
+                    {selectedSlotWindow && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#CBE2D2] bg-[#EFF7F1] px-3.5 py-2 text-xs font-bold text-[#0B5D3B]">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Clock className="h-3.5 w-3.5 shrink-0" />
+                          Selected window:{' '}
+                          {slotDateKey === todayKey
+                            ? `Today (${formatIstDate(new Date())})`
+                            : `Tomorrow (${formatIstDate(new Date(Date.now() + 86400_000))})`}
+                          , {selectedSlotWindow.label}
+                        </span>
+                        <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-extrabold text-[#0B5D3B]">
+                          {selectedSlotWindow.durationLabel}
+                        </span>
                       </div>
                     )}
                   </>
@@ -1394,11 +1486,15 @@ export function ListingEditorPage({
                   <Save className="h-4 w-4" />
                   {saving
                     ? 'Saving...'
-                    : isCreateMode
+                    : isRepublishMode
                       ? publishImmediately && verificationStatus === 'VERIFIED'
-                        ? 'Publish Listing'
-                        : 'Save Draft Listing'
-                      : 'Save Changes'}
+                        ? 'Bring Listing Back Live'
+                        : 'Save Republished Draft'
+                      : isCreateMode
+                        ? publishImmediately && verificationStatus === 'VERIFIED'
+                          ? 'Publish Listing'
+                          : 'Save Draft Listing'
+                        : 'Save Changes'}
                 </button>
               </div>
             </section>
@@ -1472,8 +1568,8 @@ export function ListingEditorPage({
                     </div>
 
                     <div className="text-right text-[11px] font-semibold text-stone-700">
-                      {selectedSlotObj
-                        ? selectedSlotObj.label
+                      {selectedSlotWindow && (isCreateMode || slotChangeEnabled)
+                        ? selectedSlotWindow.label
                         : existingListing
                           ? formatIstTimeRange(
                               existingListing.pickupStart,

@@ -19,7 +19,7 @@ import {
   formatListingStatusLabel,
 } from '@dezzlr/shared';
 import { ConfirmDialog } from '@dezzlr/shared-ui';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   apiFetch,
   MerchantListingItem,
@@ -48,11 +48,20 @@ export function ListingsPage({
   verificationStatus?: string;
 }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const [listings, setListings] = useState<MerchantListingItem[]>([]);
   const [products, setProducts] = useState<MerchantProductItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    const flash = (location.state as { flash?: string } | null)?.flash;
+    if (flash) {
+      setNotice(flash);
+      navigate(location.pathname, { replace: true, state: null });
+    }
+  }, [location.state, location.pathname, navigate]);
 
   const [tab, setTab] = useState<InventoryTab>('ACTIVE_UPCOMING');
   const [search, setSearch] = useState('');

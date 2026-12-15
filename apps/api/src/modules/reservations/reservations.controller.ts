@@ -67,8 +67,16 @@ export class ReservationsController {
     @Query('status') status?: string,
     @Query('locationId') locationId?: string,
     @Query('q') q?: string,
+    @Query('fromDate') fromDate?: string,
+    @Query('toDate') toDate?: string,
   ) {
-    return this.reservations.listMerchantOrders(user, { status, locationId, q });
+    return this.reservations.listMerchantOrders(user, {
+      status,
+      locationId,
+      q,
+      fromDate,
+      toDate,
+    });
   }
 
   @Roles('MERCHANT_OWNER', 'MERCHANT_STAFF')

@@ -20,9 +20,14 @@ describe('OrderStatusBadge', () => {
     }
 
     render(<OrderStatusBadge status="NO_SHOW_FORFEITED" locale="en" />);
-    const badge = screen.getByText('No-show forfeited');
+    const badge = screen.getByText('Missed pickup · Forfeited');
     expect(badge.getAttribute('data-status')).toBe('NO_SHOW_FORFEITED');
     expect(badge.className).toContain('bg-rose-100');
+
+    cleanup();
+    render(<OrderStatusBadge status="MERCHANT_CANCELLED" refundBadge="Refunded" locale="en" />);
+    expect(screen.getByText('Cancelled by partner')).toBeTruthy();
+    expect(screen.getByText('Refunded')).toBeTruthy();
   });
 
   it('falls back safely for unknown statuses', () => {

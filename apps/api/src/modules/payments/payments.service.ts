@@ -76,7 +76,7 @@ export class PaymentsService {
         throw Errors.forbidden('ORDER_ACCESS_DENIED', 'Cannot pay for another user’s reservation');
       }
       if (order.status === 'CONFIRMED' || order.status === 'COLLECTED') {
-        throw Errors.conflict('ORDER_ALREADY_PAID', 'Reservation fee is already paid');
+        throw Errors.conflict('ORDER_ALREADY_PAID', 'Order payment is already completed');
       }
       if (
         order.status !== 'FEE_PENDING' &&
@@ -85,7 +85,7 @@ export class PaymentsService {
       ) {
         throw Errors.conflict(
           'ORDER_NOT_PAYABLE',
-          `Reservation fee cannot be paid in status ${order.status}`,
+          `Order cannot be paid in status ${order.status}`,
         );
       }
       if (new Date(order.reservation_expires_at).getTime() <= Date.now()) {
@@ -785,7 +785,7 @@ export class PaymentsService {
           });
           const retryMessage = `payment failed, you can retry before ${expiryFormatted}`;
 
-          await this.notifications.create(
+          const failNotifId = await this.notifications.create(
             {
               userId: String(orderRow.customer_id),
               type: 'PAYMENT_FAILED',
@@ -808,6 +808,7 @@ export class PaymentsService {
               body: retryMessage,
               metadata: { orderId: failedOrderId, gatewayPaymentId },
               dedupeKey: `notify:pay_fail:${providerEventId}`,
+              notificationId: failNotifId,
             },
             conn,
           );
@@ -1208,7 +1209,7 @@ export class PaymentsService {
         ],
       );
 
-      await this.notifications.create(
+      const delayedNotifId = await this.notifications.create(
         {
           userId: String(order.customer_id),
           type: 'DELAYED_CAPTURE_AUTO_REFUND',
@@ -1227,6 +1228,7 @@ export class PaymentsService {
           body: 'Delayed payment will be refunded automatically.',
           metadata: { orderId, refundId },
           dedupeKey: `notify:delayed_refund:${orderId}`,
+          notificationId: delayedNotifId,
         },
         conn,
       );
@@ -1293,7 +1295,7 @@ export class PaymentsService {
 
     await conn.execute(
       `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason)
-       VALUES (?, ?, ?, 'CONFIRMED', ?, ?, 'Reservation fee verified; QR ticket issued')`,
+       VALUES (?, ?, ?, 'CONFIRMED', ?, ?, 'Online payment verified; QR pickup ticket issued')`,
       [
         crypto.randomUUID(),
         orderId,
@@ -1317,11 +1319,11 @@ export class PaymentsService {
     const customerNotificationBody = `Paid Rs ${paidRupees}. Show code ${pickupCode} at the store before ${windowEndFormatted}. If you miss pickup the store decides about a refund of the food price; the platform fee is not refunded.`;
     const merchantNotificationBody = `New prepaid order. Hand over against code ${pickupCode}.`;
 
-    await this.notifications.create(
+    const custConfirmNotifId = await this.notifications.create(
       {
         userId: String(order.customer_id),
         type: 'RESERVATION_CONFIRMED',
-        title: `Order ${order.order_number} confirmed!`,
+        title: `Pickup ticket ready (${order.order_number})`,
         body: customerNotificationBody,
         metadata: { orderId, pickupCode, receiptNumber },
       },
@@ -1336,11 +1338,12 @@ export class PaymentsService {
         body: customerNotificationBody,
         metadata: { orderId, pickupCode, receiptNumber },
         dedupeKey: `notify:confirm_cust:${orderId}`,
+        notificationId: custConfirmNotifId,
       },
       conn,
     );
 
-    await this.notifications.create(
+    const merchConfirmNotifId = await this.notifications.create(
       {
         userId: String(order.owner_user_id),
         type: 'NEW_RESERVATION_CONFIRMED',
@@ -1359,6 +1362,7 @@ export class PaymentsService {
         body: merchantNotificationBody,
         metadata: { orderId, pickupCode },
         dedupeKey: `notify:confirm_merch:${orderId}`,
+        notificationId: merchConfirmNotifId,
       },
       conn,
     );
