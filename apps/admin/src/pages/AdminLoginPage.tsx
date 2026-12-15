@@ -82,31 +82,11 @@ export function AdminLoginPage({
           <button
             type="submit"
             disabled={loading}
-            className="w-full rounded-xl bg-stone-900 py-2.5 font-bold text-white"
+            className="w-full rounded-xl bg-[#0B5D3B] py-2.5 font-bold text-white hover:bg-[#084A2E]"
           >
-            {loading ? 'Signing in...' : 'Sign In to Admin'}
+            {loading ? 'Signing in...' : 'Sign in to Admin'}
           </button>
         </form>
-
-        <p className="mt-3 text-center text-[11px] text-stone-500">
-          Admin password resets are restricted to platform ops via{' '}
-          <code className="rounded bg-stone-100 px-1 py-0.5 font-mono">
-            db:reset-admin-password
-          </code>
-          .
-        </p>
-
-        {import.meta.env.DEV && (
-          <div className="mt-4 border-t border-stone-100 pt-3">
-            <button
-              type="button"
-              onClick={() => void loginWith('admin@dezzlr.local', 'AdminPass123!')}
-              className="w-full rounded-xl border border-stone-300 bg-stone-50 py-2 text-xs font-bold text-stone-800"
-            >
-              Demo Admin Login (Dev Only)
-            </button>
-          </div>
-        )}
       </div>
     </div>
   );

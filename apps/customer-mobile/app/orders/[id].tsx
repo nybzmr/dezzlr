@@ -17,7 +17,16 @@ import { useLocalSearchParams } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import QRCode from 'react-native-qrcode-svg';
-import { DisputeKind, formatInr, LISTING_TYPE_LABELS, ListingType } from '@dezzlr/shared';
+import {
+  DisputeKind,
+  formatDisputeResolutionLabel,
+  formatInr,
+  formatIstDateTime,
+  formatIstTime,
+  LISTING_TYPE_LABELS,
+  ListingType,
+} from '@dezzlr/shared';
+import { ConfirmDialog } from '../../src/components/ConfirmDialog';
 import { DietaryBadge } from '../../src/components/DietaryBadge';
 import { DisputeModal } from '../../src/components/DisputeModal';
 import { OrderStatusBadge } from '../../src/components/OrderStatusBadge';
@@ -45,17 +54,11 @@ function formatCountdown(remainingSec: number): string {
 }
 
 function formatTimeOnly(iso: string): string {
-  return new Date(iso).toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return formatIstTime(iso);
 }
 
 function formatDateTime(iso: string): string {
-  return new Date(iso).toLocaleString([], {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  });
+  return formatIstDateTime(iso);
 }
 
 function getOrderMoney(order: MobileOrderDetail) {
@@ -284,6 +287,8 @@ export default function OrderDetailScreen() {
     },
   });
 
+  const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
+
   const cancelMutation = useMutation({
     mutationFn: () =>
       mobileFetch(`/orders/${id}/cancel`, {
@@ -293,6 +298,7 @@ export default function OrderDetailScreen() {
       cancelPollRef.current = true;
       setPollingPayment(false);
       setPaymentNotice(null);
+      setCancelConfirmOpen(false);
       void refetch();
       void queryClient.invalidateQueries({ queryKey: ['my-orders'] });
     },
@@ -515,7 +521,7 @@ export default function OrderDetailScreen() {
           </Pressable>
           <Pressable
             disabled={cancelMutation.isPending}
-            onPress={() => cancelMutation.mutate()}
+            onPress={() => setCancelConfirmOpen(true)}
             style={styles.cancelLink}
           >
             <Text style={styles.cancelLinkText}>{t(locale, 'cancelHold')}</Text>
@@ -551,7 +557,7 @@ export default function OrderDetailScreen() {
             {t(locale, 'prepaidOnlineSummary')}
           </Text>
           <Pressable
-            onPress={() => cancelMutation.mutate()}
+            onPress={() => setCancelConfirmOpen(true)}
             style={styles.cancelLink}
           >
             <Text style={styles.cancelLinkText}>{t(locale, 'cancelHold')}</Text>
@@ -642,7 +648,8 @@ export default function OrderDetailScreen() {
           <Text style={styles.subText}>{order.dispute.description}</Text>
           {order.dispute.resolution ? (
             <Text style={styles.disputeRes}>
-              {t(locale, 'disputeResolutionLabel')}: {order.dispute.resolution}
+              {t(locale, 'disputeResolutionLabel')}:{' '}
+              {formatDisputeResolutionLabel(order.dispute.resolution)}
               {order.dispute.adminNote ? ` · ${order.dispute.adminNote}` : ''}
             </Text>
           ) : null}
@@ -724,6 +731,26 @@ export default function OrderDetailScreen() {
           await refetch();
           void queryClient.invalidateQueries({ queryKey: ['my-orders'] });
         }}
+      />
+
+      <ConfirmDialog
+        visible={cancelConfirmOpen}
+        title={
+          order.status === 'CONFIRMED'
+            ? 'Cancel reservation?'
+            : 'Release reservation hold?'
+        }
+        message={
+          order.status === 'CONFIRMED'
+            ? `Cancel order ${order.orderNumber} from ${order.businessName}?`
+            : `Release unpaid hold ${order.orderNumber}?`
+        }
+        confirmLabel={t(locale, 'cancelOrder')}
+        cancelLabel={t(locale, 'cancel')}
+        tone="danger"
+        busy={cancelMutation.isPending}
+        onConfirm={() => cancelMutation.mutate()}
+        onCancel={() => setCancelConfirmOpen(false)}
       />
     </ScrollView>
   );

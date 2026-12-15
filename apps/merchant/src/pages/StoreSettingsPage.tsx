@@ -1,6 +1,11 @@
 import { useState } from 'react';
 import { BellRing } from 'lucide-react';
-import { DOCUMENT_TYPES } from '@dezzlr/shared';
+import {
+  DOCUMENT_TYPES,
+  formatDocTypeLabel,
+  formatStaffRoleLabel,
+  formatVerificationStatusLabel,
+} from '@dezzlr/shared';
 import { MerchantAccountSecurityCard } from '../components/MerchantAccountSecurityCard';
 import { triggerOrderAlert } from '../lib/alerts';
 import {
@@ -216,9 +221,15 @@ export function StoreSettingsPage({
           <div>
             <h3 className="text-base font-extrabold">KYC & FSSAI Verification</h3>
             <div className="mt-1 text-xs text-stone-600">
-              KYC Status: <strong>{profile.merchant.verificationStatus}</strong> · FSSAI:{' '}
-              <strong>{profile.merchant.fssaiStatus}</strong> (License{' '}
-              {profile.merchant.fssaiLicenseNo})
+              KYC status:{' '}
+              <strong>
+                {formatVerificationStatusLabel(profile.merchant.verificationStatus)}
+              </strong>{' '}
+              · FSSAI:{' '}
+              <strong>
+                {formatVerificationStatusLabel(profile.merchant.fssaiStatus)}
+              </strong>{' '}
+              (License {profile.merchant.fssaiLicenseNo})
             </div>
             {profile.merchant.verificationNotes && (
               <div className="mt-1 text-xs text-stone-500">
@@ -273,7 +284,7 @@ export function StoreSettingsPage({
             >
               {DOCUMENT_TYPES.map((d) => (
                 <option key={d} value={d}>
-                  {d}
+                  {formatDocTypeLabel(d)}
                 </option>
               ))}
             </select>
@@ -303,8 +314,10 @@ export function StoreSettingsPage({
             {profile.documents.map((d) => (
               <div key={d.id} className="flex items-center justify-between gap-2">
                 <span>
-                  {d.docType} ({d.documentNumber}) ·{' '}
-                  <span className="font-bold">{d.status}</span>
+                  {formatDocTypeLabel(d.docType)} ({d.documentNumber}) ·{' '}
+                  <span className="font-bold">
+                    {formatVerificationStatusLabel(d.status)}
+                  </span>
                 </span>
                 {d.hasPrivateFile && (
                   <button
@@ -387,7 +400,8 @@ export function StoreSettingsPage({
             {profile.staff.map((s) => (
               <div key={s.id} className="flex justify-between">
                 <span>
-                  {s.fullName} ({s.email}) · <strong>{s.staffRole}</strong>
+                  {s.fullName} ({s.email}) ·{' '}
+                  <strong>{formatStaffRoleLabel(s.staffRole)}</strong>
                 </span>
                 <span>{s.locationName ?? 'All locations'}</span>
               </div>

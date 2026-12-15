@@ -176,7 +176,7 @@ export default function TonightScreen() {
       ? `${ASSET_BASE_URL}${item.imageUrl}`
       : item.imageUrl;
     const totals = calculateOrderTotals(item.discountedPricePaise, feeRule);
-    const fee = item.estimatedPlatformFeePaise ?? totals.platformFeePaise;
+    const allInclusivePaise = totals.totalPayablePaise;
     const bellActive = isFavorited(item.locationId);
 
     return (
@@ -253,7 +253,7 @@ export default function TonightScreen() {
           <View style={styles.priceRow}>
             <View style={styles.priceLeft}>
               <Text style={styles.priceNow}>
-                {formatInr(item.discountedPricePaise)}
+                {formatInr(allInclusivePaise)}
               </Text>
               <Text style={styles.priceWorth}>
                 {formatInr(item.originalPricePaise)} {t(locale, 'worthLabel')}
@@ -264,7 +264,6 @@ export default function TonightScreen() {
                 </Text>
               ) : null}
             </View>
-            <Text style={styles.feeTag}>+{formatInr(fee)} fee</Text>
           </View>
 
           <Text style={styles.desc} numberOfLines={2}>
@@ -711,7 +710,6 @@ const styles = StyleSheet.create({
     textDecorationLine: 'line-through',
   },
   goneText: { fontSize: 11, fontWeight: '700', color: '#5E6B63' },
-  feeTag: { fontSize: 11, fontWeight: '800', color: '#5E6B63' },
   desc: { fontSize: 12, color: '#4F5B54', lineHeight: 17 },
   emptyBox: {
     margin: 20,

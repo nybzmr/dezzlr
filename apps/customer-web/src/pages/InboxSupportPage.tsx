@@ -14,7 +14,13 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { TICKET_CATEGORIES, TicketCategory } from '@dezzlr/shared';
+import {
+  formatIstDate,
+  formatIstDateTime,
+  formatTicketStatusLabel,
+  TICKET_CATEGORIES,
+  TicketCategory,
+} from '@dezzlr/shared';
 import { useAuthCart } from '../context/AuthCartContext';
 import { ApiError, apiFetch, CustomerOrder } from '../lib/api';
 
@@ -411,7 +417,7 @@ export function InboxSupportPage() {
                           </div>
                           <p className="text-xs text-[#4F5B54]">{notif.body}</p>
                           <div className="text-[10px] text-[#6E7A72]">
-                            {new Date(notif.createdAt).toLocaleString()}
+                            {formatIstDateTime(notif.createdAt)}
                           </div>
                         </div>
                         {!notif.isRead && (
@@ -450,7 +456,7 @@ export function InboxSupportPage() {
                             {ticket.subject}
                           </span>
                           <span className="rounded-full bg-[#E3F2EA] px-2.5 py-0.5 text-[10px] font-extrabold text-[#0B5D3B]">
-                            {ticket.status}
+                            {formatTicketStatusLabel(ticket.status)}
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold text-[#5E6B63]">
@@ -459,7 +465,7 @@ export function InboxSupportPage() {
                               ticket.category}
                           </span>
                           <span>·</span>
-                          <span>{new Date(ticket.createdAt).toLocaleDateString()}</span>
+                          <span>{formatIstDate(ticket.createdAt)}</span>
                         </div>
                         <p className="text-xs text-[#3D4B43]">{ticket.description}</p>
                         {ticket.resolutionNotes && (

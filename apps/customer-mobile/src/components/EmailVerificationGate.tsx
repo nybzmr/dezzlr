@@ -8,7 +8,6 @@ interface RequestEmailOtpResponse {
   sent: boolean;
   email: string;
   expiresAt: string;
-  devOtpPreview?: string;
 }
 
 interface VerifyEmailOtpResponse {
@@ -34,7 +33,6 @@ export function EmailVerificationGate({
   const [email, setEmail] = useState(initialEmail);
   const [otp, setOtp] = useState('');
   const [sentEmail, setSentEmail] = useState<string | null>(null);
-  const [devOtpPreview, setDevOtpPreview] = useState<string | null>(null);
   const [cooldownSec, setCooldownSec] = useState(0);
   const [sending, setSending] = useState(false);
   const [verifying, setVerifying] = useState(false);
@@ -61,7 +59,6 @@ export function EmailVerificationGate({
       setSentEmail(res.email);
       setEmail(res.email);
       setCooldownSec(30);
-      setDevOtpPreview(__DEV__ && res.devOtpPreview ? res.devOtpPreview : null);
     } catch (err) {
       setError(err instanceof MobileApiError ? err.message : 'Unable to send email OTP');
     } finally {
@@ -133,7 +130,6 @@ export function EmailVerificationGate({
                 onPress={() => {
                   setSentEmail(null);
                   setOtp('');
-                  setDevOtpPreview(null);
                   setError('');
                 }}
               >
@@ -141,7 +137,6 @@ export function EmailVerificationGate({
               </Pressable>
             ) : null}
           </View>
-          {devOtpPreview ? <Text style={styles.devOtp}>Dev OTP: {devOtpPreview}</Text> : null}
           <TextInput
             value={otp}
             onChangeText={(txt) => setOtp(txt.replace(/\D/g, '').slice(0, 6))}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Award, CloudRainWind, IndianRupee, Leaf, ShoppingBag, Sparkles } from 'lucide-react';
-import { formatInr } from '@dezzlr/shared';
+import { formatInr, formatIstDate } from '@dezzlr/shared';
 import { Link } from 'react-router-dom';
 import { useAuthCart } from '../context/AuthCartContext';
 import { apiFetch, CustomerImpactSummary } from '../lib/api';
@@ -188,9 +188,7 @@ export function ImpactPage() {
                         </div>
                         <div className="text-[#5E6B63]">
                           {r.orderNumber} · {r.itemsCount} item(s) ·{' '}
-                          {new Date(r.collectedAt).toLocaleDateString([], {
-                            dateStyle: 'medium',
-                          })}
+                          {formatIstDate(r.collectedAt, { includeYear: true })}
                         </div>
                       </div>
                       <div className="text-right">

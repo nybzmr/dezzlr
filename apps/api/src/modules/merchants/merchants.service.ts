@@ -471,10 +471,10 @@ export class MerchantsService {
       this.db.query<RowDataPacket[]>(
         `SELECT
            COUNT(*) AS total_listings,
-           SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END) AS active_listings,
-           COALESCE(SUM(total_qty), 0) AS total_units_listed,
-           COALESCE(SUM(available_qty), 0) AS available_units,
-           COALESCE(SUM(reserved_qty), 0) AS reserved_units,
+           SUM(CASE WHEN status = 'ACTIVE' AND pickup_end > NOW(3) AND best_before > NOW(3) THEN 1 ELSE 0 END) AS active_listings,
+           COALESCE(SUM(CASE WHEN status NOT IN ('EXPIRED', 'WITHDRAWN', 'MODERATED_BLOCKED') AND pickup_end > NOW(3) AND best_before > NOW(3) THEN total_qty ELSE 0 END), 0) AS total_units_listed,
+           COALESCE(SUM(CASE WHEN status NOT IN ('EXPIRED', 'WITHDRAWN', 'MODERATED_BLOCKED') AND pickup_end > NOW(3) AND best_before > NOW(3) THEN available_qty ELSE 0 END), 0) AS available_units,
+           COALESCE(SUM(CASE WHEN status NOT IN ('EXPIRED', 'WITHDRAWN', 'MODERATED_BLOCKED') AND pickup_end > NOW(3) AND best_before > NOW(3) THEN reserved_qty ELSE 0 END), 0) AS reserved_units,
            COALESCE(SUM(collected_qty), 0) AS rescued_units
          FROM food_listings
          WHERE merchant_id = ?`,

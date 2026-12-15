@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { SupportedLocale } from '@dezzlr/shared';
 import { ApiError, apiFetch, PublicConfigResponse, StoredSession } from '../lib/api';
-import { buildSimulatedGoogleToken, mountGoogleSignInButton } from '../lib/googleGsi';
+import { mountGoogleSignInButton } from '../lib/googleGsi';
 import { t } from '../lib/translations';
 
 type RecoveryTab = 'EMAIL' | 'SMS' | 'GOOGLE';
@@ -23,7 +23,6 @@ interface RequestOtpRes {
   channel: 'EMAIL' | 'SMS';
   expiresAt: string;
   message: string;
-  devOtpPreview?: string;
 }
 
 interface RequestChangeOtpRes {
@@ -31,7 +30,6 @@ interface RequestChangeOtpRes {
   channel: 'EMAIL' | 'SMS';
   maskedTarget: string;
   expiresAt: string;
-  devOtpPreview?: string;
 }
 
 interface VerifyRecoveryRes {
@@ -75,6 +73,10 @@ function PasswordInput({
   required = true,
   minLength,
   maxLength = 128,
+  autoComplete = 'new-password',
+  name,
+  preventAutofill = true,
+  resetSignal = 0,
 }: {
   value: string;
   onChange: (val: string) => void;
@@ -82,17 +84,56 @@ function PasswordInput({
   required?: boolean;
   minLength?: number;
   maxLength?: number;
+  autoComplete?: string;
+  name?: string;
+  preventAutofill?: boolean;
+  resetSignal?: number | string;
 }) {
   const [visible, setVisible] = useState(false);
+  const [unlocked, setUnlocked] = useState(!preventAutofill);
+  const [prevReset, setPrevReset] = useState(resetSignal);
+
+  if (prevReset !== resetSignal) {
+    setPrevReset(resetSignal);
+    setVisible(false);
+    setUnlocked(!preventAutofill);
+  }
+
+  useEffect(() => {
+    if (!value) {
+      setVisible(false);
+    }
+  }, [value]);
+
+  const unlockInput = () => {
+    if (preventAutofill && !unlocked) {
+      setUnlocked(true);
+    }
+  };
+
   return (
     <div className="relative">
       <input
         type={visible ? 'text' : 'password'}
+        name={name}
+        autoComplete={autoComplete}
+        readOnly={preventAutofill && !unlocked}
+        onFocus={unlockInput}
+        onPointerDown={unlockInput}
+        onMouseDown={unlockInput}
+        onKeyDown={unlockInput}
+        data-lpignore="true"
+        data-1p-ignore="true"
+        data-bwignore="true"
+        data-form-type="other"
         required={required}
         minLength={minLength}
         maxLength={maxLength}
         value={value}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => {
+          unlockInput();
+          onChange(e.target.value);
+        }}
         placeholder={placeholder}
         className="w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] py-2.5 pr-10 pl-3 text-sm font-medium"
       />
@@ -149,17 +190,15 @@ export function PasswordRecoveryModal({
   const [otpSent, setOtpSent] = useState(false);
   const [otp, setOtp] = useState('');
   const [cooldownSec, setCooldownSec] = useState(0);
-  const [devOtpPreview, setDevOtpPreview] = useState<string | null>(null);
   const [resetSession, setResetSession] = useState<VerifyRecoveryRes | null>(null);
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [simGoogleEmail, setSimGoogleEmail] = useState(initialEmail?.trim() || 'zmrnyb@gmail.com');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const googleBtnRef = useRef<HTMLDivElement | null>(null);
 
-  const googleEnabled = Boolean(googleAuth?.enabled);
+  const googleEnabled = Boolean(googleAuth?.enabled && googleAuth.mode === 'google');
 
   useEffect(() => {
     if (cooldownSec <= 0) return undefined;
@@ -187,7 +226,6 @@ export function PasswordRecoveryModal({
     setOtpSent(false);
     setOtp('');
     setCooldownSec(0);
-    setDevOtpPreview(null);
     setError('');
     setInfo('');
     if (next === 'SMS') {
@@ -212,7 +250,6 @@ export function PasswordRecoveryModal({
       setOtpSent(true);
       setCooldownSec(30);
       setInfo(res.message);
-      setDevOtpPreview(import.meta.env.DEV && res.devOtpPreview ? res.devOtpPreview : null);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not send reset OTP');
     } finally {
@@ -284,6 +321,8 @@ export function PasswordRecoveryModal({
           newPassword,
         }),
       });
+      setNewPassword('');
+      setConfirmPassword('');
       onRecovered(res.email);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not reset password');
@@ -337,6 +376,10 @@ export function PasswordRecoveryModal({
                 New Password
               </label>
               <PasswordInput
+                name="dezzlr_recovery_new_secret"
+                autoComplete="new-password"
+                preventAutofill
+                resetSignal={resetSession.resetToken}
                 minLength={8}
                 value={newPassword}
                 onChange={setNewPassword}
@@ -349,6 +392,10 @@ export function PasswordRecoveryModal({
                 Confirm New Password
               </label>
               <PasswordInput
+                name="dezzlr_recovery_confirm_secret"
+                autoComplete="new-password"
+                preventAutofill
+                resetSignal={resetSession.resetToken}
                 minLength={8}
                 value={confirmPassword}
                 onChange={setConfirmPassword}
@@ -403,38 +450,9 @@ export function PasswordRecoveryModal({
                 <p className="text-xs text-[#5E6B63]">
                   Sign in with the Google account linked to your Dezzlr customer profile (or your registered Gmail address) to set a new password.
                 </p>
-                {googleAuth?.mode === 'google' ? (
-                  <div className="flex justify-center py-2">
-                    <div ref={googleBtnRef} />
-                  </div>
-                ) : (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      void verifyGoogleToken(buildSimulatedGoogleToken(simGoogleEmail));
-                    }}
-                    className="space-y-2 rounded-2xl border border-[#EFE8DA] bg-[#FBF9F4] p-3"
-                  >
-                    <div className="text-[11px] font-bold text-[#5E6B63]">
-                      Dev Google Verification
-                    </div>
-                    <input
-                      type="email"
-                      required
-                      value={simGoogleEmail}
-                      onChange={(e) => setSimGoogleEmail(e.target.value)}
-                      placeholder="your-google@gmail.com"
-                      className="w-full rounded-xl border border-[#DDD4C4] bg-white px-3 py-2 text-xs font-semibold"
-                    />
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      className="w-full rounded-xl bg-[#0B5D3B] py-2.5 text-xs font-extrabold text-white disabled:opacity-50"
-                    >
-                      {busy ? 'Verifying...' : 'Verify with Google Account'}
-                    </button>
-                  </form>
-                )}
+                <div className="flex justify-center py-2">
+                  <div ref={googleBtnRef} />
+                </div>
               </div>
             ) : !otpSent ? (
               <form onSubmit={(e) => void handleRequestOtp(e)} className="space-y-3">
@@ -475,7 +493,6 @@ export function PasswordRecoveryModal({
                     onClick={() => {
                       setOtpSent(false);
                       setOtp('');
-                      setDevOtpPreview(null);
                       setError('');
                     }}
                     className="font-bold text-[#0B5D3B] underline"
@@ -483,12 +500,6 @@ export function PasswordRecoveryModal({
                     Change
                   </button>
                 </div>
-
-                {devOtpPreview && (
-                  <div className="rounded-xl border border-emerald-200 bg-[#FBF9F4] px-3 py-2 font-mono text-xs text-[#0B5D3B]">
-                    Dev OTP: <strong>{devOtpPreview}</strong>
-                  </div>
-                )}
 
                 <input
                   type="text"
@@ -559,19 +570,38 @@ export function PasswordSecurityModal({
   const [otpSent, setOtpSent] = useState(false);
   const [maskedTarget, setMaskedTarget] = useState('');
   const [otp, setOtp] = useState('');
-  const [devOtpPreview, setDevOtpPreview] = useState<string | null>(null);
   const [cooldownSec, setCooldownSec] = useState(0);
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [formResetKey, setFormResetKey] = useState(0);
   const googleBtnRef = useRef<HTMLDivElement | null>(null);
   const latestFormRef = useRef({ currentPassword, newPassword, confirmPassword });
   latestFormRef.current = { currentPassword, newPassword, confirmPassword };
 
   const canVerifyWithGoogle = Boolean(
-    googleAuth?.enabled && (hasGoogleLinked || userEmail.endsWith('@gmail.com')),
+    googleAuth?.enabled &&
+      googleAuth.mode === 'google' &&
+      (hasGoogleLinked || userEmail.endsWith('@gmail.com')),
   );
+
+  const clearSensitiveFields = () => {
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
+    setOtp('');
+    setMaskedTarget('');
+    setOtpSent(false);
+    setCooldownSec(0);
+    setFormResetKey((n) => n + 1);
+  };
+
+  useEffect(() => {
+    clearSensitiveFields();
+    setUseGoogleVerify(false);
+    setError('');
+  }, [userEmail, hasPasswordSet]);
 
   useEffect(() => {
     if (cooldownSec <= 0) return undefined;
@@ -584,12 +614,15 @@ export function PasswordSecurityModal({
   const switchTab = (next: SecurityTab) => {
     setTab(next);
     setUseGoogleVerify(false);
-    setOtpSent(false);
-    setOtp('');
-    setDevOtpPreview(null);
-    setMaskedTarget('');
-    setCooldownSec(0);
+    clearSensitiveFields();
     setError('');
+  };
+
+  const handleClose = () => {
+    clearSensitiveFields();
+    setUseGoogleVerify(false);
+    setError('');
+    onClose();
   };
 
   const handleRequestChangeOtp = async (channel: 'EMAIL' | 'SMS') => {
@@ -603,7 +636,6 @@ export function PasswordSecurityModal({
       setOtpSent(true);
       setMaskedTarget(res.maskedTarget);
       setCooldownSec(30);
-      setDevOtpPreview(import.meta.env.DEV && res.devOtpPreview ? res.devOtpPreview : null);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to send verification OTP');
     } finally {
@@ -613,6 +645,10 @@ export function PasswordSecurityModal({
 
   const submitPasswordChange = async (googleIdToken?: string) => {
     const form = latestFormRef.current;
+    if (tab === 'PASSWORD' && hasPasswordSet && !googleIdToken && !form.currentPassword) {
+      setError('Please enter your current password');
+      return;
+    }
     if (form.newPassword.length < 8) {
       setError('New password must be at least 8 characters');
       return;
@@ -641,6 +677,8 @@ export function PasswordSecurityModal({
           newPassword: form.newPassword,
         }),
       });
+      clearSensitiveFields();
+      setUseGoogleVerify(false);
       onChanged(nextSession);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not update password');
@@ -683,7 +721,7 @@ export function PasswordSecurityModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             className="rounded-full p-1 text-[#5E6B63] hover:bg-[#F6F1E7]"
           >
             <X className="h-4 w-4" />
@@ -743,7 +781,7 @@ export function PasswordSecurityModal({
             <button
               type="button"
               onClick={() => {
-                onClose();
+                handleClose();
                 if (tab === 'EMAIL_OTP') {
                   onRequestVerifyEmail();
                 } else {
@@ -757,6 +795,7 @@ export function PasswordSecurityModal({
           </div>
         ) : (
           <form
+            autoComplete="off"
             onSubmit={(e) => {
               e.preventDefault();
               if (!useGoogleVerify) {
@@ -771,6 +810,10 @@ export function PasswordSecurityModal({
                   Current Password
                 </label>
                 <PasswordInput
+                  name="dezzlr_sec_curr_secret"
+                  autoComplete="one-time-code"
+                  preventAutofill
+                  resetSignal={formResetKey}
                   value={currentPassword}
                   onChange={setCurrentPassword}
                   placeholder="Enter current password"
@@ -802,11 +845,6 @@ export function PasswordSecurityModal({
                     <div className="text-[11px] font-medium text-[#4F5B54]">
                       6-digit code sent to <strong>{maskedTarget}</strong>
                     </div>
-                    {devOtpPreview && (
-                      <div className="rounded-lg border border-emerald-200 bg-white px-2.5 py-1 font-mono text-[11px] text-[#0B5D3B]">
-                        Dev OTP: <strong>{devOtpPreview}</strong>
-                      </div>
-                    )}
                     <input
                       type="text"
                       inputMode="numeric"
@@ -828,6 +866,10 @@ export function PasswordSecurityModal({
                 New Password
               </label>
               <PasswordInput
+                name="dezzlr_sec_new_secret"
+                autoComplete="new-password"
+                preventAutofill
+                resetSignal={formResetKey}
                 minLength={8}
                 value={newPassword}
                 onChange={setNewPassword}
@@ -842,6 +884,10 @@ export function PasswordSecurityModal({
                 Confirm New Password
               </label>
               <PasswordInput
+                name="dezzlr_sec_confirm_secret"
+                autoComplete="new-password"
+                preventAutofill
+                resetSignal={formResetKey}
                 minLength={8}
                 value={confirmPassword}
                 onChange={setConfirmPassword}
@@ -854,6 +900,8 @@ export function PasswordSecurityModal({
                 type="button"
                 onClick={() => {
                   setUseGoogleVerify((v) => !v);
+                  setCurrentPassword('');
+                  setFormResetKey((n) => n + 1);
                   setError('');
                 }}
                 className="text-xs font-bold text-[#0B5D3B] underline"
@@ -865,25 +913,14 @@ export function PasswordSecurityModal({
             )}
 
             {useGoogleVerify ? (
-              googleAuth?.mode === 'google' ? (
-                <div className="space-y-2 rounded-2xl border border-[#EFE8DA] bg-[#FBF9F4] p-3 text-center">
-                  <div className="text-xs font-semibold text-[#4F5B54]">
-                    Enter your new password above, then confirm with Google:
-                  </div>
-                  <div className="flex justify-center">
-                    <div ref={googleBtnRef} />
-                  </div>
+              <div className="space-y-2 rounded-2xl border border-[#EFE8DA] bg-[#FBF9F4] p-3 text-center">
+                <div className="text-xs font-semibold text-[#4F5B54]">
+                  Enter your new password above, then confirm with Google:
                 </div>
-              ) : (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void submitPasswordChange(buildSimulatedGoogleToken(userEmail))}
-                  className="w-full rounded-2xl bg-[#0B5D3B] py-3 text-sm font-extrabold text-white hover:bg-[#094C30] disabled:opacity-50"
-                >
-                  {busy ? 'Verifying...' : `Verify (${userEmail}) & Save Password`}
-                </button>
-              )
+                <div className="flex justify-center">
+                  <div ref={googleBtnRef} />
+                </div>
+              </div>
             ) : (
               <button
                 type="submit"

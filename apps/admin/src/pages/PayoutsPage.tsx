@@ -6,7 +6,17 @@ import {
   IndianRupee,
   RefreshCw,
 } from 'lucide-react';
-import { formatInr } from '@dezzlr/shared';
+import {
+  formatInr,
+  formatIstDateTime,
+  formatPayableKindLabel,
+  formatPayableStatusLabel,
+  formatPayoutBatchStatusLabel,
+  formatPayoutMethodLabel,
+  formatSettlementOutcomeLabel,
+  formatSignedInr,
+} from '@dezzlr/shared';
+import { ConfirmDialog } from '@dezzlr/shared-ui';
 import { ApiError, apiFetch, downloadProtectedFile } from '../lib/api';
 
 interface EligibleMerchantPreview {
@@ -70,10 +80,62 @@ interface PayoutBatchPayable {
   id: string;
   orderId: string;
   orderNumber: string;
+  kind?: string;
   merchantId: string;
   amountPaise: number;
   status: string;
   eligibleAt: string;
+}
+
+interface AdminPayableLine {
+  payableId: string;
+  orderId: string;
+  orderNumber: string;
+  merchantId: string;
+  merchantName: string;
+  kind: string;
+  amountPaise: number;
+  status: string;
+  eligibleAt: string;
+  orderStatus: string;
+  settlementOutcome: string | null;
+  disputeStatus: string;
+  accountVerified: boolean;
+  batchId: string | null;
+  utr: string | null;
+  paidAt: string | null;
+  createdAt: string;
+}
+
+interface AdminPayableLinesResponse {
+  totals: {
+    pendingHoldPaise: number;
+    eligiblePaise: number;
+    heldDisputePaise: number;
+    batchedPaise: number;
+    paidPaise: number;
+    voidPaise: number;
+    totalCount: number;
+    countsByStatus: Record<string, number>;
+  };
+  lines: AdminPayableLine[];
+}
+
+type PayableLineFilter =
+  | 'ALL'
+  | 'PENDING_HOLD'
+  | 'ELIGIBLE'
+  | 'HELD_DISPUTE'
+  | 'BATCHED'
+  | 'PAID'
+  | 'VOID';
+
+function payableStatusBadgeClass(status: string): string {
+  if (status === 'ELIGIBLE' || status === 'PAID') return 'bg-emerald-100 text-emerald-900';
+  if (status === 'PENDING_HOLD') return 'bg-amber-100 text-amber-900';
+  if (status === 'HELD_DISPUTE') return 'bg-red-100 text-red-900';
+  if (status === 'BATCHED') return 'bg-sky-100 text-sky-900';
+  return 'bg-stone-100 text-stone-700';
 }
 
 interface PayoutBatchDetail {
@@ -117,14 +179,33 @@ export function PayoutsPage({
 }) {
   const [preview, setPreview] = useState<EligiblePreviewResponse | null>(null);
   const [batches, setBatches] = useState<PayoutBatchSummary[]>([]);
+  const [linesData, setLinesData] = useState<AdminPayableLinesResponse | null>(null);
+  const [lineFilter, setLineFilter] = useState<PayableLineFilter>('ALL');
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
   const [batchDetail, setBatchDetail] = useState<PayoutBatchDetail | null>(null);
   const [batchNotes, setBatchNotes] = useState('');
   const [utrInputs, setUtrInputs] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
+  const [linesLoading, setLinesLoading] = useState(false);
+  const [linesError, setLinesError] = useState('');
+  const [confirmBatchOpen, setConfirmBatchOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [markingItemId, setMarkingItemId] = useState<string | null>(null);
+
+  const loadLines = useCallback(async (filter: PayableLineFilter) => {
+    setLinesLoading(true);
+    setLinesError('');
+    try {
+      const qs = filter === 'ALL' ? '' : `?status=${encodeURIComponent(filter)}`;
+      const res = await apiFetch<AdminPayableLinesResponse>(`/admin/payouts/lines${qs}`);
+      setLinesData(res);
+    } catch (e) {
+      setLinesError(e instanceof ApiError ? e.message : 'Failed to load payout lines');
+    } finally {
+      setLinesLoading(false);
+    }
+  }, []);
 
   const loadDetail = useCallback(
     async (batchId: string) => {
@@ -145,12 +226,16 @@ export function PayoutsPage({
       setLoading(true);
       onError('');
       try {
-        const [prevRes, batchesRes] = await Promise.all([
+        const lineQs = lineFilter === 'ALL' ? '' : `?status=${encodeURIComponent(lineFilter)}`;
+        const [prevRes, batchesRes, linesRes] = await Promise.all([
           apiFetch<EligiblePreviewResponse>('/admin/payouts/eligible-preview'),
           apiFetch<{ batches: PayoutBatchSummary[] }>('/admin/payouts/batches'),
+          apiFetch<AdminPayableLinesResponse>(`/admin/payouts/lines${lineQs}`),
         ]);
         setPreview(prevRes);
         setBatches(batchesRes.batches);
+        setLinesData(linesRes);
+        setLinesError('');
 
         const nextSelected =
           preferredBatchId !== undefined
@@ -171,7 +256,7 @@ export function PayoutsPage({
         setLoading(false);
       }
     },
-    [loadDetail, onError, selectedBatchId],
+    [lineFilter, loadDetail, onError, selectedBatchId],
   );
 
   useEffect(() => {
@@ -210,6 +295,7 @@ export function PayoutsPage({
       onError(e instanceof ApiError ? e.message : 'Failed to create payout batch');
     } finally {
       setCreating(false);
+      setConfirmBatchOpen(false);
     }
   };
 
@@ -252,7 +338,7 @@ export function PayoutsPage({
         }),
       });
       onMessage(
-        `Marked ${item.merchantName} paid (${utr}). Batch status: ${res.status} (${res.paidItemCount}/${res.totalItemCount} paid).`,
+        `Marked ${item.merchantName} paid (${utr}). Batch status: ${formatPayoutBatchStatusLabel(res.status)} (${res.paidItemCount}/${res.totalItemCount} paid).`,
       );
       await loadOverview(batchId);
     } catch (e) {
@@ -312,7 +398,7 @@ export function PayoutsPage({
                         </td>
                         <td className="py-2 pr-3 text-stone-700">{m.accountHolderName}</td>
                         <td className="py-2 pr-3 font-mono text-[11px] text-stone-700">
-                          {m.payoutMethod} · {m.destinationSnapshot}
+                          {formatPayoutMethodLabel(m.payoutMethod)} · {m.destinationSnapshot}
                         </td>
                         <td className="py-2 pr-3">
                           {m.payableCount}
@@ -357,8 +443,8 @@ export function PayoutsPage({
               <button
                 type="button"
                 disabled={creating || preview.merchantCount === 0}
-                onClick={() => void handleCreateBatch()}
-                className="rounded-xl bg-emerald-800 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-900 disabled:cursor-not-allowed disabled:opacity-50"
+                onClick={() => setConfirmBatchOpen(true)}
+                className="rounded-xl bg-[#0B5D3B] px-4 py-2 text-xs font-bold text-white hover:bg-[#084A2E] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {creating
                   ? 'Creating batch...'
@@ -384,6 +470,189 @@ export function PayoutsPage({
               </div>
             )}
           </div>
+        )}
+      </div>
+
+      {/* All Individual Payout Lines (including On Hold with Release Date) */}
+      <div className="rounded-2xl border border-stone-200 bg-white p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base font-extrabold text-stone-900">
+              All payout lines ({linesData?.totals.totalCount ?? 0})
+            </h2>
+            <p className="mt-0.5 text-stone-500">
+              Every order-level merchant payable and adjustment, including lines currently on hold and their scheduled release date in IST.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                'ALL',
+                'PENDING_HOLD',
+                'ELIGIBLE',
+                'HELD_DISPUTE',
+                'BATCHED',
+                'PAID',
+                'VOID',
+              ] as PayableLineFilter[]
+            ).map((statusKey) => {
+              const count =
+                statusKey === 'ALL'
+                  ? (linesData?.totals.totalCount ?? 0)
+                  : (linesData?.totals.countsByStatus?.[statusKey] ?? 0);
+              return (
+                <button
+                  key={statusKey}
+                  type="button"
+                  onClick={() => {
+                    setLineFilter(statusKey);
+                    void loadLines(statusKey);
+                  }}
+                  className={`rounded-xl px-2.5 py-1 text-[11px] font-semibold transition ${
+                    lineFilter === statusKey
+                      ? 'bg-[#0B5D3B] text-white'
+                      : 'border border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100'
+                  }`}
+                >
+                  {statusKey === 'ALL' ? 'All' : formatPayableStatusLabel(statusKey)} ({count})
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {linesData && (
+          <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+            {(
+              [
+                ['PENDING_HOLD', linesData.totals.pendingHoldPaise],
+                ['ELIGIBLE', linesData.totals.eligiblePaise],
+                ['HELD_DISPUTE', linesData.totals.heldDisputePaise],
+                ['BATCHED', linesData.totals.batchedPaise],
+                ['PAID', linesData.totals.paidPaise],
+                ['VOID', linesData.totals.voidPaise],
+              ] as Array<[string, number]>
+            ).map(([statusKey, amount]) => (
+              <div key={statusKey} className="rounded-xl border border-stone-200 bg-[#FCF9F3] p-2.5">
+                <div className="text-[11px] font-semibold text-stone-600">
+                  {formatPayableStatusLabel(statusKey)}
+                </div>
+                <div className="mt-0.5 text-sm font-extrabold text-stone-900">
+                  {formatInr(amount)}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {linesError ? (
+          <div className="mt-3 rounded-xl border border-red-200 bg-red-50 p-3 text-red-800">
+            {linesError}
+          </div>
+        ) : linesLoading && !linesData ? (
+          <p className="mt-4 text-stone-500">Loading payout lines...</p>
+        ) : !linesData || linesData.lines.length === 0 ? (
+          <div className="mt-3 rounded-xl border border-stone-200 bg-stone-50 p-4 text-stone-600">
+            No payout lines match this filter yet.
+          </div>
+        ) : (
+          <>
+            <div className="mt-3 space-y-2.5 md:hidden">
+              {linesData.lines.map((line) => (
+                <div
+                  key={line.payableId}
+                  className="rounded-xl border border-stone-200 bg-[#FCF9F3] p-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="font-mono font-bold text-stone-900">
+                        {line.orderNumber}
+                      </div>
+                      <div className="text-stone-700">{line.merchantName}</div>
+                    </div>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${payableStatusBadgeClass(line.status)}`}
+                    >
+                      {formatPayableStatusLabel(line.status)}
+                    </span>
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-600">
+                    <span>{formatPayableKindLabel(line.kind)}</span>
+                    <span className="text-sm font-extrabold text-stone-900">
+                      {formatSignedInr(line.amountPaise)}
+                    </span>
+                  </div>
+                  <div className="mt-1 text-[11px] text-stone-500">
+                    Release date: {formatIstDateTime(line.eligibleAt)}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-3 hidden max-h-96 overflow-auto rounded-xl border border-stone-200 md:block">
+              <table className="w-full text-left text-xs">
+                <thead className="sticky top-0 border-b border-stone-200 bg-stone-50 text-stone-500">
+                  <tr>
+                    <th className="px-3 py-2">Order</th>
+                    <th className="px-3 py-2">Partner</th>
+                    <th className="px-3 py-2">Type</th>
+                    <th className="px-3 py-2">Status</th>
+                    <th className="px-3 py-2">Release date</th>
+                    <th className="px-3 py-2">Batch / UTR</th>
+                    <th className="px-3 py-2 text-right">Amount</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stone-100">
+                  {linesData.lines.map((line) => (
+                    <tr key={line.payableId} className="hover:bg-stone-50/60">
+                      <td className="px-3 py-2">
+                        <div className="font-mono font-bold text-stone-900">
+                          {line.orderNumber}
+                        </div>
+                        <div className="text-[10px] text-stone-500">
+                          {formatSettlementOutcomeLabel(line.settlementOutcome, '') ||
+                            formatIstDateTime(line.createdAt)}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2">
+                        <div className="font-semibold text-stone-900">
+                          {line.merchantName}
+                        </div>
+                        {!line.accountVerified && line.status === 'ELIGIBLE' && (
+                          <div className="text-[10px] font-semibold text-amber-800">
+                            Payout account unverified
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-stone-700">
+                        {formatPayableKindLabel(line.kind)}
+                      </td>
+                      <td className="px-3 py-2">
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${payableStatusBadgeClass(line.status)}`}
+                        >
+                          {formatPayableStatusLabel(line.status)}
+                        </span>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2 text-stone-700">
+                        {formatIstDateTime(line.eligibleAt)}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-[11px] text-stone-600">
+                        {line.utr
+                          ? `UTR: ${line.utr}`
+                          : line.batchId
+                            ? `Batch ${line.batchId.slice(0, 8)}`
+                            : '—'}
+                      </td>
+                      <td className="px-3 py-2 text-right font-extrabold text-stone-900">
+                        {formatSignedInr(line.amountPaise)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
 
@@ -418,13 +687,13 @@ export function PayoutsPage({
                           Batch {b.id.slice(0, 8)}
                         </div>
                         <div className="text-[11px] text-stone-500">
-                          {new Date(b.createdAt).toLocaleString()} · {b.createdByEmail}
+                          {formatIstDateTime(b.createdAt)} · {b.createdByEmail}
                         </div>
                       </button>
                       <span
                         className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${batchStatusBadgeClass(b.status)}`}
                       >
-                        {b.status}
+                        {formatPayoutBatchStatusLabel(b.status)}
                       </span>
                     </div>
 
@@ -484,15 +753,15 @@ export function PayoutsPage({
                     <span
                       className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${batchStatusBadgeClass(batchDetail.status)}`}
                     >
-                      {batchDetail.status}
+                      {formatPayoutBatchStatusLabel(batchDetail.status)}
                     </span>
                   </div>
                   <div className="mt-1 text-stone-600">
                     Total: <strong>{formatInr(batchDetail.totalPaise)}</strong> ·{' '}
                     {batchDetail.merchantCount} merchant(s) · Created{' '}
-                    {new Date(batchDetail.createdAt).toLocaleString()}
+                    {formatIstDateTime(batchDetail.createdAt)}
                     {batchDetail.paidAt &&
-                      ` · Paid ${new Date(batchDetail.paidAt).toLocaleString()}`}
+                      ` · Paid ${formatIstDateTime(batchDetail.paidAt)}`}
                   </div>
                   {batchDetail.notes && (
                     <div className="mt-1 text-stone-500">Notes: {batchDetail.notes}</div>
@@ -529,7 +798,7 @@ export function PayoutsPage({
                             {item.merchantName}
                           </div>
                           <div className="text-[11px] text-stone-600">
-                            Payee: {item.payeeName} · {item.payoutMethod} ·{' '}
+                            Payee: {item.payeeName} · {formatPayoutMethodLabel(item.payoutMethod)} ·{' '}
                             <span className="font-mono">{item.destinationSnapshot}</span> ·{' '}
                             {item.payableCount} payable(s)
                           </div>
@@ -554,7 +823,7 @@ export function PayoutsPage({
                       {isPaid ? (
                         <div className="mt-2 rounded-lg bg-emerald-50 px-2.5 py-1.5 font-mono text-[11px] text-emerald-900">
                           UTR: <strong>{item.utr}</strong> · Paid{' '}
-                          {item.paidAt ? new Date(item.paidAt).toLocaleString() : ''}
+                          {item.paidAt ? formatIstDateTime(item.paidAt) : ''}
                         </div>
                       ) : (
                         <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -594,8 +863,9 @@ export function PayoutsPage({
                     <thead className="border-b border-stone-200 bg-stone-50 text-stone-500">
                       <tr>
                         <th className="px-3 py-2">Order</th>
+                        <th className="px-3 py-2">Type</th>
                         <th className="px-3 py-2">Status</th>
-                        <th className="px-3 py-2">Eligible At</th>
+                        <th className="px-3 py-2">Release date</th>
                         <th className="px-3 py-2 text-right">Amount</th>
                       </tr>
                     </thead>
@@ -605,12 +875,17 @@ export function PayoutsPage({
                           <td className="px-3 py-1.5 font-mono font-bold">
                             {p.orderNumber}
                           </td>
-                          <td className="px-3 py-1.5 font-semibold">{p.status}</td>
+                          <td className="px-3 py-1.5 text-stone-700">
+                            {formatPayableKindLabel(p.kind ?? 'PAYABLE')}
+                          </td>
+                          <td className="px-3 py-1.5 font-semibold">
+                            {formatPayableStatusLabel(p.status)}
+                          </td>
                           <td className="px-3 py-1.5 text-stone-500">
-                            {new Date(p.eligibleAt).toLocaleString()}
+                            {formatIstDateTime(p.eligibleAt)}
                           </td>
                           <td className="px-3 py-1.5 text-right font-bold">
-                            {formatInr(p.amountPaise)}
+                            {formatSignedInr(p.amountPaise)}
                           </td>
                         </tr>
                       ))}
@@ -622,6 +897,21 @@ export function PayoutsPage({
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmBatchOpen}
+        title="Create payout batch?"
+        message={
+          preview
+            ? `Lock ${preview.payableCount} ready payable(s) across ${preview.merchantCount} verified partner(s) totaling ${formatInr(preview.totalPaise)} into a new payout batch?`
+            : 'Lock ready payables into a new payout batch?'
+        }
+        confirmLabel="Create batch"
+        cancelLabel="Cancel"
+        busy={creating}
+        onConfirm={() => void handleCreateBatch()}
+        onCancel={() => setConfirmBatchOpen(false)}
+      />
     </div>
   );
 }

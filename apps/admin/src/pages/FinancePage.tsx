@@ -5,7 +5,11 @@ import {
   RefreshCw,
   Wallet,
 } from 'lucide-react';
-import { formatInr } from '@dezzlr/shared';
+import {
+  formatInr,
+  formatPayableStatusLabel,
+  formatSignedInr,
+} from '@dezzlr/shared';
 import { ApiError, apiFetch } from '../lib/api';
 
 interface FinanceSummaryResponse {
@@ -185,10 +189,7 @@ export function FinancePage({
               )}
               <div>
                 <div className="text-sm font-extrabold">
-                  Conservation Check: {formatInr(summary.checkPaise)}{' '}
-                  <span className="font-mono text-xs">
-                    ({summary.checkPaise} paise)
-                  </span>
+                  Ledger balance check: {formatSignedInr(summary.checkPaise)}
                 </div>
                 <div className="text-[11px]">
                   {checkNonZero
@@ -259,8 +260,8 @@ export function FinancePage({
                     key={status}
                     className="rounded-xl border border-stone-200 bg-stone-50 p-3"
                   >
-                    <div className="font-mono text-[10px] font-bold text-stone-500">
-                      {status}
+                    <div className="text-[11px] font-bold text-stone-600">
+                      {formatPayableStatusLabel(status)}
                     </div>
                     <div className="mt-1 text-sm font-extrabold text-stone-900">
                       {formatInr(amount)}

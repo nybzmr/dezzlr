@@ -21,7 +21,10 @@ import {
   calculateOrderTotals,
   DEFAULT_RESERVATION_FEE_CONFIG,
   DietaryType,
+  formatAllergenLabel,
   formatInr,
+  formatIstDateTime,
+  formatListingCategoryLabel,
   LAKHIMPUR_LOCALITIES,
   LISTING_CATEGORIES,
   LISTING_TYPE_LABELS,
@@ -104,12 +107,14 @@ function StorePinsMap({
   centerLng,
   onSelectListing,
   locale,
+  feeRule,
 }: {
   listings: DiscoveryListing[];
   centerLat: number;
   centerLng: number;
   onSelectListing: (id: string) => void;
   locale: 'en' | 'hi';
+  feeRule: ReservationFeeConfig;
 }) {
   const stores = useMemo(() => {
     const map = new Map<
@@ -221,7 +226,15 @@ function StorePinsMap({
             >
               {s.listings.length} · ₹
               {Math.round(
-                Math.min(...s.listings.map((l) => l.discountedPricePaise)) / 100,
+                Math.min(
+                  ...s.listings.map(
+                    (l) =>
+                      calculateOrderTotals(
+                        l.discountedPricePaise,
+                        feeRule,
+                      ).totalPayablePaise,
+                  ),
+                ) / 100,
               )}
             </button>
           );
@@ -279,7 +292,12 @@ function StorePinsMap({
                   </div>
                   <div className="text-right">
                     <div className="text-sm font-extrabold text-[#0B5D3B]">
-                      {formatInr(item.discountedPricePaise)}
+                      {formatInr(
+                        calculateOrderTotals(
+                          item.discountedPricePaise,
+                          feeRule,
+                        ).totalPayablePaise,
+                      )}
                     </div>
                     <div className="text-[11px] text-[#5E6B63]">
                       {item.availableQty} {t(locale, 'leftLabel')}
@@ -610,7 +628,7 @@ export function DiscoverPage() {
 
           {/* Overlapping Store Initials Badge like screenshot */}
           <div className="absolute -bottom-4 left-4 flex h-10 w-10 items-center justify-center rounded-xl border border-[#E6DFD1] bg-white text-sm font-extrabold text-[#0B5D3B] shadow-sm">
-            {item.merchant.businessName.replace('[DEMO] ', '').slice(0, 1).toUpperCase()}
+            {item.merchant.businessName.slice(0, 1).toUpperCase()}
           </div>
         </div>
 
@@ -677,19 +695,11 @@ export function DiscoverPage() {
             <div>
               <div className="flex items-baseline gap-2">
                 <span className="text-xl font-extrabold text-[#0B5D3B] tabular-nums">
-                  {formatInr(item.discountedPricePaise)}
+                  {formatInr(itemTotals.totalPayablePaise)}
                 </span>
                 <span className="text-xs text-[#85918A] line-through tabular-nums">
                   {formatInr(item.originalPricePaise)} {t(locale, 'worthLabel')}
                 </span>
-              </div>
-              <div className="text-[11px] font-semibold text-[#5E6B63]">
-                {t(locale, 'totalToPayNow')}:{' '}
-                <strong className="text-[#18221D]">
-                  {formatInr(itemTotals.totalPayablePaise)}
-                </strong>{' '}
-                ({t(locale, 'foodShort')} {formatInr(itemTotals.foodSubtotalPaise)} +{' '}
-                {t(locale, 'feeShort')} {formatInr(feeAndTaxPaise)})
               </div>
             </div>
             {(item.soldTonightCount ?? 0) > 0 && (
@@ -956,7 +966,7 @@ export function DiscoverPage() {
                     : 'bg-[#F6F1E7] text-[#48574F]'
                 }`}
               >
-                {c}
+                {formatListingCategoryLabel(c)}
               </button>
             ))}
           </div>
@@ -976,7 +986,7 @@ export function DiscoverPage() {
                     : 'border-[#E6DFD1] bg-white text-[#5E6B63]'
                 }`}
               >
-                No {a}
+                No {formatAllergenLabel(a)}
               </button>
             ))}
           </div>
@@ -1034,6 +1044,7 @@ export function DiscoverPage() {
             centerLng={coords.lng}
             onSelectListing={(id) => setSelectedId(id)}
             locale={locale}
+            feeRule={feeRule}
           />
         ) : (
           <section className="space-y-3">
@@ -1066,10 +1077,7 @@ export function DiscoverPage() {
                   {cart.businessName}
                 </div>
                 <div className="text-sm font-extrabold">
-                  {cart.items.reduce((s, i) => s + i.quantity, 0)} item(s) ·{' '}
-                  {t(locale, 'foodShort')} {formatInr(cartTotals.foodSubtotalPaise)} +{' '}
-                  {t(locale, 'feeShort')}{' '}
-                  {formatInr(cartTotals.platformFeePaise + cartTotals.platformFeeTaxPaise)}
+                  {cart.items.reduce((s, i) => s + i.quantity, 0)} item(s) · All-inclusive
                 </div>
               </div>
             </div>
@@ -1152,7 +1160,12 @@ export function DiscoverPage() {
                   </div>
                   <div className="text-right">
                     <div className="text-xl font-extrabold text-[#F3C64F]">
-                      {formatInr(detail.discountedPricePaise)}
+                      {formatInr(
+                        calculateOrderTotals(
+                          detail.discountedPricePaise,
+                          detail.feeRule ?? feeRule,
+                        ).totalPayablePaise,
+                      )}
                     </div>
                     <div className="text-xs text-emerald-100 line-through">
                       {formatInr(detail.originalPricePaise)} {t(locale, 'worthLabel')}
@@ -1200,28 +1213,13 @@ export function DiscoverPage() {
                 </a>
               </div>
 
-              {/* Transparent Prepay Breakdown + Policy */}
-              {(() => {
-                const bd = calculateOrderTotals(
-                  detail.discountedPricePaise * detailQty,
-                  detail.feeRule ?? feeRule,
-                );
-                return (
-                  <div className="space-y-2 rounded-2xl border border-[#E6DFD1] bg-white p-4">
-                    <PricingBreakdown
-                      foodSubtotalPaise={bd.foodSubtotalPaise}
-                      platformFeePaise={bd.platformFeePaise}
-                      platformFeeTaxPaise={bd.platformFeeTaxPaise}
-                      totalPayablePaise={bd.totalPayablePaise}
-                      locale={locale}
-                    />
-                    <p className="px-1 text-[11px] font-semibold text-[#0B5D3B]">
-                      {t(locale, 'prepaidOnlineSummary')}
-                    </p>
-                    <PolicyNotice locale={locale} publicConfig={publicConfig} />
-                  </div>
-                );
-              })()}
+              {/* Booking Policy Summary (Full breakdown shown at checkout) */}
+              <div className="space-y-2 rounded-2xl border border-[#E6DFD1] bg-white p-4">
+                <p className="text-xs font-semibold text-[#0B5D3B]">
+                  {t(locale, 'prepaidOnlineSummary')}
+                </p>
+                <PolicyNotice locale={locale} publicConfig={publicConfig} />
+              </div>
 
               {/* Food Safety */}
               <div className="space-y-1.5 rounded-2xl border border-amber-200 bg-amber-50/80 p-4 text-xs text-[#18221D]">
@@ -1230,13 +1228,16 @@ export function DiscoverPage() {
                   Food Safety & Allergen Info
                 </div>
                 <div>
-                  <strong>Allergens:</strong> {detail.allergens.join(', ')}
+                  <strong>Allergens:</strong>{' '}
+                  {detail.allergens.length > 0
+                    ? detail.allergens.map((a) => formatAllergenLabel(a)).join(', ')
+                    : 'None'}
                 </div>
                 <div>
                   <strong>Prepared:</strong>{' '}
-                  {new Date(detail.preparedAt).toLocaleString()} ·{' '}
+                  {formatIstDateTime(detail.preparedAt)} ·{' '}
                   <strong>Best before:</strong>{' '}
-                  {new Date(detail.bestBefore).toLocaleString()}
+                  {formatIstDateTime(detail.bestBefore)}
                 </div>
                 <div>
                   <strong>Storage:</strong> {detail.storageInstructions}

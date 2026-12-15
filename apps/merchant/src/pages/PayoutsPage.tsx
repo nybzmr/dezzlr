@@ -8,7 +8,15 @@ import {
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
-import { formatInr } from '@dezzlr/shared';
+import {
+  formatIstDate,
+  formatIstDateTime,
+  formatOrderStatusLabel,
+  formatPayableKindLabel,
+  formatPayableStatusLabel,
+  formatSettlementOutcomeLabel,
+  formatSignedInr,
+} from '@dezzlr/shared';
 import { ApiError, apiFetch } from '../lib/api';
 import { useMerchantI18n } from '../lib/i18n';
 
@@ -52,11 +60,6 @@ interface MerchantPayoutsResponse {
     paidAt: string | null;
     createdAt: string;
   }>;
-}
-
-function formatSignedInr(paise: number): string {
-  if (paise < 0) return `-${formatInr(Math.abs(paise))}`;
-  return formatInr(paise);
 }
 
 export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
@@ -253,7 +256,7 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
         {accountInfo?.verifiedAt && (
           <p className="mt-1 text-xs text-emerald-800">
             {t('verifiedAtPrefix')}:{' '}
-            {new Date(accountInfo.verifiedAt).toLocaleString()}
+            {formatIstDateTime(accountInfo.verifiedAt)}
           </p>
         )}
 
@@ -403,9 +406,13 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
                     <td className="py-2.5 pr-3 font-mono font-semibold">
                       {line.orderNumber}
                     </td>
-                    <td className="py-2.5 pr-3">{line.kind}</td>
                     <td className="py-2.5 pr-3">
-                      {line.settlementOutcome ?? line.orderStatus}
+                      {formatPayableKindLabel(line.kind)}
+                    </td>
+                    <td className="py-2.5 pr-3">
+                      {line.settlementOutcome
+                        ? formatSettlementOutcomeLabel(line.settlementOutcome)
+                        : formatOrderStatusLabel(line.orderStatus)}
                     </td>
                     <td
                       className={`py-2.5 pr-3 font-extrabold ${
@@ -418,17 +425,17 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
                     </td>
                     <td className="py-2.5 pr-3">
                       <span className="rounded-full bg-stone-100 px-2 py-0.5 font-bold">
-                        {line.status}
+                        {formatPayableStatusLabel(line.status)}
                       </span>
                     </td>
                     <td className="py-2.5 pr-3 text-stone-600">
-                      {new Date(line.eligibleAt).toLocaleString()}
+                      {formatIstDateTime(line.eligibleAt)}
                     </td>
                     <td className="py-2.5 text-stone-600">
                       {line.utr
                         ? `${line.utr}${
                             line.paidAt
-                              ? ` (${new Date(line.paidAt).toLocaleDateString()})`
+                              ? ` (${formatIstDate(line.paidAt)})`
                               : ''
                           }`
                         : '—'}

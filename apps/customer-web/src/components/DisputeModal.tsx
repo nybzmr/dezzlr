@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { X } from 'lucide-react';
-import { DisputeKind, SupportedLocale } from '@dezzlr/shared';
+import { DisputeKind, formatIstDateTime, SupportedLocale } from '@dezzlr/shared';
 import { ApiError, apiFetch, CustomerOrder } from '../lib/api';
 import { t, translateDisputeKind } from '../lib/translations';
 
@@ -66,10 +66,7 @@ export function DisputeModal({
           <p className="mt-2.5 text-[11px] text-stone-600">
             {t(locale, 'disputeDeadlineNotice')}{' '}
             <strong>
-              {new Date(order.disputeDeadlineAt).toLocaleString([], {
-                dateStyle: 'medium',
-                timeStyle: 'short',
-              })}
+              {formatIstDateTime(order.disputeDeadlineAt)}
             </strong>
           </p>
         )}

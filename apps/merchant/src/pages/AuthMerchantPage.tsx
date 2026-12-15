@@ -37,7 +37,6 @@ export function AuthMerchantPage({
   const [recIdentifier, setRecIdentifier] = useState('');
   const [recOtpSent, setRecOtpSent] = useState(false);
   const [recOtp, setRecOtp] = useState('');
-  const [recDevOtp, setRecDevOtp] = useState<string | null>(null);
   const [recResetToken, setRecResetToken] = useState<string | null>(null);
   const [recMaskedEmail, setRecMaskedEmail] = useState('');
   const [recNewPassword, setRecNewPassword] = useState('');
@@ -52,7 +51,6 @@ export function AuthMerchantPage({
     setRecIdentifier(email.trim());
     setRecOtpSent(false);
     setRecOtp('');
-    setRecDevOtp(null);
     setRecResetToken(null);
     setRecMaskedEmail('');
     setRecNewPassword('');
@@ -70,7 +68,6 @@ export function AuthMerchantPage({
       const res = await apiFetch<{
         accepted: boolean;
         message: string;
-        devOtpPreview?: string;
       }>('/auth/password/forgot/request-otp', {
         method: 'POST',
         auth: false,
@@ -81,7 +78,6 @@ export function AuthMerchantPage({
       });
       setRecOtpSent(true);
       setRecInfo(res.message);
-      setRecDevOtp(import.meta.env.DEV && res.devOtpPreview ? res.devOtpPreview : null);
     } catch (err) {
       setRecError(err instanceof ApiError ? err.message : 'Unable to send OTP');
     } finally {
@@ -164,6 +160,7 @@ export function AuthMerchantPage({
         setError('This account is not a merchant owner or staff account.');
         return;
       }
+      setPassword('');
       onAuth(res);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Login failed');
@@ -205,6 +202,7 @@ export function AuthMerchantPage({
           },
         }),
       });
+      setPassword('');
       onAuth(res);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Registration failed');
@@ -267,6 +265,7 @@ export function AuthMerchantPage({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <input
               type="email"
+              autoComplete={mode === 'login' ? 'username' : 'email'}
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -275,6 +274,7 @@ export function AuthMerchantPage({
             />
             <input
               type="password"
+              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
               required
               minLength={8}
               value={password}
@@ -432,29 +432,6 @@ export function AuthMerchantPage({
           )}
         </form>
 
-        {import.meta.env.DEV && (
-          <div className="mt-4 space-y-2 border-t border-stone-100 pt-4">
-            <div className="text-[11px] font-bold text-stone-500">
-              Dev Quick Login
-            </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <button
-                type="button"
-                onClick={() => void loginWith('bakery@dezzlr.local', 'MerchantPass123!')}
-                className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-900"
-              >
-                Verified Bakery Owner
-              </button>
-              <button
-                type="button"
-                onClick={() => void loginWith('staff@dezzlr.local', 'MerchantPass123!')}
-                className="rounded-xl border border-stone-300 bg-stone-50 px-3 py-2 text-xs font-bold text-stone-800"
-              >
-                Counter Staff (Sadar Bazar)
-              </button>
-            </div>
-          </div>
-        )}
         {forgotOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
             <div className="w-full max-w-md space-y-4 rounded-3xl bg-white p-6 shadow-xl">
@@ -529,7 +506,6 @@ export function AuthMerchantPage({
                         setRecIdentifier(email.trim());
                         setRecOtpSent(false);
                         setRecOtp('');
-                        setRecDevOtp(null);
                         setRecError('');
                         setRecInfo('');
                       }}
@@ -546,7 +522,6 @@ export function AuthMerchantPage({
                         setRecIdentifier('');
                         setRecOtpSent(false);
                         setRecOtp('');
-                        setRecDevOtp(null);
                         setRecError('');
                         setRecInfo('');
                       }}
@@ -582,11 +557,6 @@ export function AuthMerchantPage({
                     </form>
                   ) : (
                     <form onSubmit={handleVerifyRecoveryOtp} className="space-y-3 text-sm">
-                      {recDevOtp && (
-                        <div className="rounded-xl bg-stone-50 p-2 font-mono text-xs text-emerald-900">
-                          Dev OTP: <strong>{recDevOtp}</strong>
-                        </div>
-                      )}
                       <input
                         type="text"
                         inputMode="numeric"

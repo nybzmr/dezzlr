@@ -8,7 +8,6 @@ interface RequestEmailOtpResponse {
   sent: boolean;
   email: string;
   expiresAt: string;
-  devOtpPreview?: string;
 }
 
 interface VerifyEmailOtpResponse {
@@ -34,7 +33,6 @@ export function EmailVerificationGate({
   const [email, setEmail] = useState(initialEmail);
   const [otp, setOtp] = useState('');
   const [sentEmail, setSentEmail] = useState<string | null>(null);
-  const [devOtpPreview, setDevOtpPreview] = useState<string | null>(null);
   const [cooldownSec, setCooldownSec] = useState(0);
   const [sending, setSending] = useState(false);
   const [verifying, setVerifying] = useState(false);
@@ -62,7 +60,6 @@ export function EmailVerificationGate({
       setSentEmail(res.email);
       setEmail(res.email);
       setCooldownSec(30);
-      setDevOtpPreview(import.meta.env.DEV && res.devOtpPreview ? res.devOtpPreview : null);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not send email OTP');
     } finally {
@@ -151,7 +148,6 @@ export function EmailVerificationGate({
                 onClick={() => {
                   setSentEmail(null);
                   setOtp('');
-                  setDevOtpPreview(null);
                   setError('');
                 }}
                 className="font-bold text-[#0B5D3B] underline"
@@ -160,11 +156,6 @@ export function EmailVerificationGate({
               </button>
             )}
           </div>
-          {devOtpPreview && (
-            <div className="rounded-lg bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#0B5D3B]">
-              {t(locale, 'devOtpHint')}: <strong>{devOtpPreview}</strong>
-            </div>
-          )}
           <input
             type="text"
             inputMode="numeric"

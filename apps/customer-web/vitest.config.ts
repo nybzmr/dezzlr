@@ -7,6 +7,7 @@ export default defineConfig({
   resolve: {
     alias: {
       '@dezzlr/shared': path.resolve(__dirname, '../../packages/shared/src/index.ts'),
+      '@dezzlr/shared-ui': path.resolve(__dirname, '../../packages/shared/ui/index.ts'),
     },
   },
   test: {

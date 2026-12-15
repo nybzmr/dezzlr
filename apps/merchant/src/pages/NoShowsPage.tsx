@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, Clock, RefreshCw, XCircle } from 'lucide-react';
-import { formatInr } from '@dezzlr/shared';
+import {
+  formatInr,
+  formatIstDateTime,
+  formatSellerDecisionLabel,
+  formatSettlementOutcomeLabel,
+} from '@dezzlr/shared';
 import { ApiError, apiFetch } from '../lib/api';
 import { useMerchantI18n } from '../lib/i18n';
 
@@ -292,11 +297,11 @@ export function NoShowsPage({
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="rounded-full bg-stone-100 px-2.5 py-0.5 font-bold text-stone-800">
-                    {o.sellerDecision}
+                    {formatSellerDecisionLabel(o.sellerDecision)}
                   </span>
                   {o.settlementOutcome && (
                     <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 font-bold text-emerald-900">
-                      {o.settlementOutcome}
+                      {formatSettlementOutcomeLabel(o.settlementOutcome)}
                     </span>
                   )}
                 </div>
@@ -326,7 +331,7 @@ export function NoShowsPage({
               {o.sellerDecisionAt && (
                 <div className="mt-1 text-[11px] text-stone-500">
                   {t('decidedAtLabel')}:{' '}
-                  {new Date(o.sellerDecisionAt).toLocaleString()}
+                  {formatIstDateTime(o.sellerDecisionAt)}
                   {o.sellerDecisionNote ? ` · ${o.sellerDecisionNote}` : ''}
                 </div>
               )}

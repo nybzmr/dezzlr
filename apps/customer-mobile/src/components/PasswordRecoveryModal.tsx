@@ -12,10 +12,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { SupportedLocale } from '@dezzlr/shared';
 import { t } from '../i18n/translations';
 import { MobileApiError, mobileFetch, PublicConfigResponse } from '../lib/api';
-import {
-  buildSimulatedMobileGoogleToken,
-  promptLiveMobileGoogleIdToken,
-} from '../lib/googleAuth';
+import { promptLiveMobileGoogleIdToken } from '../lib/googleAuth';
 import { MobileAuthSession } from '../lib/storage';
 
 type RecoveryTab = 'EMAIL' | 'SMS' | 'GOOGLE';
@@ -26,7 +23,6 @@ interface RequestOtpRes {
   channel: 'EMAIL' | 'SMS';
   expiresAt: string;
   message: string;
-  devOtpPreview?: string;
 }
 
 interface RequestChangeOtpRes {
@@ -34,7 +30,6 @@ interface RequestChangeOtpRes {
   channel: 'EMAIL' | 'SMS';
   maskedTarget: string;
   expiresAt: string;
-  devOtpPreview?: string;
 }
 
 interface VerifyRecoveryRes {
@@ -78,16 +73,14 @@ export function PasswordRecoveryModal({
   const [otpSent, setOtpSent] = useState(false);
   const [otp, setOtp] = useState('');
   const [cooldownSec, setCooldownSec] = useState(0);
-  const [devOtpPreview, setDevOtpPreview] = useState<string | null>(null);
   const [resetSession, setResetSession] = useState<VerifyRecoveryRes | null>(null);
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [simGoogleEmail, setSimGoogleEmail] = useState(initialEmail?.trim() || 'zmrnyb@gmail.com');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
 
-  const googleEnabled = Boolean(googleAuth?.enabled);
+  const googleEnabled = Boolean(googleAuth?.enabled && googleAuth.mode === 'google');
 
   useEffect(() => {
     if (cooldownSec <= 0) return undefined;
@@ -101,7 +94,6 @@ export function PasswordRecoveryModal({
     setOtpSent(false);
     setOtp('');
     setCooldownSec(0);
-    setDevOtpPreview(null);
     setResetSession(null);
     setNewPassword('');
     setConfirmPassword('');
@@ -119,7 +111,6 @@ export function PasswordRecoveryModal({
     setOtpSent(false);
     setOtp('');
     setCooldownSec(0);
-    setDevOtpPreview(null);
     setError('');
     setInfo('');
     if (next === 'SMS') {
@@ -143,7 +134,6 @@ export function PasswordRecoveryModal({
       setOtpSent(true);
       setCooldownSec(30);
       setInfo(res.message);
-      setDevOtpPreview(__DEV__ && res.devOtpPreview ? res.devOtpPreview : null);
     } catch (err) {
       setError(err instanceof MobileApiError ? err.message : 'Unable to send OTP.');
     } finally {
@@ -193,11 +183,7 @@ export function PasswordRecoveryModal({
   };
 
   const handleLiveGooglePress = async () => {
-    if (!googleAuth || !googleAuth.enabled) return;
-    if (googleAuth.mode === 'simulated') {
-      await submitGoogleIdToken(buildSimulatedMobileGoogleToken(simGoogleEmail));
-      return;
-    }
+    if (!googleAuth || !googleAuth.enabled || googleAuth.mode !== 'google') return;
     const result = await promptLiveMobileGoogleIdToken(googleAuth);
     if (result.status === 'success') {
       await submitGoogleIdToken(result.idToken);
@@ -258,6 +244,8 @@ export function PasswordRecoveryModal({
                 onChangeText={setNewPassword}
                 placeholder="New password (min 8 chars)"
                 secureTextEntry
+                autoComplete="off"
+                textContentType="none"
                 style={styles.input}
               />
               {strength ? (
@@ -270,6 +258,8 @@ export function PasswordRecoveryModal({
                 onChangeText={setConfirmPassword}
                 placeholder="Confirm new password"
                 secureTextEntry
+                autoComplete="off"
+                textContentType="none"
                 style={styles.input}
               />
               <Pressable
@@ -317,16 +307,6 @@ export function PasswordRecoveryModal({
 
               {tab === 'GOOGLE' ? (
                 <View style={{ gap: 10 }}>
-                  {googleAuth?.mode === 'simulated' ? (
-                    <TextInput
-                      value={simGoogleEmail}
-                      onChangeText={setSimGoogleEmail}
-                      placeholder="your-google@gmail.com"
-                      autoCapitalize="none"
-                      keyboardType="email-address"
-                      style={styles.input}
-                    />
-                  ) : null}
                   <Pressable
                     onPress={() => void handleLiveGooglePress()}
                     disabled={busy}
@@ -364,9 +344,6 @@ export function PasswordRecoveryModal({
                 </>
               ) : (
                 <>
-                  {devOtpPreview ? (
-                    <Text style={styles.devHint}>Dev OTP: {devOtpPreview}</Text>
-                  ) : null}
                   <TextInput
                     value={otp}
                     onChangeText={(txt) => setOtp(txt.replace(/\D/g, '').slice(0, 6))}
@@ -447,7 +424,6 @@ export function PasswordSecurityModal({
   const [otpSent, setOtpSent] = useState(false);
   const [maskedTarget, setMaskedTarget] = useState('');
   const [otp, setOtp] = useState('');
-  const [devOtpPreview, setDevOtpPreview] = useState<string | null>(null);
   const [cooldownSec, setCooldownSec] = useState(0);
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -455,7 +431,9 @@ export function PasswordSecurityModal({
   const [error, setError] = useState('');
 
   const canVerifyWithGoogle = Boolean(
-    googleAuth?.enabled && (hasGoogleLinked || userEmail.endsWith('@gmail.com')),
+    googleAuth?.enabled &&
+      googleAuth.mode === 'google' &&
+      (hasGoogleLinked || userEmail.endsWith('@gmail.com')),
   );
 
   useEffect(() => {
@@ -466,28 +444,33 @@ export function PasswordSecurityModal({
     return () => clearInterval(timer);
   }, [cooldownSec]);
 
-  const handleClose = () => {
-    setTab('PASSWORD');
+  const resetSensitiveState = () => {
     setCurrentPassword('');
     setOtpSent(false);
     setMaskedTarget('');
     setOtp('');
-    setDevOtpPreview(null);
     setCooldownSec(0);
     setNewPassword('');
     setConfirmPassword('');
     setError('');
+  };
+
+  useEffect(() => {
+    if (!visible) {
+      setTab('PASSWORD');
+      resetSensitiveState();
+    }
+  }, [visible, userEmail, hasPasswordSet]);
+
+  const handleClose = () => {
+    setTab('PASSWORD');
+    resetSensitiveState();
     onClose();
   };
 
   const switchTab = (next: SecurityTab) => {
     setTab(next);
-    setOtpSent(false);
-    setMaskedTarget('');
-    setOtp('');
-    setDevOtpPreview(null);
-    setCooldownSec(0);
-    setError('');
+    resetSensitiveState();
   };
 
   const handleRequestChangeOtp = async (channel: 'EMAIL' | 'SMS') => {
@@ -501,7 +484,6 @@ export function PasswordSecurityModal({
       setOtpSent(true);
       setMaskedTarget(res.maskedTarget);
       setCooldownSec(30);
-      setDevOtpPreview(__DEV__ && res.devOtpPreview ? res.devOtpPreview : null);
     } catch (err) {
       setError(err instanceof MobileApiError ? err.message : 'Unable to send verification OTP.');
     } finally {
@@ -510,6 +492,10 @@ export function PasswordSecurityModal({
   };
 
   const submitChange = async (googleIdToken?: string) => {
+    if (tab === 'PASSWORD' && hasPasswordSet && !googleIdToken && !currentPassword) {
+      setError('Please enter your current password');
+      return;
+    }
     if (newPassword.length < 8) {
       setError('New password must be at least 8 characters');
       return;
@@ -537,6 +523,7 @@ export function PasswordSecurityModal({
           newPassword,
         }),
       });
+      resetSensitiveState();
       await onChanged(nextSession);
       handleClose();
     } catch (err) {
@@ -547,17 +534,13 @@ export function PasswordSecurityModal({
   };
 
   const handleGoogleVerifyAndSave = async () => {
-    if (!googleAuth || !googleAuth.enabled) return;
+    if (!googleAuth || !googleAuth.enabled || googleAuth.mode !== 'google') return;
     if (newPassword.length < 8 || newPassword !== confirmPassword) {
       setError(
         newPassword.length < 8
           ? 'Enter a new password (at least 8 characters) first'
           : 'Passwords do not match',
       );
-      return;
-    }
-    if (googleAuth.mode === 'simulated') {
-      await submitChange(buildSimulatedMobileGoogleToken(userEmail));
       return;
     }
     const res = await promptLiveMobileGoogleIdToken(googleAuth);
@@ -653,6 +636,8 @@ export function PasswordSecurityModal({
                   onChangeText={setCurrentPassword}
                   placeholder="Current password"
                   secureTextEntry
+                  autoComplete="off"
+                  textContentType="none"
                   style={styles.input}
                 />
               ) : null}
@@ -682,9 +667,6 @@ export function PasswordSecurityModal({
                       <Text style={{ fontSize: 11, color: '#4F5B54' }}>
                         Code sent to {maskedTarget}
                       </Text>
-                      {devOtpPreview ? (
-                        <Text style={styles.devHint}>Dev OTP: {devOtpPreview}</Text>
-                      ) : null}
                       <TextInput
                         value={otp}
                         onChangeText={(txt) => setOtp(txt.replace(/\D/g, '').slice(0, 6))}
@@ -703,6 +685,8 @@ export function PasswordSecurityModal({
                 onChangeText={setNewPassword}
                 placeholder="New password (min 8 chars)"
                 secureTextEntry
+                autoComplete="off"
+                textContentType="none"
                 style={styles.input}
               />
               {strength ? (
@@ -715,6 +699,8 @@ export function PasswordSecurityModal({
                 onChangeText={setConfirmPassword}
                 placeholder="Confirm new password"
                 secureTextEntry
+                autoComplete="off"
+                textContentType="none"
                 style={styles.input}
               />
 

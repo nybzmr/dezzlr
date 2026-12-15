@@ -10,7 +10,7 @@ import {
   Upload,
   XCircle,
 } from 'lucide-react';
-import { formatInr } from '@dezzlr/shared';
+import { formatInr, formatOrderStatusLabel } from '@dezzlr/shared';
 import { ApiError, apiFetch } from '../lib/api';
 import { useMerchantI18n } from '../lib/i18n';
 
@@ -471,16 +471,26 @@ export function ScannerOrdersPage() {
               className="rounded-xl border border-stone-300 px-3 py-1.5 text-xs font-semibold"
             >
               <option value="">{t('allStatuses')}</option>
-              <option value="CONFIRMED">CONFIRMED</option>
-              <option value="COLLECTED">COLLECTED</option>
-              <option value="NO_SHOW">NO_SHOW</option>
-              <option value="NO_SHOW_FORFEITED">NO_SHOW_FORFEITED</option>
-              <option value="FEE_PENDING">FEE_PENDING</option>
-              <option value="PAYMENT_PENDING">PAYMENT_PENDING</option>
-              <option value="EXPIRED">EXPIRED</option>
-              <option value="MERCHANT_CANCELLED">MERCHANT_CANCELLED</option>
-              <option value="FOOD_SAFETY_BLOCKED">FOOD_SAFETY_BLOCKED</option>
-              <option value="REFUNDED">REFUNDED</option>
+              <option value="CONFIRMED">{formatOrderStatusLabel('CONFIRMED')}</option>
+              <option value="COLLECTED">{formatOrderStatusLabel('COLLECTED')}</option>
+              <option value="NO_SHOW">{formatOrderStatusLabel('NO_SHOW')}</option>
+              <option value="NO_SHOW_FORFEITED">
+                {formatOrderStatusLabel('NO_SHOW_FORFEITED')}
+              </option>
+              <option value="FEE_PENDING">
+                {formatOrderStatusLabel('FEE_PENDING')}
+              </option>
+              <option value="PAYMENT_PENDING">
+                {formatOrderStatusLabel('PAYMENT_PENDING')}
+              </option>
+              <option value="EXPIRED">{formatOrderStatusLabel('EXPIRED')}</option>
+              <option value="MERCHANT_CANCELLED">
+                {formatOrderStatusLabel('MERCHANT_CANCELLED')}
+              </option>
+              <option value="FOOD_SAFETY_BLOCKED">
+                {formatOrderStatusLabel('FOOD_SAFETY_BLOCKED')}
+              </option>
+              <option value="REFUNDED">{formatOrderStatusLabel('REFUNDED')}</option>
             </select>
             <button
               type="button"
@@ -536,7 +546,7 @@ export function ScannerOrdersPage() {
                     </td>
                     <td className="py-2.5 pr-3">
                       <span className="rounded-full bg-stone-100 px-2 py-0.5 font-bold">
-                        {o.status}
+                        {formatOrderStatusLabel(o.status)}
                       </span>
                     </td>
                     <td className="py-2.5">

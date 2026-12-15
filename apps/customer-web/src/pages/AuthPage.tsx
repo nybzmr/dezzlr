@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  BadgeCheck,
   Bell,
   Check,
   CheckCircle2,
@@ -23,10 +25,12 @@ import {
 import { Link } from 'react-router-dom';
 import {
   formatInr,
+  formatIstDate,
   LAKHIMPUR_LOCALITIES,
   USER_DIET_PREFERENCES,
   UserDietPreference,
 } from '@dezzlr/shared';
+import { ConfirmDialog } from '@dezzlr/shared-ui';
 import { EmailVerificationGate } from '../components/EmailVerificationGate';
 import {
   PasswordRecoveryModal,
@@ -35,7 +39,7 @@ import {
 import { PhoneVerificationGate } from '../components/PhoneVerificationGate';
 import { useAuthCart } from '../context/AuthCartContext';
 import { ApiError, apiFetch, StoredSession } from '../lib/api';
-import { buildSimulatedGoogleToken, mountGoogleSignInButton } from '../lib/googleGsi';
+import { mountGoogleSignInButton } from '../lib/googleGsi';
 import { t } from '../lib/translations';
 
 type ProfileModalKind =
@@ -94,12 +98,22 @@ export function AuthPage() {
 
   // Google Sign-In state
   const googleBtnRef = useRef<HTMLDivElement | null>(null);
-  const [googleChooserOpen, setGoogleChooserOpen] = useState(false);
-  const [googleEmailInput, setGoogleEmailInput] = useState('diya.google@gmail.com');
-  const [googleNameInput, setGoogleNameInput] = useState('Diya Verma');
   const [googleBusy, setGoogleBusy] = useState(false);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+
+  const handleConfirmSignOut = async () => {
+    setSigningOut(true);
+    try {
+      await logout();
+    } finally {
+      setSigningOut(false);
+      setConfirmSignOut(false);
+    }
+  };
 
   useEffect(() => {
+    setPassword('');
     if (session?.user) {
       setEditName(session.user.fullName);
       setEditEmail(session.user.email);
@@ -118,7 +132,6 @@ export function AuthPage() {
           body: JSON.stringify({ idToken }),
         });
         setSession(res);
-        setGoogleChooserOpen(false);
         await refreshProfile();
       } catch (err) {
         setError(err instanceof ApiError ? err.message : 'Google Sign-In failed');
@@ -128,10 +141,6 @@ export function AuthPage() {
     },
     [refreshProfile, setSession],
   );
-
-  const handleSimulatedGooglePick = async (pickEmail: string, pickName: string) => {
-    await handleGoogleIdToken(buildSimulatedGoogleToken(pickEmail, pickName));
-  };
 
   useEffect(() => {
     if (session) return undefined;
@@ -159,6 +168,7 @@ export function AuthPage() {
           auth: false,
           body: JSON.stringify({ email: email.trim(), password }),
         });
+        setPassword('');
         setSession(res);
       } else {
         const res = await apiFetch<StoredSession>('/auth/register/customer', {
@@ -171,6 +181,7 @@ export function AuthPage() {
             ...(phone.trim() ? { phone: phone.trim() } : {}),
           }),
         });
+        setPassword('');
         setSession(res);
         setActiveModal('EMAIL_VERIFY');
       }
@@ -427,6 +438,7 @@ export function AuthPage() {
               </label>
               <input
                 type="email"
+                autoComplete={mode === 'login' ? 'username' : 'email'}
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -456,6 +468,7 @@ export function AuthPage() {
               </div>
               <input
                 type="password"
+                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                 required
                 minLength={8}
                 value={password}
@@ -478,7 +491,7 @@ export function AuthPage() {
             </button>
           </form>
 
-          {publicConfig?.googleAuth?.enabled && (
+          {publicConfig?.googleAuth?.enabled && publicConfig.googleAuth.mode === 'google' && (
             <div className="mt-4 space-y-3">
               <div className="flex items-center gap-3">
                 <div className="h-px flex-1 bg-[#EFE8DA]" />
@@ -488,68 +501,14 @@ export function AuthPage() {
                 <div className="h-px flex-1 bg-[#EFE8DA]" />
               </div>
 
-              {publicConfig.googleAuth.mode === 'google' ? (
-                <div className="flex justify-center">
-                  <div ref={googleBtnRef} />
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  disabled={googleBusy}
-                  onClick={() => setGoogleChooserOpen(true)}
-                  className="flex w-full items-center justify-center gap-2.5 rounded-2xl border border-[#DDD4C4] bg-white px-4 py-2.5 text-sm font-extrabold text-[#18221D] shadow-xs transition hover:bg-[#FBF9F4] disabled:opacity-50"
-                >
-                  <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
-                    <path
-                      fill="#4285F4"
-                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.09.73-2.49 1.16-4.22 1.16-3.24 0-5.99-2.19-6.97-5.13H1.03v3.14C3.05 21.17 7.21 24 12 24z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M5.03 14.02A7.2 7.2 0 0 1 4.65 12c0-.7.13-1.38.38-2.02V6.84H1.03A12 12 0 0 0 0 12c0 1.93.46 3.76 1.03 5.16l4-3.14z"
-                    />
-                    <path
-                      fill="#EA4335"
-                      d="M12 4.75c1.8 0 3.41.62 4.68 1.84l3.51-3.51C18.07 1.19 15.3 0 12 0 7.21 0 3.05 2.83 1.03 6.84l4 3.14C6.01 6.94 8.76 4.75 12 4.75z"
-                    />
-                  </svg>
-                  <span>Continue with Google</span>
-                </button>
+              <div className="flex justify-center">
+                <div ref={googleBtnRef} />
+              </div>
+              {googleBusy && (
+                <p className="text-center text-xs font-semibold text-[#5E6B63]">
+                  Signing in with Google...
+                </p>
               )}
-            </div>
-          )}
-
-          {import.meta.env.DEV && mode === 'login' && (
-            <div className="mt-5 rounded-2xl border border-[#EFE8DA] bg-[#FBF9F4] p-3.5">
-              <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#0B5D3B]">
-                Dev Quick Fill
-              </div>
-              <div className="mt-2 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEmail('customer@dezzlr.local');
-                    setPassword('CustomerPass123!');
-                  }}
-                  className="rounded-xl border border-[#CBE2D2] bg-white px-3 py-1.5 text-xs font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
-                >
-                  Diya (Customer)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEmail('rahul@dezzlr.local');
-                    setPassword('CustomerPass123!');
-                  }}
-                  className="rounded-xl border border-[#CBE2D2] bg-white px-3 py-1.5 text-xs font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
-                >
-                  Rahul (Customer 2)
-                </button>
-              </div>
             </div>
           )}
         </div>
@@ -570,87 +529,6 @@ export function AuthPage() {
             }}
           />
         )}
-
-        {googleChooserOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-            <div className="w-full max-w-md space-y-4 rounded-3xl bg-white p-6 shadow-xl">
-              <div className="flex items-center justify-between">
-                <h3 className="text-base font-extrabold text-[#18221D]">
-                  Choose Google Account (Dev Mode)
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setGoogleChooserOpen(false)}
-                  className="rounded-full p-1 text-[#5E6B63] hover:bg-[#F6F1E7]"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <p className="text-xs text-[#5E6B63]">
-                Set <code className="rounded bg-[#F6F1E7] px-1">GOOGLE_CLIENT_ID</code> in{' '}
-                <code className="rounded bg-[#F6F1E7] px-1">.env</code> for live Google Identity Services.
-              </p>
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  disabled={googleBusy}
-                  onClick={() =>
-                    void handleSimulatedGooglePick('diya.google@gmail.com', 'Diya Verma')
-                  }
-                  className="flex w-full items-center justify-between rounded-2xl border border-[#EFE8DA] bg-[#FBF9F4] px-4 py-3 text-left text-xs font-extrabold text-[#18221D] hover:border-[#0B5D3B]"
-                >
-                  <span>Diya Verma · diya.google@gmail.com</span>
-                  <span className="text-[#0B5D3B]">Use</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={googleBusy}
-                  onClick={() =>
-                    void handleSimulatedGooglePick('nayaab.dev@gmail.com', 'Nayaab Zameer')
-                  }
-                  className="flex w-full items-center justify-between rounded-2xl border border-[#EFE8DA] bg-[#FBF9F4] px-4 py-3 text-left text-xs font-extrabold text-[#18221D] hover:border-[#0B5D3B]"
-                >
-                  <span>Nayaab Zameer · nayaab.dev@gmail.com</span>
-                  <span className="text-[#0B5D3B]">Use</span>
-                </button>
-              </div>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void handleSimulatedGooglePick(googleEmailInput, googleNameInput);
-                }}
-                className="space-y-2 border-t border-[#EFE8DA] pt-3"
-              >
-                <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#5E6B63]">
-                  Or enter custom Google test account
-                </div>
-                <input
-                  type="email"
-                  required
-                  value={googleEmailInput}
-                  onChange={(e) => setGoogleEmailInput(e.target.value)}
-                  placeholder="name@gmail.com"
-                  className="w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2 text-xs font-semibold"
-                />
-                <input
-                  type="text"
-                  required
-                  value={googleNameInput}
-                  onChange={(e) => setGoogleNameInput(e.target.value)}
-                  placeholder="Display name"
-                  className="w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2 text-xs font-semibold"
-                />
-                <button
-                  type="submit"
-                  disabled={googleBusy}
-                  className="w-full rounded-xl bg-[#0B5D3B] py-2 text-xs font-extrabold text-white"
-                >
-                  {googleBusy ? 'Signing in...' : 'Continue with Google Account'}
-                </button>
-              </form>
-            </div>
-          </div>
-        )}
       </div>
     );
   }
@@ -658,10 +536,7 @@ export function AuthPage() {
   const user = session.user;
   const initials = user.fullName?.trim().slice(0, 1).toUpperCase() || 'D';
   const memberSince = user.createdAt
-    ? new Date(user.createdAt).toLocaleDateString([], {
-        day: 'numeric',
-        month: 'long',
-      })
+    ? formatIstDate(user.createdAt, { includeYear: true })
     : 'recently';
   const currentDiet: UserDietPreference = user.dietPreference ?? 'ALL';
   const currentDietLabel = t(
@@ -747,9 +622,22 @@ export function AuthPage() {
                   </div>
                   <ChevronRight className="h-4 w-4 shrink-0 text-emerald-200" />
                 </div>
-                <div className="mt-0.5 truncate text-xs text-emerald-100/85">
-                  {user.phone ? `${user.phone} · ` : ''}
-                  {user.email}
+                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-emerald-100/85">
+                  {user.phone && <span>{user.phone} ·</span>}
+                  <span className="inline-flex min-w-0 items-center gap-1">
+                    {user.emailVerified ? (
+                      <BadgeCheck
+                        className="h-3.5 w-3.5 shrink-0 text-[#A8D5BA]"
+                        aria-label="Verified email"
+                      />
+                    ) : (
+                      <AlertCircle
+                        className="h-3.5 w-3.5 shrink-0 text-[#F3C64F]"
+                        aria-label="Unverified email"
+                      />
+                    )}
+                    <span className="truncate">{user.email}</span>
+                  </span>
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-3 text-xs font-bold text-[#A8D5BA]">
                   <span>
@@ -860,20 +748,44 @@ export function AuthPage() {
               onClick={() => setActiveModal('NAME_EMAIL')}
               className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-[#FBF9F4]"
             >
-              <div className="flex items-center gap-3">
+              <div className="flex min-w-0 items-center gap-3">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E3F2EA] text-[#0B5D3B]">
                   <User className="h-5 w-5" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="text-sm font-extrabold text-[#18221D]">
                     {t(locale, 'nameAndEmailTitle')}
                   </div>
-                  <div className="text-xs text-[#5E6B63]">
-                    {t(locale, 'nameAndEmailSubtitle')}
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#5E6B63]">
+                    <span className="font-semibold text-[#18221D]">{user.fullName}</span>
+                    <span>·</span>
+                    <span className="inline-flex min-w-0 items-center gap-1">
+                      {user.emailVerified ? (
+                        <BadgeCheck
+                          className="h-3.5 w-3.5 shrink-0 text-[#0B5D3B]"
+                          aria-label="Verified email"
+                        />
+                      ) : (
+                        <AlertCircle
+                          className="h-3.5 w-3.5 shrink-0 text-[#9A6300]"
+                          aria-label="Unverified email"
+                        />
+                      )}
+                      <span className="truncate">{user.email}</span>
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                        user.emailVerified
+                          ? 'bg-[#E3F2EA] text-[#0B5D3B]'
+                          : 'bg-[#FEF3D6] text-[#8A5A00]'
+                      }`}
+                    >
+                      {user.emailVerified ? 'Verified' : 'Unverified'}
+                    </span>
                   </div>
                 </div>
               </div>
-              <ChevronRight className="h-4 w-4 text-[#6E7A72]" />
+              <ChevronRight className="h-4 w-4 shrink-0 text-[#6E7A72]" />
             </button>
 
             {/* Password & Security */}
@@ -918,18 +830,39 @@ export function AuthPage() {
                   <div className="text-sm font-extrabold text-[#18221D]">
                     {t(locale, 'emailVerificationTitle')}
                   </div>
-                  <div className="text-xs text-[#5E6B63]">{user.email}</div>
+                  <div className="flex items-center gap-1 text-xs text-[#5E6B63]">
+                    {user.emailVerified ? (
+                      <BadgeCheck
+                        className="h-3.5 w-3.5 shrink-0 text-[#0B5D3B]"
+                        aria-label="Verified email"
+                      />
+                    ) : (
+                      <AlertCircle
+                        className="h-3.5 w-3.5 shrink-0 text-[#9A6300]"
+                        aria-label="Unverified email"
+                      />
+                    )}
+                    <span className="truncate">{user.email}</span>
+                  </div>
                 </div>
               </div>
               <div className="flex items-center gap-2">
                 <span
-                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
                     user.emailVerified
                       ? 'bg-[#E3F2EA] text-[#0B5D3B]'
                       : 'bg-[#FEF3D6] text-[#8A5A00]'
                   }`}
                 >
-                  {user.emailVerified ? 'Verified' : 'Verify'}
+                  {user.emailVerified ? (
+                    <>
+                      <BadgeCheck className="h-3 w-3" /> Verified
+                    </>
+                  ) : (
+                    <>
+                      <AlertCircle className="h-3 w-3" /> Verify
+                    </>
+                  )}
                 </span>
                 {!user.emailVerified && (
                   <ChevronRight className="h-4 w-4 text-[#6E7A72]" />
@@ -1137,7 +1070,7 @@ export function AuthPage() {
           {/* Sign Out */}
           <button
             type="button"
-            onClick={() => void logout()}
+            onClick={() => setConfirmSignOut(true)}
             className="flex w-full items-center gap-3 rounded-3xl border border-[#E6DFD1] bg-white px-4 py-3.5 text-left shadow-xs transition hover:bg-red-50/40"
           >
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FCEBE6] text-[#C85A32]">
@@ -1184,16 +1117,72 @@ export function AuthPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-bold text-[#4F5B54]">
-                Email Address
-              </label>
-              <input
-                type="email"
-                required
-                value={editEmail}
-                onChange={(e) => setEditEmail(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2 text-sm font-medium"
-              />
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-bold text-[#4F5B54]">
+                  Email Address
+                </label>
+                {(() => {
+                  const sameEmail =
+                    editEmail.trim().toLowerCase() === user.email.toLowerCase();
+                  const verified = Boolean(user.emailVerified && sameEmail);
+                  return (
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-extrabold ${
+                          verified
+                            ? 'bg-[#E3F2EA] text-[#0B5D3B]'
+                            : 'bg-[#FEF3D6] text-[#8A5A00]'
+                        }`}
+                      >
+                        {verified ? (
+                          <>
+                            <BadgeCheck className="h-3.5 w-3.5" /> Verified
+                          </>
+                        ) : (
+                          <>
+                            <AlertCircle className="h-3.5 w-3.5" /> Unverified
+                          </>
+                        )}
+                      </span>
+                      {sameEmail && !user.emailVerified && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveModal('EMAIL_VERIFY')}
+                          className="text-[11px] font-extrabold text-[#0B5D3B] underline"
+                        >
+                          Verify now
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+              <div className="relative mt-1">
+                {editEmail.trim().toLowerCase() === user.email.toLowerCase() &&
+                user.emailVerified ? (
+                  <BadgeCheck
+                    className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#0B5D3B]"
+                    aria-label="Verified email"
+                  />
+                ) : (
+                  <AlertCircle
+                    className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#9A6300]"
+                    aria-label="Unverified email"
+                  />
+                )}
+                <input
+                  type="email"
+                  required
+                  value={editEmail}
+                  onChange={(e) => setEditEmail(e.target.value)}
+                  className="w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] py-2 pr-3 pl-9 text-sm font-medium"
+                />
+              </div>
+              {editEmail.trim().toLowerCase() !== user.email.toLowerCase() && (
+                <p className="mt-1 text-[11px] font-medium text-[#8A5A00]">
+                  Changing your email resets verification until confirmed with OTP.
+                </p>
+              )}
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
@@ -1563,6 +1552,18 @@ export function AuthPage() {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmSignOut}
+        title="Sign out of Dezzlr?"
+        message="You will need to sign back in to view your orders or reserve food."
+        confirmLabel="Sign out"
+        cancelLabel="Stay signed in"
+        tone="danger"
+        busy={signingOut}
+        onConfirm={() => void handleConfirmSignOut()}
+        onCancel={() => setConfirmSignOut(false)}
+      />
     </div>
   );
 }

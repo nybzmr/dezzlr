@@ -11,7 +11,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { DisputeKind, SupportedLocale } from '@dezzlr/shared';
+import { DisputeKind, formatIstDateTime, SupportedLocale } from '@dezzlr/shared';
 import { t, translateDisputeKind } from '../i18n/translations';
 import { MobileApiError, mobileFetch, MobileOrderDetail } from '../lib/api';
 
@@ -74,10 +74,7 @@ export function DisputeModal({
             {order.disputeDeadlineAt ? (
               <Text style={styles.deadline}>
                 {t(locale, 'disputeDeadlineNotice')}{' '}
-                {new Date(order.disputeDeadlineAt).toLocaleString([], {
-                  dateStyle: 'medium',
-                  timeStyle: 'short',
-                })}
+                {formatIstDateTime(order.disputeDeadlineAt)}
               </Text>
             ) : null}
 

@@ -38,6 +38,11 @@ export class AdminPayoutsController {
     return this.payouts.previewEligiblePayouts();
   }
 
+  @Get('payouts/lines')
+  listPayableLines(@Query('status') status?: string) {
+    return this.payouts.listAdminPayableLines(status);
+  }
+
   @Post('payouts/batches')
   createBatch(
     @CurrentUser() user: AuthUser,

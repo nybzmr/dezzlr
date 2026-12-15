@@ -1,5 +1,5 @@
 import { Clock } from 'lucide-react';
-import { SupportedLocale } from '@dezzlr/shared';
+import { formatIstDate, formatIstTime, SupportedLocale } from '@dezzlr/shared';
 import { t } from '../lib/translations';
 
 export function formatSlotWindow(
@@ -13,24 +13,21 @@ export function formatSlotWindow(
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return '';
 
   const now = new Date();
-  const sameDay = (a: Date, b: Date) =>
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate();
+  const istDayKey = (d: Date) =>
+    formatIstDate(d, { includeYear: true });
+  const tomorrow = new Date(now.getTime() + 86400_000);
 
-  const tomorrow = new Date(now);
-  tomorrow.setDate(now.getDate() + 1);
+  const dayLabel =
+    istDayKey(start) === istDayKey(now)
+      ? t(locale, 'todayLabel')
+      : istDayKey(start) === istDayKey(tomorrow)
+        ? t(locale, 'tomorrowLabel')
+        : formatIstDate(start);
 
-  const dayLabel = sameDay(start, now)
-    ? t(locale, 'todayLabel')
-    : sameDay(start, tomorrow)
-      ? t(locale, 'tomorrowLabel')
-      : start.toLocaleDateString([], { day: 'numeric', month: 'short' });
+  const startClock = formatIstTime(start, { includeZone: false });
+  const endClock = formatIstTime(end, { includeZone: true });
 
-  const fmtTime = (d: Date) =>
-    d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-
-  return `${dayLabel}, ${fmtTime(start)} – ${fmtTime(end)}`;
+  return `${dayLabel}, ${startClock} – ${endClock}`;
 }
 
 export function PickupSlotBanner({

@@ -136,7 +136,6 @@ export const TRANSLATIONS = {
     resendOtp: 'Resend OTP',
     changeNumber: 'Change number',
     otpSentTo: 'OTP sent to',
-    devOtpHint: 'Dev OTP',
 
     // Orders Page
     ordersPageTitle: 'Your Orders',
@@ -224,13 +223,13 @@ export const TRANSLATIONS = {
     disputeKind_OTHER: 'Other issue',
     disputeResolutionLabel: 'Resolution',
 
-    // Simulator (DEV + simulated only)
-    sandboxCheckoutTitle: 'Simulated Checkout (Dev Only)',
-    sandboxOutcomeLabel: 'Sandbox Test Outcome',
-    confirmSimulatedPayment: 'Simulate Payment',
+    // Instant Test Checkout
+    sandboxCheckoutTitle: 'Test payment checkout',
+    sandboxOutcomeLabel: 'Payment outcome',
+    confirmSimulatedPayment: 'Confirm payment',
     simOutcomeSuccess: 'Success — Pay Total & Issue QR',
     simOutcomeFailure: 'Failure — Release Stock',
-    simOutcomeDuplicate: 'Duplicate Webhook Idempotency',
+    simOutcomeDuplicate: 'Duplicate Webhook Verification',
     simOutcomeDelayed: 'Delayed Capture After Expiry — Auto-Refund',
 
     // Fallback Errors
@@ -377,7 +376,6 @@ export const TRANSLATIONS = {
     resendOtp: 'OTP फिर भेजें',
     changeNumber: 'नंबर बदलें',
     otpSentTo: 'OTP भेजा गया:',
-    devOtpHint: 'डेव OTP',
 
     // Orders Page
     ordersPageTitle: 'आपके ऑर्डर',
@@ -463,10 +461,10 @@ export const TRANSLATIONS = {
     disputeKind_OTHER: 'अन्य समस्या',
     disputeResolutionLabel: 'निर्णय',
 
-    // Simulator (DEV + simulated only)
-    sandboxCheckoutTitle: 'सिमुलेटेड चेकआउट (केवल डेव)',
-    sandboxOutcomeLabel: 'सैंडबॉक्स टेस्ट परिणाम',
-    confirmSimulatedPayment: 'भुगतान सिमुलेट करें',
+    // Instant Test Checkout
+    sandboxCheckoutTitle: 'टेस्ट भुगतान चेकआउट',
+    sandboxOutcomeLabel: 'भुगतान परिणाम',
+    confirmSimulatedPayment: 'भुगतान की पुष्टि करें',
     simOutcomeSuccess: 'सफल — कुल भुगतान करें व QR जारी करें',
     simOutcomeFailure: 'विफल — स्टॉक वापस छोड़ें',
     simOutcomeDuplicate: 'डुप्लीकेट वेबहुक जांच',

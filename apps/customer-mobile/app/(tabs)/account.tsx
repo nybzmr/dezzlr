@@ -18,10 +18,12 @@ import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import {
   formatInr,
+  formatIstDate,
   LAKHIMPUR_LOCALITIES,
   USER_DIET_PREFERENCES,
   UserDietPreference,
 } from '@dezzlr/shared';
+import { ConfirmDialog } from '../../src/components/ConfirmDialog';
 import { EmailVerificationGate } from '../../src/components/EmailVerificationGate';
 import {
   PasswordRecoveryModal as MobilePasswordRecoveryModal,
@@ -31,10 +33,7 @@ import { PhoneVerificationGate } from '../../src/components/PhoneVerificationGat
 import { useMobile } from '../../src/context/MobileContext';
 import { t } from '../../src/i18n/translations';
 import { MobileApiError, mobileFetch } from '../../src/lib/api';
-import {
-  buildSimulatedMobileGoogleToken,
-  promptLiveMobileGoogleIdToken,
-} from '../../src/lib/googleAuth';
+import { promptLiveMobileGoogleIdToken } from '../../src/lib/googleAuth';
 import { MobileAuthSession } from '../../src/lib/storage';
 
 type AccountModal =
@@ -84,11 +83,20 @@ export default function YouAccountScreen() {
   const [redeemingInvite, setRedeemingInvite] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  const [googleSheetOpen, setGoogleSheetOpen] = useState(false);
   const [forgotModalOpen, setForgotModalOpen] = useState(false);
-  const [googleEmailInput, setGoogleEmailInput] = useState('diya.google@gmail.com');
-  const [googleNameInput, setGoogleNameInput] = useState('Diya Verma');
   const [googleBusy, setGoogleBusy] = useState(false);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+
+  const handleConfirmSignOut = async () => {
+    setSigningOut(true);
+    try {
+      await logout();
+    } finally {
+      setSigningOut(false);
+      setConfirmSignOut(false);
+    }
+  };
 
   const submitGoogleToken = async (idToken: string) => {
     setGoogleBusy(true);
@@ -100,7 +108,6 @@ export default function YouAccountScreen() {
         body: JSON.stringify({ idToken }),
       });
       await setSession(res);
-      setGoogleSheetOpen(false);
       await refreshProfile();
     } catch (err) {
       Alert.alert(
@@ -114,11 +121,7 @@ export default function YouAccountScreen() {
 
   const handleGooglePress = async () => {
     const gAuth = publicConfig?.googleAuth;
-    if (!gAuth || !gAuth.enabled) return;
-    if (gAuth.mode === 'simulated') {
-      setGoogleSheetOpen(true);
-      return;
-    }
+    if (!gAuth || !gAuth.enabled || gAuth.mode !== 'google') return;
 
     const result = await promptLiveMobileGoogleIdToken(gAuth);
     if (result.status === 'success') {
@@ -128,11 +131,8 @@ export default function YouAccountScreen() {
     }
   };
 
-  const submitDevGoogle = async (gEmail: string, gName: string) => {
-    await submitGoogleToken(buildSimulatedMobileGoogleToken(gEmail, gName));
-  };
-
   useEffect(() => {
+    setPassword('');
     if (session?.user) {
       setEditName(session.user.fullName);
       setEditEmail(session.user.email);
@@ -149,6 +149,7 @@ export default function YouAccountScreen() {
           headers: { 'X-Client-Platform': 'mobile' },
           body: JSON.stringify({ email: email.trim(), password }),
         });
+        setPassword('');
         await setSession(res);
       } else {
         const res = await mobileFetch<MobileAuthSession>('/auth/register/customer', {
@@ -162,6 +163,7 @@ export default function YouAccountScreen() {
             ...(phone.trim() ? { phone: phone.trim() } : {}),
           }),
         });
+        setPassword('');
         await setSession(res);
         setActiveModal('EMAIL_VERIFY');
       }
@@ -415,7 +417,7 @@ export default function YouAccountScreen() {
               )}
             </Pressable>
 
-            {publicConfig?.googleAuth?.enabled ? (
+            {publicConfig?.googleAuth?.enabled && publicConfig.googleAuth.mode === 'google' ? (
               <>
                 <View style={styles.orRow}>
                   <View style={styles.orLine} />
@@ -433,32 +435,6 @@ export default function YouAccountScreen() {
                   </Text>
                 </Pressable>
               </>
-            ) : null}
-
-            {__DEV__ && mode === 'login' ? (
-              <View style={styles.devFillWrap}>
-                <Text style={styles.devFillLabel}>DEV DEMO FILL</Text>
-                <View style={{ flexDirection: 'row', gap: 8 }}>
-                  <Pressable
-                    onPress={() => {
-                      setEmail('customer@dezzlr.local');
-                      setPassword('CustomerPass123!');
-                    }}
-                    style={styles.devBtn}
-                  >
-                    <Text style={styles.devBtnText}>Diya</Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => {
-                      setEmail('rahul@dezzlr.local');
-                      setPassword('CustomerPass123!');
-                    }}
-                    style={styles.devBtn}
-                  >
-                    <Text style={styles.devBtnText}>Rahul</Text>
-                  </Pressable>
-                </View>
-              </View>
             ) : null}
           </View>
         </ScrollView>
@@ -480,54 +456,6 @@ export default function YouAccountScreen() {
             );
           }}
         />
-
-        <Modal
-          visible={googleSheetOpen}
-          transparent
-          animationType="slide"
-          onRequestClose={() => setGoogleSheetOpen(false)}
-        >
-          <View style={styles.modalBackdrop}>
-            <View style={styles.modalCard}>
-              <Text style={styles.modalTitle}>Google Account (Dev Mode)</Text>
-              <Pressable
-                onPress={() => void submitDevGoogle('diya.google@gmail.com', 'Diya Verma')}
-                style={styles.optRow}
-              >
-                <Text style={styles.optText}>Diya Verma · diya.google@gmail.com</Text>
-              </Pressable>
-              <Pressable
-                onPress={() => void submitDevGoogle('nayaab.dev@gmail.com', 'Nayaab Zameer')}
-                style={styles.optRow}
-              >
-                <Text style={styles.optText}>Nayaab Zameer · nayaab.dev@gmail.com</Text>
-              </Pressable>
-              <TextInput
-                value={googleEmailInput}
-                onChangeText={setGoogleEmailInput}
-                placeholder="Custom Gmail"
-                autoCapitalize="none"
-                style={styles.input}
-              />
-              <TextInput
-                value={googleNameInput}
-                onChangeText={setGoogleNameInput}
-                placeholder="Full name"
-                style={styles.input}
-              />
-              <Pressable
-                onPress={() => void submitDevGoogle(googleEmailInput, googleNameInput)}
-                disabled={googleBusy}
-                style={styles.primaryBtn}
-              >
-                <Text style={styles.primaryBtnText}>Continue</Text>
-              </Pressable>
-              <Pressable onPress={() => setGoogleSheetOpen(false)} style={styles.secBtn}>
-                <Text style={styles.secBtnText}>{t(locale, 'cancel')}</Text>
-              </Pressable>
-            </View>
-          </View>
-        </Modal>
       </SafeAreaView>
     );
   }
@@ -535,10 +463,7 @@ export default function YouAccountScreen() {
   const user = session.user;
   const initials = user.fullName.trim().slice(0, 1).toUpperCase() || 'D';
   const memberSince = user.createdAt
-    ? new Date(user.createdAt).toLocaleDateString([], {
-        day: 'numeric',
-        month: 'long',
-      })
+    ? formatIstDate(user.createdAt, { includeYear: true })
     : 'recently';
   const currentDiet: UserDietPreference = user.dietPreference ?? 'ALL';
   const dietLabel = t(locale, `dietPref_${currentDiet}`);
@@ -587,10 +512,19 @@ export default function YouAccountScreen() {
                 </Text>
                 <Ionicons name="chevron-forward" size={16} color="#A7F3D0" />
               </View>
-              <Text style={styles.heroMeta} numberOfLines={1}>
-                {user.phone ? `${user.phone} · ` : ''}
-                {user.email}
-              </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2, flexWrap: 'wrap' }}>
+                {user.phone ? (
+                  <Text style={styles.heroMeta}>{user.phone} ·</Text>
+                ) : null}
+                <Ionicons
+                  name={user.emailVerified ? 'checkmark-circle' : 'alert-circle'}
+                  size={13}
+                  color={user.emailVerified ? '#A8D5BA' : '#F3C64F'}
+                />
+                <Text style={styles.heroMeta} numberOfLines={1}>
+                  {user.email}
+                </Text>
+              </View>
               <Text style={styles.heroStats}>
                 {user.stats?.collectedOrders ?? 0} orders · since {memberSince}
                 {(user.stats?.moneySavedPaise ?? 0) > 0
@@ -712,7 +646,37 @@ export default function YouAccountScreen() {
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.rowTitle}>{t(locale, 'nameAndEmailTitle')}</Text>
-                <Text style={styles.rowSub}>{t(locale, 'nameAndEmailSubtitle')}</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2, flexWrap: 'wrap' }}>
+                  <Text style={[styles.rowSub, { fontWeight: '700', color: '#18221D' }]}>
+                    {user.fullName} ·
+                  </Text>
+                  <Ionicons
+                    name={user.emailVerified ? 'checkmark-circle' : 'alert-circle'}
+                    size={13}
+                    color={user.emailVerified ? '#0B5D3B' : '#9A6300'}
+                  />
+                  <Text style={[styles.rowSub, { flexShrink: 1 }]} numberOfLines={1}>
+                    {user.email}
+                  </Text>
+                  <View
+                    style={{
+                      backgroundColor: user.emailVerified ? '#E3F2EA' : '#FEF3D6',
+                      borderRadius: 999,
+                      paddingHorizontal: 6,
+                      paddingVertical: 1,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 10,
+                        fontWeight: '800',
+                        color: user.emailVerified ? '#0B5D3B' : '#8A5A00',
+                      }}
+                    >
+                      {user.emailVerified ? 'Verified' : 'Unverified'}
+                    </Text>
+                  </View>
+                </View>
               </View>
               <Ionicons name="chevron-forward" size={16} color="#6E7A72" />
             </Pressable>
@@ -748,16 +712,33 @@ export default function YouAccountScreen() {
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.rowTitle}>{t(locale, 'emailVerificationTitle')}</Text>
-                <Text style={styles.rowSub} numberOfLines={1}>
-                  {user.email}
-                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 }}>
+                  <Ionicons
+                    name={user.emailVerified ? 'checkmark-circle' : 'alert-circle'}
+                    size={13}
+                    color={user.emailVerified ? '#0B5D3B' : '#9A6300'}
+                  />
+                  <Text style={[styles.rowSub, { flexShrink: 1 }]} numberOfLines={1}>
+                    {user.email}
+                  </Text>
+                </View>
               </View>
               <View
                 style={[
                   styles.statusBadge,
-                  { backgroundColor: user.emailVerified ? '#E3F2EA' : '#FEF3D6' },
+                  {
+                    backgroundColor: user.emailVerified ? '#E3F2EA' : '#FEF3D6',
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 4,
+                  },
                 ]}
               >
+                <Ionicons
+                  name={user.emailVerified ? 'checkmark-circle' : 'alert-circle'}
+                  size={12}
+                  color={user.emailVerified ? '#0B5D3B' : '#8A5A00'}
+                />
                 <Text
                   style={{
                     fontSize: 11,
@@ -901,7 +882,7 @@ export default function YouAccountScreen() {
           </View>
 
           {/* Sign Out */}
-          <Pressable onPress={() => void logout()} style={styles.signOutCard}>
+          <Pressable onPress={() => setConfirmSignOut(true)} style={styles.signOutCard}>
             <View style={[styles.rowIcon, { backgroundColor: '#FCEBE6' }]}>
               <Ionicons name="log-out-outline" size={18} color="#C85A32" />
             </View>
@@ -920,19 +901,96 @@ export default function YouAccountScreen() {
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>{t(locale, 'nameAndEmailTitle')}</Text>
+            <Text style={{ fontSize: 11, fontWeight: '700', color: '#4F5B54' }}>
+              Full Name
+            </Text>
             <TextInput
               value={editName}
               onChangeText={setEditName}
               placeholder="Full name"
               style={styles.input}
             />
-            <TextInput
-              value={editEmail}
-              onChangeText={setEditEmail}
-              placeholder="Email"
-              autoCapitalize="none"
-              style={styles.input}
-            />
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
+              <Text style={{ fontSize: 11, fontWeight: '700', color: '#4F5B54' }}>
+                Email Address
+              </Text>
+              {(() => {
+                const sameEmail =
+                  editEmail.trim().toLowerCase() === user.email.toLowerCase();
+                const verified = Boolean(user.emailVerified && sameEmail);
+                return (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 4,
+                        backgroundColor: verified ? '#E3F2EA' : '#FEF3D6',
+                        borderRadius: 999,
+                        paddingHorizontal: 8,
+                        paddingVertical: 2,
+                      }}
+                    >
+                      <Ionicons
+                        name={verified ? 'checkmark-circle' : 'alert-circle'}
+                        size={12}
+                        color={verified ? '#0B5D3B' : '#8A5A00'}
+                      />
+                      <Text
+                        style={{
+                          fontSize: 10,
+                          fontWeight: '800',
+                          color: verified ? '#0B5D3B' : '#8A5A00',
+                        }}
+                      >
+                        {verified ? 'Verified' : 'Unverified'}
+                      </Text>
+                    </View>
+                    {sameEmail && !user.emailVerified ? (
+                      <Pressable onPress={() => setActiveModal('EMAIL_VERIFY')}>
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#0B5D3B', textDecorationLine: 'underline' }}>
+                          Verify now
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                );
+              })()}
+            </View>
+            <View
+              style={[
+                styles.input,
+                { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 0 },
+              ]}
+            >
+              <Ionicons
+                name={
+                  editEmail.trim().toLowerCase() === user.email.toLowerCase() &&
+                  user.emailVerified
+                    ? 'checkmark-circle'
+                    : 'alert-circle'
+                }
+                size={16}
+                color={
+                  editEmail.trim().toLowerCase() === user.email.toLowerCase() &&
+                  user.emailVerified
+                    ? '#0B5D3B'
+                    : '#9A6300'
+                }
+              />
+              <TextInput
+                value={editEmail}
+                onChangeText={setEditEmail}
+                placeholder="Email"
+                autoCapitalize="none"
+                style={{ flex: 1, paddingVertical: 10, fontSize: 14 }}
+              />
+            </View>
+            {editEmail.trim().toLowerCase() !== user.email.toLowerCase() ? (
+              <Text style={{ fontSize: 11, color: '#8A5A00' }}>
+                Changing email resets verification until confirmed via OTP.
+              </Text>
+            ) : null}
             <View style={{ flexDirection: 'row', gap: 10 }}>
               <Pressable
                 onPress={() => setActiveModal(null)}
@@ -1200,6 +1258,18 @@ export default function YouAccountScreen() {
           </View>
         </View>
       </Modal>
+
+      <ConfirmDialog
+        visible={confirmSignOut}
+        title="Sign out of Dezzlr?"
+        message="You will need to sign back in to view your orders or reserve food."
+        confirmLabel="Sign out"
+        cancelLabel="Stay signed in"
+        tone="danger"
+        busy={signingOut}
+        onConfirm={() => void handleConfirmSignOut()}
+        onCancel={() => setConfirmSignOut(false)}
+      />
     </SafeAreaView>
   );
 }

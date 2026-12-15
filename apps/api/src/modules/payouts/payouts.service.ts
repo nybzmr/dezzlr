@@ -113,7 +113,12 @@ export class PayoutsService {
     const now = input.now ?? new Date();
     const eligibleAt = new Date(now.getTime() + input.payoutHoldHours * 3600_000);
     const disputeStatus = String(order.dispute_status ?? input.disputeStatus ?? 'NONE');
-    const initialStatus = disputeStatus === 'OPEN' ? 'HELD_DISPUTE' : 'PENDING_HOLD';
+    const initialStatus =
+      disputeStatus === 'OPEN'
+        ? 'HELD_DISPUTE'
+        : input.payoutHoldHours <= 0
+          ? 'ELIGIBLE'
+          : 'PENDING_HOLD';
     const payableId = crypto.randomUUID();
 
     await conn.execute(
@@ -129,6 +134,37 @@ export class PayoutsService {
       amountPaise: canonicalFoodPaise,
       eligibleAt,
     };
+  }
+
+  private async promoteElapsedPayablesInTx(conn: SqlExecutor): Promise<number> {
+    const [eligRes] = await conn.execute<ResultSetHeader>(
+      `UPDATE merchant_payables mp
+       JOIN orders o ON o.id = mp.order_id
+       SET mp.status = 'ELIGIBLE'
+       WHERE mp.kind = 'PAYABLE'
+         AND mp.status = 'PENDING_HOLD'
+         AND mp.eligible_at <= NOW(3)
+         AND o.dispute_status != 'OPEN'
+         AND o.refunded_paise = 0`,
+    );
+    return eligRes.affectedRows;
+  }
+
+  private async ensureElapsedPayablesPromoted(): Promise<void> {
+    const rows = await this.db.query<RowDataPacket[]>(
+      `SELECT mp.id
+       FROM merchant_payables mp
+       JOIN orders o ON o.id = mp.order_id
+       WHERE mp.kind = 'PAYABLE'
+         AND mp.status = 'PENDING_HOLD'
+         AND mp.eligible_at <= NOW(3)
+         AND o.dispute_status != 'OPEN'
+         AND o.refunded_paise = 0
+       LIMIT 1`,
+    );
+    if (rows.length > 0) {
+      await this.processPayoutEligibilityPass();
+    }
   }
 
   /**
@@ -160,21 +196,12 @@ export class PayoutsService {
            AND o.refunded_paise > 0`,
       );
 
-      const [eligRes] = await conn.execute<ResultSetHeader>(
-        `UPDATE merchant_payables mp
-         JOIN orders o ON o.id = mp.order_id
-         SET mp.status = 'ELIGIBLE'
-         WHERE mp.kind = 'PAYABLE'
-           AND mp.status = 'PENDING_HOLD'
-           AND mp.eligible_at <= NOW(3)
-           AND o.dispute_status != 'OPEN'
-           AND o.refunded_paise = 0`,
-      );
+      const movedEligible = await this.promoteElapsedPayablesInTx(conn);
 
       return {
         heldForDispute: heldRes.affectedRows,
         voidedRefunded: voidRes.affectedRows,
-        movedEligible: eligRes.affectedRows,
+        movedEligible,
       };
     });
   }
@@ -475,6 +502,7 @@ export class PayoutsService {
 
   async getMerchantPayouts(user: AuthUser) {
     const merchantId = await this.merchants.resolveMerchantIdForUser(user);
+    await this.ensureElapsedPayablesPromoted();
 
     const [sumRows, lineRows, accountRows] = await Promise.all([
       this.db.query<RowDataPacket[]>(
@@ -832,6 +860,7 @@ export class PayoutsService {
   }
 
   async previewEligiblePayouts() {
+    await this.ensureElapsedPayablesPromoted();
     const conn = await this.db.getPool().getConnection();
     try {
       const grouped = await this.gatherEligiblePayableGroups(conn, false);
@@ -856,12 +885,126 @@ export class PayoutsService {
     }
   }
 
+  /**
+   * Lists every individual merchant payable/adjustment line across all statuses,
+   * including PENDING_HOLD with release date (eligibleAt), for Admin Payouts visibility.
+   */
+  async listAdminPayableLines(statusFilter?: string) {
+    await this.ensureElapsedPayablesPromoted();
+    const normalizedFilter = statusFilter ? statusFilter.trim().toUpperCase() : '';
+    const allowedStatuses = new Set([
+      'PENDING_HOLD',
+      'ELIGIBLE',
+      'HELD_DISPUTE',
+      'BATCHED',
+      'PAID',
+      'VOID',
+    ]);
+    const hasFilter = normalizedFilter !== '' && normalizedFilter !== 'ALL' && allowedStatuses.has(normalizedFilter);
+    const whereSql = hasFilter ? 'WHERE mp.status = ?' : '';
+    const params = hasFilter ? [normalizedFilter] : [];
+
+    const [sumRows, lineRows] = await Promise.all([
+      this.db.query<RowDataPacket[]>(
+        `SELECT status, COUNT(*) AS row_count, COALESCE(SUM(amount_paise), 0) AS total_paise
+         FROM merchant_payables
+         GROUP BY status`,
+      ),
+      this.db.query<RowDataPacket[]>(
+        `SELECT mp.id, mp.order_id, mp.merchant_id, mp.kind, mp.amount_paise, mp.status,
+                mp.eligible_at, mp.batch_id, mp.created_at,
+                m.business_name,
+                o.order_number, o.status AS order_status, o.settlement_outcome, o.dispute_status,
+                mpa.verified_at AS account_verified_at,
+                pbi.utr, pbi.paid_at
+         FROM merchant_payables mp
+         JOIN merchants m ON m.id = mp.merchant_id
+         JOIN orders o ON o.id = mp.order_id
+         LEFT JOIN merchant_payout_accounts mpa ON mpa.merchant_id = mp.merchant_id
+         LEFT JOIN payout_batch_items pbi
+           ON pbi.batch_id = mp.batch_id AND pbi.merchant_id = mp.merchant_id
+         ${whereSql}
+         ORDER BY
+           CASE mp.status
+             WHEN 'ELIGIBLE' THEN 1
+             WHEN 'PENDING_HOLD' THEN 2
+             WHEN 'HELD_DISPUTE' THEN 3
+             WHEN 'BATCHED' THEN 4
+             WHEN 'PAID' THEN 5
+             ELSE 6
+           END,
+           mp.eligible_at ASC,
+           mp.created_at DESC
+         LIMIT 300`,
+        params,
+      ),
+    ]);
+
+    const amountByStatus: Record<string, number> = {
+      PENDING_HOLD: 0,
+      ELIGIBLE: 0,
+      HELD_DISPUTE: 0,
+      BATCHED: 0,
+      PAID: 0,
+      VOID: 0,
+    };
+    const countsByStatus: Record<string, number> = {
+      PENDING_HOLD: 0,
+      ELIGIBLE: 0,
+      HELD_DISPUTE: 0,
+      BATCHED: 0,
+      PAID: 0,
+      VOID: 0,
+    };
+    let totalCount = 0;
+    for (const r of sumRows) {
+      const s = String(r.status);
+      const c = Number(r.row_count ?? 0);
+      amountByStatus[s] = Number(r.total_paise ?? 0);
+      countsByStatus[s] = c;
+      totalCount += c;
+    }
+
+    return {
+      totals: {
+        pendingHoldPaise: amountByStatus.PENDING_HOLD!,
+        eligiblePaise: amountByStatus.ELIGIBLE!,
+        heldDisputePaise: amountByStatus.HELD_DISPUTE!,
+        batchedPaise: amountByStatus.BATCHED!,
+        paidPaise: amountByStatus.PAID!,
+        voidPaise: amountByStatus.VOID!,
+        totalCount,
+        countsByStatus,
+      },
+      lines: lineRows.map((r) => ({
+        payableId: String(r.id),
+        orderId: String(r.order_id),
+        orderNumber: String(r.order_number),
+        merchantId: String(r.merchant_id),
+        merchantName: String(r.business_name),
+        kind: String(r.kind ?? 'PAYABLE'),
+        amountPaise: Number(r.amount_paise),
+        status: String(r.status),
+        eligibleAt: new Date(r.eligible_at).toISOString(),
+        orderStatus: String(r.order_status),
+        settlementOutcome: r.settlement_outcome ? String(r.settlement_outcome) : null,
+        disputeStatus: String(r.dispute_status ?? 'NONE'),
+        accountVerified: Boolean(r.account_verified_at),
+        batchId: r.batch_id ? String(r.batch_id) : null,
+        utr: r.utr ? String(r.utr) : null,
+        paidAt: r.paid_at ? new Date(r.paid_at).toISOString() : null,
+        createdAt: new Date(r.created_at).toISOString(),
+      })),
+    };
+  }
+
   async createPayoutBatch(
     admin: AuthUser,
     input: CreatePayoutBatchInput,
     meta?: { ip?: string; requestId?: string },
   ) {
     return this.db.withTransaction(async (conn) => {
+      await this.promoteElapsedPayablesInTx(conn);
       const candidates = await this.gatherEligiblePayableGroups(conn, true);
       if (!candidates.hasAnyEligibleRows) {
         throw Errors.conflict(
@@ -1030,7 +1173,7 @@ export class PayoutsService {
         [batchId],
       ),
       this.db.query<RowDataPacket[]>(
-        `SELECT mp.id, mp.order_id, mp.merchant_id, mp.amount_paise, mp.status, mp.eligible_at,
+        `SELECT mp.id, mp.order_id, mp.kind, mp.merchant_id, mp.amount_paise, mp.status, mp.eligible_at,
                 o.order_number
          FROM merchant_payables mp
          JOIN orders o ON o.id = mp.order_id
@@ -1065,6 +1208,7 @@ export class PayoutsService {
         id: String(p.id),
         orderId: String(p.order_id),
         orderNumber: String(p.order_number),
+        kind: String(p.kind ?? 'PAYABLE'),
         merchantId: String(p.merchant_id),
         amountPaise: Number(p.amount_paise),
         status: String(p.status),

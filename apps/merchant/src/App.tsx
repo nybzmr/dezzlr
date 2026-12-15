@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  BadgeCheck,
   BarChart3,
   Bell,
   Clock,
@@ -15,6 +16,8 @@ import {
   Store,
   X,
 } from 'lucide-react';
+import { formatStaffRoleLabel } from '@dezzlr/shared';
+import { ConfirmDialog } from '@dezzlr/shared-ui';
 import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom';
 import { MerchantAccountSecurityCard } from './components/MerchantAccountSecurityCard';
 import { triggerOrderAlert } from './lib/alerts';
@@ -54,6 +57,18 @@ function MerchantShell() {
   const [pendingNoShowCount, setPendingNoShowCount] = useState(0);
   const [newOrderToast, setNewOrderToast] = useState<string | null>(null);
   const [securityModalOpen, setSecurityModalOpen] = useState(false);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+
+  const handleConfirmSignOut = async () => {
+    setSigningOut(true);
+    try {
+      await logoutMerchantSession();
+    } finally {
+      setSigningOut(false);
+      setConfirmSignOut(false);
+    }
+  };
   const [notifPerm, setNotifPerm] = useState<string>(() =>
     typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
   );
@@ -270,7 +285,8 @@ function MerchantShell() {
                   {profile?.merchant?.businessName ?? 'Dezzlr Merchant'}
                 </div>
                 <div className="truncate text-[11px] text-emerald-100/80">
-                  {session.user.fullName} · {currentStaffRole ?? session.user.role}
+                  {session.user.fullName} ·{' '}
+                  {formatStaffRoleLabel(currentStaffRole ?? session.user.role)}
                 </div>
               </div>
             </div>
@@ -350,7 +366,7 @@ function MerchantShell() {
             </button>
             <button
               type="button"
-              onClick={() => void logoutMerchantSession()}
+              onClick={() => setConfirmSignOut(true)}
               className="flex w-full items-center gap-2 rounded-xl border border-white/15 px-3 py-2 font-semibold text-emerald-50 hover:bg-white/10"
             >
               <LogOut className="h-3.5 w-3.5" /> {t('logout')}
@@ -407,7 +423,8 @@ function MerchantShell() {
                     {profile?.merchant?.businessName ?? 'Dezzlr Merchant'}
                   </div>
                   <div className="text-[11px] text-stone-500">
-                    {session.user.fullName} · {currentStaffRole ?? session.user.role} ·{' '}
+                    {session.user.fullName} ·{' '}
+                    {formatStaffRoleLabel(currentStaffRole ?? session.user.role)} ·{' '}
                     {t('portalSubtitle')}
                   </div>
                 </div>
@@ -445,7 +462,7 @@ function MerchantShell() {
                 )}
                 <button
                   type="button"
-                  onClick={() => void logoutMerchantSession()}
+                  onClick={() => setConfirmSignOut(true)}
                   className="ml-2 inline-flex items-center gap-1 rounded-xl border border-stone-200 px-3 py-2 text-xs font-semibold text-stone-600 hover:bg-stone-100"
                 >
                   <LogOut className="h-3.5 w-3.5" /> {t('logout')}
@@ -564,8 +581,20 @@ function MerchantShell() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-2xl space-y-3 rounded-3xl bg-stone-50 p-4 shadow-xl">
             <div className="flex items-center justify-between px-1">
-              <div className="text-sm font-extrabold text-stone-900">
-                Merchant Account Security ({session.user.email})
+              <div className="flex flex-wrap items-center gap-1.5 text-sm font-extrabold text-stone-900">
+                <span>Merchant Account Security ·</span>
+                {session.user.emailVerified ? (
+                  <BadgeCheck
+                    className="h-4 w-4 shrink-0 text-emerald-700"
+                    aria-label="Verified email"
+                  />
+                ) : (
+                  <AlertCircle
+                    className="h-4 w-4 shrink-0 text-amber-700"
+                    aria-label="Unverified email"
+                  />
+                )}
+                <span>{session.user.email}</span>
               </div>
               <button
                 type="button"
@@ -583,6 +612,18 @@ function MerchantShell() {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmSignOut}
+        title="Sign out of partner portal?"
+        message="You will need to sign in again to manage listings or scan customer pickup codes."
+        confirmLabel="Sign out"
+        cancelLabel="Stay signed in"
+        tone="danger"
+        busy={signingOut}
+        onConfirm={() => void handleConfirmSignOut()}
+        onCancel={() => setConfirmSignOut(false)}
+      />
     </BrowserRouter>
   );
 }

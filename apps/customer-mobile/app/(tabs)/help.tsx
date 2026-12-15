@@ -14,7 +14,13 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
-import { TICKET_CATEGORIES, TicketCategory } from '@dezzlr/shared';
+import {
+  formatIstDateTime,
+  formatTicketCategoryLabel,
+  formatTicketStatusLabel,
+  TICKET_CATEGORIES,
+  TicketCategory,
+} from '@dezzlr/shared';
 import { useMobile } from '../../src/context/MobileContext';
 import { MobileApiError, mobileFetch } from '../../src/lib/api';
 
@@ -229,7 +235,7 @@ export default function HelpTab() {
                       <Text style={styles.notifBody}>{n.body}</Text>
                       <View style={styles.rowBetween}>
                         <Text style={styles.time}>
-                          {new Date(n.createdAt).toLocaleString()}
+                          {formatIstDateTime(n.createdAt)}
                         </Text>
                         {!n.isRead ? (
                           <Pressable onPress={() => void markRead(n.id)}>
@@ -258,7 +264,7 @@ export default function HelpTab() {
                           category === cat && styles.chipTextActive,
                         ]}
                       >
-                        {cat.replace('_', ' ')}
+                        {formatTicketCategoryLabel(cat)}
                       </Text>
                     </Pressable>
                   ))}
@@ -297,7 +303,9 @@ export default function HelpTab() {
                     <View key={tItem.id} style={styles.ticketRow}>
                       <View style={styles.rowBetween}>
                         <Text style={styles.notifTitle}>{tItem.subject}</Text>
-                        <Text style={styles.statusPill}>{tItem.status}</Text>
+                        <Text style={styles.statusPill}>
+                          {formatTicketStatusLabel(tItem.status)}
+                        </Text>
                       </View>
                       <Text style={styles.notifBody}>{tItem.description}</Text>
                       {tItem.resolutionNotes ? (

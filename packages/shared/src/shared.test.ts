@@ -35,6 +35,18 @@ import {
   requestEmailOtpSchema,
   verifyEmailOtpSchema,
   requestChangePasswordOtpSchema,
+  formatSignedInr,
+  formatIstDate,
+  formatIstTime,
+  formatIstDateTime,
+  formatIstWindow,
+  formatIstTimeRange,
+  formatSentenceCase,
+  formatOrderStatusLabel,
+  formatPayableStatusLabel,
+  formatAllergenLabel,
+  formatListingStatusLabel,
+  formatJobStatusLabel,
 } from './index';
 
 test('calculateReservationFee enforces 5% rounded to nearest rupee clamped [₹5, ₹15]', () => {
@@ -772,4 +784,28 @@ test('email verification & logged-in OTP password change schemas validate varian
     }).success,
     false,
   );
+});
+
+test('shared IST date, price, and sentence-case label formatters work consistently', () => {
+  // 2026-12-14T15:56:00Z = 14 Dec, 9:26 pm IST (UTC+5:30)
+  const sampleIso = '2026-12-14T15:56:00.000Z';
+  const windowEndIso = '2026-12-14T16:45:00.000Z';
+  assert.equal(formatIstDate(sampleIso), '14 Dec');
+  assert.equal(formatIstDate(sampleIso, { includeYear: true }), '14 Dec 2026');
+  assert.equal(formatIstTime(sampleIso), '9:26 pm IST');
+  assert.equal(formatIstDateTime(sampleIso), '14 Dec, 9:26 pm IST');
+  assert.equal(formatIstWindow(sampleIso, windowEndIso), '14 Dec, 9:26 pm – 10:15 pm IST');
+  assert.equal(formatIstTimeRange(sampleIso, windowEndIso), '9:26 pm – 10:15 pm IST');
+  assert.equal(formatIstDate(null), '—');
+
+  assert.equal(formatSignedInr(15000), '+₹150');
+  assert.equal(formatSignedInr(-15000), '-₹150');
+  assert.equal(formatSignedInr(0), '₹0');
+
+  assert.equal(formatOrderStatusLabel('FEE_PENDING'), 'Payment pending');
+  assert.equal(formatPayableStatusLabel('PENDING_HOLD'), 'On hold');
+  assert.equal(formatAllergenLabel('TREE_NUTS'), 'Tree nuts');
+  assert.equal(formatListingStatusLabel('ACTIVE'), 'Live');
+  assert.equal(formatJobStatusLabel('DEAD_LETTER'), 'Needs manual retry');
+  assert.equal(formatSentenceCase('FSSAI_LICENSE_VERIFIED'), 'FSSAI license verified');
 });

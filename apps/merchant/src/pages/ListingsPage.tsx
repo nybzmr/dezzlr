@@ -5,12 +5,18 @@ import {
   DIETARY_TAGS,
   DIETARY_TYPES,
   DietaryType,
+  formatAllergenLabel,
+  formatDietaryTagLabel,
   formatInr,
+  formatIstDateTime,
+  formatListingCategoryLabel,
+  formatListingStatusLabel,
   LISTING_CATEGORIES,
   LISTING_TYPE_LABELS,
   LISTING_TYPES,
   ListingType,
 } from '@dezzlr/shared';
+import { ConfirmDialog } from '@dezzlr/shared-ui';
 import { ApiError, apiFetch } from '../lib/api';
 
 interface MerchantListing {
@@ -32,6 +38,7 @@ interface MerchantListing {
   collectedQty: number;
   pickupStart: string;
   pickupEnd: string;
+  bestBefore?: string;
   allergens: string[];
   dietaryTags: string[];
   storageInstructions: string;
@@ -71,6 +78,19 @@ export function ListingsPage({
   const [totalQty, setTotalQty] = useState(8);
   const [pickupHours, setPickupHours] = useState(4);
   const [batchCode, setBatchCode] = useState('');
+  const [withdrawTarget, setWithdrawTarget] = useState<MerchantListing | null>(null);
+  const [withdrawing, setWithdrawing] = useState(false);
+
+  const isListingExpired = (item: MerchantListing): boolean => {
+    if (item.status === 'EXPIRED') return true;
+    const nowMs = Date.now();
+    const pickupEndMs = new Date(item.pickupEnd).getTime();
+    const bestBeforeMs = item.bestBefore ? new Date(item.bestBefore).getTime() : NaN;
+    return (
+      (Number.isFinite(pickupEndMs) && pickupEndMs <= nowMs) ||
+      (Number.isFinite(bestBeforeMs) && bestBeforeMs <= nowMs)
+    );
+  };
   const [allergens, setAllergens] = useState<string[]>(['GLUTEN']);
   const [dietaryTags, setDietaryTags] = useState<string[]>(['VEG']);
   const [storageInstructions, setStorageInstructions] = useState(
@@ -178,7 +198,7 @@ export function ListingsPage({
       setMsg(
         verificationStatus === 'VERIFIED'
           ? 'Listing published live to nearby customers!'
-          : 'Saved as DRAFT (publish becomes active once Admin verifies KYC).',
+          : 'Saved as a draft (listing can go live once partner verification is approved).',
       );
       await load();
     } catch (err) {
@@ -193,6 +213,17 @@ export function ListingsPage({
       await load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Action failed');
+    }
+  };
+
+  const confirmWithdraw = async () => {
+    if (!withdrawTarget) return;
+    setWithdrawing(true);
+    try {
+      await handleAction(withdrawTarget.id, 'withdraw');
+      setWithdrawTarget(null);
+    } finally {
+      setWithdrawing(false);
     }
   };
 
@@ -222,7 +253,7 @@ export function ListingsPage({
             Itemized Surplus Listings
           </h2>
           <p className="text-xs text-stone-500">
-            Specify exact pastries, cakes, breads, or meals with mandatory Veg / Egg / Non-Veg clarity. No surprise bags.
+            List exact pastries, cakes, breads, or meals with clear veg, egg, or non-veg details.
           </p>
         </div>
         <button
@@ -246,7 +277,15 @@ export function ListingsPage({
       )}
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {listings.map((item) => (
+        {listings.map((item) => {
+          const expired = isListingExpired(item);
+          const displayStatus = expired ? 'EXPIRED' : item.status;
+          const actionsDisabled =
+            expired ||
+            item.status === 'WITHDRAWN' ||
+            item.status === 'MODERATED_BLOCKED';
+
+          return (
           <div
             key={item.id}
             className="flex flex-col justify-between rounded-2xl border border-stone-200 bg-white p-4 shadow-xs"
@@ -255,7 +294,7 @@ export function ListingsPage({
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <span className="text-[11px] font-bold text-emerald-800">
-                    {item.locationName} · {item.category} ·{' '}
+                    {item.locationName} · {formatListingCategoryLabel(item.category)} ·{' '}
                     {LISTING_TYPE_LABELS[item.listingType as ListingType] ??
                       item.listingType}
                   </span>
@@ -267,8 +306,14 @@ export function ListingsPage({
                   )}
                 </div>
                 <div className="flex flex-col items-end gap-1">
-                  <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-[11px] font-bold">
-                    {item.status}
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                      expired
+                        ? 'bg-stone-200 text-stone-700'
+                        : 'bg-stone-100 text-stone-800'
+                    }`}
+                  >
+                    {formatListingStatusLabel(displayStatus)}
                   </span>
                   <span
                     className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
@@ -296,16 +341,19 @@ export function ListingsPage({
                   {formatInr(item.originalPricePaise)}
                 </span>
                 <span className="text-xs text-stone-500">
-                  Pickup ends {new Date(item.pickupEnd).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  Pickup ends {formatIstDateTime(item.pickupEnd)}
                 </span>
               </div>
 
               <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
                 <span className="rounded bg-amber-50 px-2 py-0.5 text-amber-900">
-                  Allergens: {item.allergens.join(', ')}
+                  Allergens:{' '}
+                  {item.allergens.length > 0
+                    ? item.allergens.map((a) => formatAllergenLabel(a)).join(', ')
+                    : 'None'}
                 </span>
                 <span className="rounded bg-emerald-50 px-2 py-0.5 text-emerald-900">
-                  {item.dietaryTags.join(', ')}
+                  {item.dietaryTags.map((d) => formatDietaryTagLabel(d)).join(', ')}
                 </span>
               </div>
 
@@ -314,26 +362,33 @@ export function ListingsPage({
                   Moderation note: {item.moderationReason}
                 </div>
               )}
+              {expired && (
+                <div className="mt-2 rounded bg-stone-100 px-2.5 py-1.5 text-[11px] font-medium text-stone-600">
+                  Pickup window ended. Expired stock is excluded from live inventory and actions are disabled.
+                </div>
+              )}
             </div>
 
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-stone-100 pt-3">
               <div className="flex items-center gap-2 text-xs">
                 <span className="font-semibold text-stone-700">
-                  Avail: <strong>{item.availableQty}</strong> · Res:{' '}
-                  <strong>{item.reservedQty}</strong> · Coll:{' '}
+                  Avail: <strong>{expired ? 0 : item.availableQty}</strong> · Res:{' '}
+                  <strong>{expired ? 0 : item.reservedQty}</strong> · Coll:{' '}
                   <strong>{item.collectedQty}</strong>
                 </span>
                 <button
                   type="button"
+                  disabled={actionsDisabled}
                   onClick={() => void handleAdjustStock(item, -1)}
-                  className="rounded border border-stone-300 px-1.5 py-0.5 font-bold"
+                  className="rounded border border-stone-300 px-1.5 py-0.5 font-bold disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   −1
                 </button>
                 <button
                   type="button"
+                  disabled={actionsDisabled}
                   onClick={() => void handleAdjustStock(item, 1)}
-                  className="rounded border border-stone-300 px-1.5 py-0.5 font-bold"
+                  className="rounded border border-stone-300 px-1.5 py-0.5 font-bold disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   +1
                 </button>
@@ -343,8 +398,9 @@ export function ListingsPage({
                 {item.status === 'ACTIVE' && (
                   <button
                     type="button"
+                    disabled={actionsDisabled}
                     onClick={() => void handleAction(item.id, 'pause')}
-                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 font-semibold text-amber-900"
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 font-semibold text-amber-900 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <Pause className="h-3 w-3" /> Pause
                   </button>
@@ -352,8 +408,9 @@ export function ListingsPage({
                 {(item.status === 'PAUSED' || item.status === 'DRAFT') && (
                   <button
                     type="button"
+                    disabled={actionsDisabled}
                     onClick={() => void handleAction(item.id, 'resume')}
-                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-900"
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-900 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <Play className="h-3 w-3" /> Publish
                   </button>
@@ -361,8 +418,9 @@ export function ListingsPage({
                 {item.status !== 'WITHDRAWN' && (
                   <button
                     type="button"
-                    onClick={() => void handleAction(item.id, 'withdraw')}
-                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 font-semibold text-red-700"
+                    disabled={actionsDisabled}
+                    onClick={() => setWithdrawTarget(item)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 font-semibold text-red-700 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <Trash2 className="h-3 w-3" /> Withdraw
                   </button>
@@ -370,7 +428,8 @@ export function ListingsPage({
               </div>
             </div>
           </div>
-        ))}
+          );
+        })}
       </div>
 
       {showCreate && (
@@ -409,7 +468,7 @@ export function ListingsPage({
                 >
                   {LISTING_CATEGORIES.map((c) => (
                     <option key={c} value={c}>
-                      {c}
+                      {formatListingCategoryLabel(c)}
                     </option>
                   ))}
                 </select>
@@ -556,7 +615,7 @@ export function ListingsPage({
                           : 'border-stone-200 bg-white'
                       }`}
                     >
-                      {a}
+                      {formatAllergenLabel(a)}
                     </button>
                   ))}
                 </div>
@@ -576,7 +635,7 @@ export function ListingsPage({
                           : 'border-stone-200 bg-white'
                       }`}
                     >
-                      {d}
+                      {formatDietaryTagLabel(d)}
                     </button>
                   ))}
                 </div>
@@ -619,6 +678,22 @@ export function ListingsPage({
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(withdrawTarget)}
+        title="Withdraw listing?"
+        message={
+          withdrawTarget
+            ? `"${withdrawTarget.title}" will be permanently closed and removed from live offers.`
+            : 'Withdraw this listing?'
+        }
+        confirmLabel="Withdraw"
+        cancelLabel="Cancel"
+        tone="danger"
+        busy={withdrawing}
+        onConfirm={() => void confirmWithdraw()}
+        onCancel={() => setWithdrawTarget(null)}
+      />
     </div>
   );
 }

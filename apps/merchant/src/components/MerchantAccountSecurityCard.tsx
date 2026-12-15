@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertCircle,
+  BadgeCheck,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -39,7 +41,6 @@ export function MerchantAccountSecurityCard({
   // Email verification OTP state
   const [emailOtpSent, setEmailOtpSent] = useState(false);
   const [emailOtp, setEmailOtp] = useState('');
-  const [emailDevOtp, setEmailDevOtp] = useState<string | null>(null);
   const [emailCooldown, setEmailCooldown] = useState(0);
   const [emailBusy, setEmailBusy] = useState(false);
 
@@ -49,21 +50,38 @@ export function MerchantAccountSecurityCard({
   const [pwdOtpSent, setPwdOtpSent] = useState(false);
   const [pwdMaskedTarget, setPwdMaskedTarget] = useState('');
   const [pwdOtp, setPwdOtp] = useState('');
-  const [pwdDevOtp, setPwdDevOtp] = useState<string | null>(null);
   const [pwdCooldown, setPwdCooldown] = useState(0);
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPasswords, setShowPasswords] = useState(false);
+  const [currUnlocked, setCurrUnlocked] = useState(false);
+  const [newUnlocked, setNewUnlocked] = useState(false);
+  const [confirmUnlocked, setConfirmUnlocked] = useState(false);
   const [pwdBusy, setPwdBusy] = useState(false);
 
   const [localMsg, setLocalMsg] = useState('');
   const [localErr, setLocalErr] = useState('');
+
+  const resetPasswordInputs = () => {
+    setCurrentPassword('');
+    setPwdOtp('');
+    setPwdOtpSent(false);
+    setPwdMaskedTarget('');
+    setPwdCooldown(0);
+    setNewPassword('');
+    setConfirmPassword('');
+    setShowPasswords(false);
+    setCurrUnlocked(false);
+    setNewUnlocked(false);
+    setConfirmUnlocked(false);
+  };
 
   useEffect(() => {
     setEmailVerified(Boolean(user?.emailVerified));
     setPhoneVerified(Boolean(user?.phoneVerified));
     setUserEmail(user?.email ?? '');
     setUserPhone(user?.phone ?? null);
+    resetPasswordInputs();
   }, [user?.email, user?.emailVerified, user?.phone, user?.phoneVerified]);
 
   useEffect(() => {
@@ -97,14 +115,12 @@ export function MerchantAccountSecurityCard({
       const res = await apiFetch<{
         sent: boolean;
         email: string;
-        devOtpPreview?: string;
       }>('/auth/email/request-otp', {
         method: 'POST',
         body: JSON.stringify({}),
       });
       setEmailOtpSent(true);
       setEmailCooldown(30);
-      setEmailDevOtp(import.meta.env.DEV && res.devOtpPreview ? res.devOtpPreview : null);
       reportSuccess(`Verification OTP sent to ${res.email}.`);
     } catch (e) {
       reportError(e instanceof ApiError ? e.message : 'Unable to send email OTP');
@@ -128,7 +144,6 @@ export function MerchantAccountSecurityCard({
       setEmailVerified(res.emailVerified);
       setEmailOtpSent(false);
       setEmailOtp('');
-      setEmailDevOtp(null);
       const curr = getMerchantSession();
       if (curr) {
         setMerchantSession({
@@ -147,11 +162,7 @@ export function MerchantAccountSecurityCard({
 
   const switchTab = (next: SecurityTab) => {
     setTab(next);
-    setPwdOtpSent(false);
-    setPwdMaskedTarget('');
-    setPwdOtp('');
-    setPwdDevOtp(null);
-    setPwdCooldown(0);
+    resetPasswordInputs();
     setLocalErr('');
   };
 
@@ -162,7 +173,6 @@ export function MerchantAccountSecurityCard({
       const res = await apiFetch<{
         sent: boolean;
         maskedTarget: string;
-        devOtpPreview?: string;
       }>('/auth/password/change/request-otp', {
         method: 'POST',
         body: JSON.stringify({ channel }),
@@ -170,7 +180,6 @@ export function MerchantAccountSecurityCard({
       setPwdOtpSent(true);
       setPwdMaskedTarget(res.maskedTarget);
       setPwdCooldown(30);
-      setPwdDevOtp(import.meta.env.DEV && res.devOtpPreview ? res.devOtpPreview : null);
     } catch (e) {
       reportError(e instanceof ApiError ? e.message : 'Unable to send password change OTP');
     } finally {
@@ -181,6 +190,11 @@ export function MerchantAccountSecurityCard({
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setLocalErr('');
+    const otpChannel = tab === 'EMAIL_OTP' ? 'EMAIL' : tab === 'SMS_OTP' ? 'SMS' : undefined;
+    if (!otpChannel && !currentPassword) {
+      reportError('Enter your current password.');
+      return;
+    }
     if (newPassword.length < 8) {
       reportError('New password must be at least 8 characters.');
       return;
@@ -189,7 +203,6 @@ export function MerchantAccountSecurityCard({
       reportError('New passwords do not match.');
       return;
     }
-    const otpChannel = tab === 'EMAIL_OTP' ? 'EMAIL' : tab === 'SMS_OTP' ? 'SMS' : undefined;
     if (otpChannel && pwdOtp.trim().length !== 6) {
       reportError('Enter the 6-digit OTP first.');
       return;
@@ -204,13 +217,8 @@ export function MerchantAccountSecurityCard({
           newPassword,
         }),
       });
+      resetPasswordInputs();
       setMerchantSession(nextSession);
-      setCurrentPassword('');
-      setPwdOtp('');
-      setPwdOtpSent(false);
-      setPwdDevOtp(null);
-      setNewPassword('');
-      setConfirmPassword('');
       reportSuccess('Account password updated and other active sessions signed out.');
     } catch (e) {
       reportError(e instanceof ApiError ? e.message : 'Password update failed');
@@ -226,11 +234,33 @@ export function MerchantAccountSecurityCard({
   return (
     <div className="space-y-4 rounded-2xl border border-stone-200 bg-white p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <KeyRound className="h-4 w-4 text-emerald-800" />
-          <h3 className="text-base font-extrabold text-stone-900">
-            Account Security & Verification
-          </h3>
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex items-center gap-2">
+            <KeyRound className="h-4 w-4 text-emerald-800" />
+            <h3 className="text-base font-extrabold text-stone-900">
+              Account Security & Verification
+            </h3>
+          </div>
+          {user && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-stone-600">
+              <span className="font-semibold text-stone-900">{user.fullName}</span>
+              <span>·</span>
+              <span className="inline-flex items-center gap-1">
+                {emailVerified ? (
+                  <BadgeCheck
+                    className="h-3.5 w-3.5 shrink-0 text-emerald-700"
+                    aria-label="Verified email"
+                  />
+                ) : (
+                  <AlertCircle
+                    className="h-3.5 w-3.5 shrink-0 text-amber-700"
+                    aria-label="Unverified email"
+                  />
+                )}
+                <span>{userEmail}</span>
+              </span>
+            </div>
+          )}
         </div>
         <span
           className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
@@ -241,10 +271,12 @@ export function MerchantAccountSecurityCard({
         >
           {emailVerified ? (
             <>
-              <CheckCircle2 className="h-3.5 w-3.5" /> Email Verified
+              <BadgeCheck className="h-3.5 w-3.5" /> Email Verified
             </>
           ) : (
-            'Email Unverified'
+            <>
+              <AlertCircle className="h-3.5 w-3.5" /> Email Unverified
+            </>
           )}
         </span>
       </div>
@@ -284,11 +316,6 @@ export function MerchantAccountSecurityCard({
           </div>
           {emailOtpSent && (
             <form onSubmit={(e) => void handleVerifyEmailOtp(e)} className="space-y-2">
-              {emailDevOtp && (
-                <div className="rounded bg-white px-2.5 py-1 font-mono text-emerald-900">
-                  Dev OTP: <strong>{emailDevOtp}</strong>
-                </div>
-              )}
               <div className="flex flex-wrap gap-2">
                 <input
                   type="text"
@@ -364,7 +391,7 @@ export function MerchantAccountSecurityCard({
               : 'This account does not have an OTP-verified mobile number yet. Use Old Password or Email OTP.'}
           </div>
         ) : (
-          <form onSubmit={(e) => void handleChangePassword(e)} className="space-y-3 text-xs">
+          <form autoComplete="off" onSubmit={(e) => void handleChangePassword(e)} className="space-y-3 text-xs">
             {activeChannel && (
               <div className="flex flex-wrap items-center gap-2 rounded-xl bg-stone-50 p-2.5">
                 <span className="font-semibold text-stone-700">
@@ -387,11 +414,6 @@ export function MerchantAccountSecurityCard({
                     Sent to <strong>{pwdMaskedTarget}</strong>
                   </span>
                 )}
-                {pwdDevOtp && (
-                  <span className="rounded bg-white px-2 py-0.5 font-mono text-emerald-900">
-                    Dev OTP: <strong>{pwdDevOtp}</strong>
-                  </span>
-                )}
               </div>
             )}
 
@@ -399,9 +421,23 @@ export function MerchantAccountSecurityCard({
               {tab === 'PASSWORD' ? (
                 <input
                   type={showPasswords ? 'text' : 'password'}
+                  name="dezzlr_merch_curr_secret"
+                  autoComplete="one-time-code"
+                  readOnly={!currUnlocked}
+                  onFocus={() => setCurrUnlocked(true)}
+                  onPointerDown={() => setCurrUnlocked(true)}
+                  onMouseDown={() => setCurrUnlocked(true)}
+                  onKeyDown={() => setCurrUnlocked(true)}
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
                   required
                   value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  onChange={(e) => {
+                    setCurrUnlocked(true);
+                    setCurrentPassword(e.target.value);
+                  }}
                   placeholder="Current password"
                   className="rounded-xl border border-stone-300 px-3 py-2"
                 />
@@ -420,19 +456,47 @@ export function MerchantAccountSecurityCard({
               )}
               <input
                 type={showPasswords ? 'text' : 'password'}
+                name="dezzlr_merch_new_secret"
+                autoComplete="new-password"
+                readOnly={!newUnlocked}
+                onFocus={() => setNewUnlocked(true)}
+                onPointerDown={() => setNewUnlocked(true)}
+                onMouseDown={() => setNewUnlocked(true)}
+                onKeyDown={() => setNewUnlocked(true)}
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-bwignore="true"
+                data-form-type="other"
                 required
                 minLength={8}
                 value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
+                onChange={(e) => {
+                  setNewUnlocked(true);
+                  setNewPassword(e.target.value);
+                }}
                 placeholder="New password (min 8)"
                 className="rounded-xl border border-stone-300 px-3 py-2"
               />
               <input
                 type={showPasswords ? 'text' : 'password'}
+                name="dezzlr_merch_confirm_secret"
+                autoComplete="new-password"
+                readOnly={!confirmUnlocked}
+                onFocus={() => setConfirmUnlocked(true)}
+                onPointerDown={() => setConfirmUnlocked(true)}
+                onMouseDown={() => setConfirmUnlocked(true)}
+                onKeyDown={() => setConfirmUnlocked(true)}
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-bwignore="true"
+                data-form-type="other"
                 required
                 minLength={8}
                 value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
+                onChange={(e) => {
+                  setConfirmUnlocked(true);
+                  setConfirmPassword(e.target.value);
+                }}
                 placeholder="Confirm new password"
                 className="rounded-xl border border-stone-300 px-3 py-2"
               />

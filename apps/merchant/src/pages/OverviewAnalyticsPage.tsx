@@ -2,12 +2,14 @@ import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Banknote,
-  Leaf,
   Package,
-  Receipt,
   RotateCcw,
 } from 'lucide-react';
-import { formatInr } from '@dezzlr/shared';
+import {
+  formatInr,
+  formatListingCategoryLabel,
+  formatListingStatusLabel,
+} from '@dezzlr/shared';
 import { apiFetch } from '../lib/api';
 import { useMerchantI18n } from '../lib/i18n';
 
@@ -131,21 +133,6 @@ export function OverviewAnalyticsPage() {
 
         <div className="rounded-2xl border border-stone-200 bg-white p-4">
           <div className="flex items-center justify-between text-xs font-semibold text-stone-500">
-            <span>{t('platformFeesTitle')}</span>
-            <Receipt className="h-4 w-4 text-stone-600" />
-          </div>
-          <div className="mt-2 text-2xl font-extrabold text-stone-900">
-            {formatInr(summary.platformFeesPaise)}
-          </div>
-          <div className="mt-1 text-xs text-stone-500">
-            {t('platformFeesNote')}
-          </div>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <div className="rounded-2xl border border-stone-200 bg-white p-4">
-          <div className="flex items-center justify-between text-xs font-semibold text-stone-500">
             <span>{t('liveInventoryTitle')}</span>
             <Package className="h-4 w-4 text-sky-700" />
           </div>
@@ -155,20 +142,6 @@ export function OverviewAnalyticsPage() {
           <div className="mt-1 text-xs text-stone-500">
             {data.inventory.activeListings} {t('activeListingsSubLabel')} ·{' '}
             {data.inventory.reservedUnits} {t('heldSubLabel')}
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-emerald-200 bg-emerald-950 p-4 text-white">
-          <div className="flex items-center justify-between text-xs font-semibold text-emerald-200">
-            <span>{t('sustainabilityTitle')}</span>
-            <Leaf className="h-4 w-4 text-amber-300" />
-          </div>
-          <div className="mt-2 text-2xl font-extrabold">
-            {data.inventory.estimatedFoodSavedKg} {t('kgSavedLabel')}
-          </div>
-          <div className="mt-1 text-xs text-emerald-200">
-            {data.inventory.estimatedCo2AvoidedKg} {t('co2AvoidedLabel')} (
-            {data.inventory.rescuedUnits} {t('unitsLabel')})
           </div>
         </div>
       </div>
@@ -198,7 +171,9 @@ export function OverviewAnalyticsPage() {
                   <td className="py-2.5 pr-3 font-semibold text-stone-900">
                     {l.title}
                   </td>
-                  <td className="py-2.5 pr-3">{l.category}</td>
+                  <td className="py-2.5 pr-3">
+                    {formatListingCategoryLabel(l.category)}
+                  </td>
                   <td className="py-2.5 pr-3 font-semibold text-emerald-800">
                     {formatInr(l.discountedPricePaise)}
                   </td>
@@ -208,7 +183,7 @@ export function OverviewAnalyticsPage() {
                   </td>
                   <td className="py-2.5">
                     <span className="rounded-full bg-stone-100 px-2 py-0.5 font-semibold">
-                      {l.status}
+                      {formatListingStatusLabel(l.status)}
                     </span>
                   </td>
                 </tr>

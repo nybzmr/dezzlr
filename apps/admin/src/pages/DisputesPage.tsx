@@ -1,6 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import { RefreshCw, Scale } from 'lucide-react';
-import { DisputeResolution, formatInr } from '@dezzlr/shared';
+import {
+  DisputeResolution,
+  formatDisputeKindLabel,
+  formatDisputeResolutionLabel,
+  formatDisputeStatusLabel,
+  formatInr,
+  formatIstDateTime,
+  formatIstWindow,
+  formatOrderStatusLabel,
+  formatPayableStatusLabel,
+  formatSellerDecisionLabel,
+  formatSettlementOutcomeLabel,
+} from '@dezzlr/shared';
 import { ApiError, apiFetch } from '../lib/api';
 
 interface AdminDisputeTimeline {
@@ -63,18 +75,16 @@ function buildTimelineEvents(d: AdminDisputeItem): Array<{ label: string; time: 
     {
       label: 'Pickup Window',
       time: d.timeline.pickupSlotStart
-        ? `${new Date(d.timeline.pickupSlotStart).toLocaleString()} – ${
-            d.timeline.pickupSlotEnd
-              ? new Date(d.timeline.pickupSlotEnd).toLocaleTimeString()
-              : ''
-          }`
+        ? d.timeline.pickupSlotEnd
+          ? formatIstWindow(d.timeline.pickupSlotStart, d.timeline.pickupSlotEnd)
+          : formatIstDateTime(d.timeline.pickupSlotStart)
         : null,
     },
     { label: 'Collected at Counter', time: d.timeline.collectedAt },
     { label: 'Customer Cancelled', time: d.timeline.cancelledAt },
     { label: 'Marked No-Show', time: d.timeline.noShowAt },
     {
-      label: `Merchant Decision (${d.sellerDecision ?? 'N/A'})`,
+      label: `Partner decision (${d.sellerDecision ? formatSellerDecisionLabel(d.sellerDecision) : 'None'})`,
       time: d.sellerDecision ? d.timeline.sellerDecisionAt : null,
     },
     { label: 'Dispute Opened', time: d.timeline.disputeOpenedAt },
@@ -88,7 +98,7 @@ function buildTimelineEvents(d: AdminDisputeItem): Array<{ label: string; time: 
       time:
         ev.label === 'Pickup Window'
           ? ev.time
-          : new Date(ev.time).toLocaleString(),
+          : formatIstDateTime(ev.time),
     }));
 }
 
@@ -119,10 +129,10 @@ function computeRupeeMovements(
       merchantSharePaise: 0,
       platformRetainedPaise: Math.max(0, charged - refundTotalPaise),
       payableNote: alreadyDisbursed
-        ? `Merchant payable is already ${d.payableStatus}; a negative recovery adjustment of -${formatInr(payableAmt)} will be deducted from the next payout batch.`
+        ? `Partner payable is already ${formatPayableStatusLabel(d.payableStatus)}; a negative recovery adjustment of -${formatInr(payableAmt)} will be deducted from the next payout batch.`
         : d.payableStatus && d.payableStatus !== 'VOID'
-          ? `Held merchant payable (${formatInr(payableAmt)}, currently ${d.payableStatus}) will be VOIDED.`
-          : 'No active merchant payable to reverse.',
+          ? `Held partner payable (${formatInr(payableAmt)}, currently ${formatPayableStatusLabel(d.payableStatus)}) will be voided.`
+          : 'No active partner payable to reverse.',
     };
   }
 
@@ -136,10 +146,10 @@ function computeRupeeMovements(
       merchantSharePaise: 0,
       platformRetainedPaise: Math.max(0, charged - refundTotalPaise),
       payableNote: alreadyDisbursed
-        ? `Merchant payable is already ${d.payableStatus}; a negative recovery adjustment of -${formatInr(payableAmt)} will be deducted from the next payout batch.`
+        ? `Partner payable is already ${formatPayableStatusLabel(d.payableStatus)}; a negative recovery adjustment of -${formatInr(payableAmt)} will be deducted from the next payout batch.`
         : d.payableStatus && d.payableStatus !== 'VOID'
-          ? `Held merchant payable (${formatInr(payableAmt)}, currently ${d.payableStatus}) will be VOIDED.`
-          : 'No active merchant payable to reverse.',
+          ? `Held partner payable (${formatInr(payableAmt)}, currently ${formatPayableStatusLabel(d.payableStatus)}) will be voided.`
+          : 'No active partner payable to reverse.',
     };
   }
 
@@ -152,8 +162,8 @@ function computeRupeeMovements(
     platformRetainedPaise: Math.max(0, charged - priorRefunded - merchantSharePaise),
     payableNote:
       d.payableStatus === 'HELD_DISPUTE'
-        ? `Freezes lifted: merchant payable (${formatInr(merchantSharePaise)}) moves out of HELD_DISPUTE to ELIGIBLE (or PENDING_HOLD until hold hours pass).`
-        : `Merchant retains ${formatInr(merchantSharePaise)} (${d.payableStatus ?? 'no pending hold'}).`,
+        ? `Freeze lifted: partner payable (${formatInr(merchantSharePaise)}) returns to ready for payout once hold hours pass.`
+        : `Partner retains ${formatInr(merchantSharePaise)} (${d.payableStatus ? formatPayableStatusLabel(d.payableStatus) : 'no pending hold'}).`,
   };
 }
 
@@ -246,7 +256,7 @@ export function DisputesPage({
           ? ` Post-payout adjustment recorded: ${formatInr(res.negativeAdjustmentPaise)}.`
           : '';
       onMessage(
-        `Dispute for ${res.orderNumber} resolved (${res.resolution} -> ${res.status}).${adjSuffix}`,
+        `Dispute for ${res.orderNumber} resolved (${formatDisputeResolutionLabel(res.resolution)}).${adjSuffix}`,
       );
       setPendingAction(null);
       await loadDisputes(filter);
@@ -283,7 +293,7 @@ export function DisputesPage({
                     : 'border border-stone-200 bg-white text-stone-600 hover:bg-stone-50'
                 }`}
               >
-                {key === 'ALL' ? 'All' : key.replace('_', ' ')}
+                {key === 'ALL' ? 'All' : formatDisputeStatusLabel(key)}
               </button>
             ),
           )}
@@ -323,20 +333,21 @@ export function DisputesPage({
                       <span
                         className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${disputeStatusClass(d.status)}`}
                       >
-                        {d.status}
+                        {formatDisputeStatusLabel(d.status)}
                       </span>
-                      <span className="rounded bg-stone-100 px-2 py-0.5 font-mono text-[10px] font-bold text-stone-800">
-                        {d.kind}
+                      <span className="rounded bg-stone-100 px-2 py-0.5 text-[10px] font-bold text-stone-800">
+                        {formatDisputeKindLabel(d.kind)}
                       </span>
                       {d.payableStatus && (
-                        <span className="rounded bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-900">
-                          Payable: {d.payableStatus}
+                        <span className="rounded bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                          Payable: {formatPayableStatusLabel(d.payableStatus)}
                         </span>
                       )}
                     </div>
                     <div className="mt-1 text-stone-600">
                       Customer: <strong>{d.customerName}</strong> ({d.customerEmail}) · Store:{' '}
-                      <strong>{d.businessName}</strong> · Order Status: <strong>{d.orderStatus}</strong>
+                      <strong>{d.businessName}</strong> · Order Status:{' '}
+                      <strong>{formatOrderStatusLabel(d.orderStatus)}</strong>
                     </div>
                   </div>
 
@@ -361,7 +372,7 @@ export function DisputesPage({
                     <div className="font-bold text-stone-800">Customer Reason</div>
                     <p className="mt-1 text-stone-700">{d.description}</p>
                     <div className="mt-1 text-[11px] text-stone-500">
-                      Opened: {new Date(d.createdAt).toLocaleString()}
+                      Opened: {formatIstDateTime(d.createdAt)}
                     </div>
                   </div>
 
@@ -371,10 +382,14 @@ export function DisputesPage({
                     </div>
                     <div className="mt-1 text-stone-700">
                       Decision:{' '}
-                      <strong>{d.sellerDecision ?? 'None recorded (collected / other)'}</strong>
+                      <strong>
+                        {d.sellerDecision
+                          ? formatSellerDecisionLabel(d.sellerDecision)
+                          : 'None recorded (collected / other)'}
+                      </strong>
                       {d.settlementOutcome && (
-                        <span className="ml-2 font-mono text-[11px] text-stone-500">
-                          ({d.settlementOutcome})
+                        <span className="ml-2 text-[11px] text-stone-500">
+                          ({formatSettlementOutcomeLabel(d.settlementOutcome)})
                         </span>
                       )}
                     </div>
@@ -383,7 +398,7 @@ export function DisputesPage({
                     </p>
                     {d.sellerDecisionAt && (
                       <div className="mt-1 text-[11px] text-stone-500">
-                        Decided: {new Date(d.sellerDecisionAt).toLocaleString()}
+                        Decided: {formatIstDateTime(d.sellerDecisionAt)}
                       </div>
                     )}
                   </div>
@@ -436,8 +451,13 @@ export function DisputesPage({
                   </div>
                 ) : (
                   <div className="rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-stone-700">
-                    Resolved as <strong>{d.resolution ?? d.status}</strong>
-                    {d.resolvedAt ? ` on ${new Date(d.resolvedAt).toLocaleString()}` : ''}
+                    Resolved as{' '}
+                    <strong>
+                      {d.resolution
+                        ? formatDisputeResolutionLabel(d.resolution)
+                        : formatDisputeStatusLabel(d.status)}
+                    </strong>
+                    {d.resolvedAt ? ` on ${formatIstDateTime(d.resolvedAt)}` : ''}
                     {d.adminNote ? ` · Admin note: ${d.adminNote}` : ''}
                   </div>
                 )}

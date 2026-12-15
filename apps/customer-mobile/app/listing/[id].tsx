@@ -20,7 +20,9 @@ import {
   calculateOrderTotals,
   DEFAULT_RESERVATION_FEE_CONFIG,
   DietaryType,
+  formatAllergenLabel,
   formatInr,
+  formatIstDateTime,
   LISTING_TYPE_LABELS,
   ListingType,
 } from '@dezzlr/shared';
@@ -28,7 +30,6 @@ import { DietaryBadge } from '../../src/components/DietaryBadge';
 import { PhoneVerificationGate } from '../../src/components/PhoneVerificationGate';
 import { PickupSlotBanner } from '../../src/components/PickupSlotBanner';
 import { PolicyNotice } from '../../src/components/PolicyNotice';
-import { PricingBreakdownCard } from '../../src/components/PricingBreakdownCard';
 import { useMobile } from '../../src/context/MobileContext';
 import { t } from '../../src/i18n/translations';
 import { ASSET_BASE_URL, MobileApiError, mobileFetch } from '../../src/lib/api';
@@ -217,7 +218,10 @@ export default function ListingDetailScreen() {
               </Text>
             </View>
             <Text style={styles.bigPrice}>
-              {formatInr(item.discountedPricePaise)}
+              {formatInr(
+                calculateOrderTotals(item.discountedPricePaise, feeRule)
+                  .totalPayablePaise,
+              )}
             </Text>
             <Text style={styles.oldPrice}>
               {formatInr(item.originalPricePaise)} {t(locale, 'worthLabel')}
@@ -252,13 +256,15 @@ export default function ListingDetailScreen() {
           <View style={styles.metaGrid}>
             <Text style={styles.metaLine}>
               <Text style={styles.metaStrong}>Allergens: </Text>
-              {item.allergens.join(', ')}
+              {item.allergens.length > 0
+                ? item.allergens.map((a) => formatAllergenLabel(a)).join(', ')
+                : 'None'}
             </Text>
             <Text style={styles.metaLine}>
               <Text style={styles.metaStrong}>Prepared: </Text>
-              {new Date(item.preparedAt).toLocaleString()} ·{' '}
+              {formatIstDateTime(item.preparedAt)} ·{' '}
               <Text style={styles.metaStrong}>Best before: </Text>
-              {new Date(item.bestBefore).toLocaleString()}
+              {formatIstDateTime(item.bestBefore)}
             </Text>
             <Text style={styles.metaLine}>
               <Text style={styles.metaStrong}>Storage: </Text>
@@ -292,14 +298,7 @@ export default function ListingDetailScreen() {
             </View>
           </View>
 
-          <PricingBreakdownCard
-            foodSubtotalPaise={totals.foodSubtotalPaise}
-            platformFeePaise={totals.platformFeePaise}
-            platformFeeTaxPaise={totals.platformFeeTaxPaise}
-            totalPayablePaise={totals.totalPayablePaise}
-            locale={locale}
-            footerNote={t(locale, 'prepaidOnlineSummary')}
-          />
+          <Text style={styles.bodyText}>{t(locale, 'prepaidOnlineSummary')}</Text>
 
           <PolicyNotice locale={locale} publicConfig={publicConfig} />
         </View>

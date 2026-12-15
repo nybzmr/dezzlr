@@ -15,10 +15,14 @@ import {
 import { Link } from 'react-router-dom';
 import {
   formatInr,
+  formatIstDate,
+  formatIstDateTime,
+  formatIstTime,
   LISTING_TYPE_LABELS,
   ListingType,
   SupportedLocale,
 } from '@dezzlr/shared';
+import { ConfirmDialog } from '@dezzlr/shared-ui';
 import { DietaryBadge } from '../components/DietaryBadge';
 import { DisputeModal } from '../components/DisputeModal';
 import { OrderStatusBadge } from '../components/OrderStatusBadge';
@@ -283,9 +287,7 @@ export function OrdersPage() {
         onDismiss: () => {
           setPollingOrderId(order.id);
           setActionMessage(
-            `${t(locale, 'paymentModalClosed')} ${new Date(
-              init.reservationExpiresAt,
-            ).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`,
+            `${t(locale, 'paymentModalClosed')} ${formatIstTime(init.reservationExpiresAt)}`,
           );
         },
         onError: () => {
@@ -330,6 +332,8 @@ export function OrdersPage() {
     }
   };
 
+  const [cancelTarget, setCancelTarget] = useState<CustomerOrder | null>(null);
+
   const handleCancelOrder = async (order: CustomerOrder) => {
     setBusyOrderId(order.id);
     setError('');
@@ -350,6 +354,7 @@ export function OrdersPage() {
       } else {
         setActionMessage(t(locale, 'cancelledHoldReleased'));
       }
+      setCancelTarget(null);
       await loadOrders();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : t(locale, 'cancelFailed'));
@@ -600,10 +605,7 @@ export function OrdersPage() {
                         </div>
                         <div className="mt-0.5 font-mono text-[11px] text-[#6E7A72]">
                           {order.orderNumber} ·{' '}
-                          {new Date(order.createdAt).toLocaleDateString([], {
-                            day: 'numeric',
-                            month: 'short',
-                          })}
+                          {formatIstDate(order.createdAt)}
                         </div>
                       </div>
                       {needsPayment && order.reservationExpiresAt && (
@@ -730,7 +732,7 @@ export function OrdersPage() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => void handleCancelOrder(order)}
+                                onClick={() => setCancelTarget(order)}
                                 disabled={busyOrderId === order.id}
                                 className="rounded-xl border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50 disabled:opacity-50"
                               >
@@ -769,7 +771,7 @@ export function OrdersPage() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => void handleCancelOrder(order)}
+                            onClick={() => setCancelTarget(order)}
                             disabled={busyOrderId === order.id}
                             className="rounded-2xl border border-[#E6DFD1] bg-[#FBF9F4] px-4 py-2.5 text-xs font-bold text-[#4F5B54] hover:bg-[#EFE8DA]"
                           >
@@ -788,7 +790,7 @@ export function OrdersPage() {
                         {order.noShow?.deadlineAt && (
                           <div className="mt-0.5 text-[11px] font-semibold">
                             {t(locale, 'noShowDeadlineLabel')}:{' '}
-                            {new Date(order.noShow.deadlineAt).toLocaleString()}
+                            {formatIstDateTime(order.noShow.deadlineAt)}
                           </div>
                         )}
                         <p className="mt-1 text-[11px] text-amber-900">
@@ -835,7 +837,7 @@ export function OrdersPage() {
                       <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950">
                         <span className="font-bold">
                           {t(locale, 'collectedLabel')}:{' '}
-                          {new Date(order.collectedAt).toLocaleString()}
+                          {formatIstDateTime(order.collectedAt)}
                         </span>
                         {!order.hasReview && reviewOrderId !== order.id && (
                           <button
@@ -1060,6 +1062,30 @@ export function OrdersPage() {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(cancelTarget)}
+        title={
+          cancelTarget?.status === 'CONFIRMED'
+            ? 'Cancel reservation?'
+            : 'Release reservation hold?'
+        }
+        message={
+          cancelTarget
+            ? cancelTarget.status === 'CONFIRMED'
+              ? `Cancel order ${cancelTarget.orderNumber} from ${cancelTarget.businessName}?`
+              : `Release unpaid hold ${cancelTarget.orderNumber}?`
+            : 'Cancel this order?'
+        }
+        confirmLabel={t(locale, 'cancelOrder')}
+        cancelLabel={t(locale, 'cancel')}
+        tone="danger"
+        busy={Boolean(cancelTarget && busyOrderId === cancelTarget.id)}
+        onConfirm={() => {
+          if (cancelTarget) void handleCancelOrder(cancelTarget);
+        }}
+        onCancel={() => setCancelTarget(null)}
+      />
     </div>
   );
 }

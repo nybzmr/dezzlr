@@ -1,5 +1,10 @@
 import { useState } from 'react';
 import { AlertOctagon, CheckCircle2, RefreshCw, RotateCcw } from 'lucide-react';
+import {
+  formatIstDateTime,
+  formatJobStatusLabel,
+  formatJobTypeLabel,
+} from '@dezzlr/shared';
 import { ApiError, apiFetch } from '../lib/api';
 
 export interface AdminJobItem {
@@ -48,7 +53,7 @@ export function JobsPage({
     onMessage('');
     try {
       await apiFetch(`/admin/jobs/${jobId}/retry`, { method: 'POST' });
-      onMessage(`Job ${jobId.slice(0, 8)} requeued as PENDING.`);
+      onMessage(`Job ${jobId.slice(0, 8)} requeued for retry.`);
       await onReload();
     } catch (e) {
       onError(e instanceof ApiError ? e.message : 'Failed to retry job');
@@ -67,7 +72,7 @@ export function JobsPage({
               <AlertOctagon className="h-5 w-5 text-red-700" />
               <div>
                 <h2 className="text-base font-extrabold text-red-950">
-                  Dead-Letter Jobs Requiring Attention ({deadLetterJobs.length})
+                  Jobs needing manual retry ({deadLetterJobs.length})
                 </h2>
                 <p className="text-[11px] text-red-800">
                   These background jobs exhausted retries and require manual inspection and retry.
@@ -91,10 +96,12 @@ export function JobsPage({
               >
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded bg-red-100 px-2 py-0.5 font-mono text-[10px] font-extrabold text-red-900">
-                      DEAD_LETTER
+                    <span className="rounded bg-red-100 px-2 py-0.5 text-[10px] font-extrabold text-red-900">
+                      {formatJobStatusLabel('DEAD_LETTER')}
                     </span>
-                    <span className="font-bold text-stone-900">{j.jobType}</span>
+                    <span className="font-bold text-stone-900">
+                      {formatJobTypeLabel(j.jobType)}
+                    </span>
                     <span className="font-mono text-[11px] text-stone-500">
                       {j.dedupeKey ?? j.id.slice(0, 8)}
                     </span>
@@ -106,7 +113,7 @@ export function JobsPage({
                     {j.lastError ?? 'No error message recorded'}
                   </div>
                   <div className="text-[11px] text-stone-500">
-                    Scheduled run: {new Date(j.runAt).toLocaleString()}
+                    Scheduled run: {formatIstDateTime(j.runAt)}
                   </div>
                 </div>
 
@@ -127,7 +134,7 @@ export function JobsPage({
         <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-950">
           <div className="flex items-center gap-2">
             <CheckCircle2 className="h-4 w-4 text-emerald-700" />
-            <span className="font-bold">0 DEAD_LETTER jobs in queue.</span>
+            <span className="font-bold">0 jobs needing manual retry.</span>
           </div>
           <button
             type="button"
@@ -159,7 +166,7 @@ export function JobsPage({
                     : 'border border-stone-200 text-stone-600 hover:bg-stone-50'
                 }`}
               >
-                {statusKey}
+                {statusKey === 'ALL' ? 'All' : formatJobStatusLabel(statusKey)}
               </button>
             ))}
           </div>
@@ -184,7 +191,9 @@ export function JobsPage({
                   key={j.id}
                   className={j.status === 'DEAD_LETTER' ? 'bg-red-50/50' : ''}
                 >
-                  <td className="py-2 pr-3 font-semibold">{j.jobType}</td>
+                  <td className="py-2 pr-3 font-semibold">
+                    {formatJobTypeLabel(j.jobType)}
+                  </td>
                   <td className="py-2 pr-3 font-mono text-[11px]">
                     {j.dedupeKey ?? '—'}
                   </td>
@@ -192,14 +201,14 @@ export function JobsPage({
                     <span
                       className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${jobStatusClass(j.status)}`}
                     >
-                      {j.status}
+                      {formatJobStatusLabel(j.status)}
                     </span>
                   </td>
                   <td className="py-2 pr-3">
                     {j.attempts}/{j.maxAttempts}
                   </td>
                   <td className="whitespace-nowrap py-2 pr-3">
-                    {new Date(j.runAt).toLocaleString()}
+                    {formatIstDateTime(j.runAt)}
                   </td>
                   <td className="max-w-xs break-all py-2 pr-3 font-mono text-[11px] text-stone-600">
                     {j.lastError ?? '—'}

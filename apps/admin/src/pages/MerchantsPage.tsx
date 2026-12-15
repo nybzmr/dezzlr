@@ -6,6 +6,13 @@ import {
   Landmark,
   RefreshCw,
 } from 'lucide-react';
+import {
+  formatBusinessTypeLabel,
+  formatDocTypeLabel,
+  formatIstDate,
+  formatIstDateTime,
+  formatVerificationStatusLabel,
+} from '@dezzlr/shared';
 import { ApiError, apiFetch, fetchProtectedBlob } from '../lib/api';
 
 interface MerchantDocumentItem {
@@ -228,25 +235,21 @@ export function MerchantsPage({
                 <div className="flex flex-wrap items-center gap-2 text-base font-extrabold text-stone-900">
                   <span>{m.businessName}</span>
                   <span className="text-xs font-semibold text-stone-500">
-                    ({m.businessType})
+                    ({formatBusinessTypeLabel(m.businessType)})
                   </span>
-                  {m.isDemoFixture && (
-                    <span className="rounded bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
-                      DEMO FIXTURE
-                    </span>
-                  )}
                   {flagged && (
                     <span className="inline-flex items-center gap-1 rounded bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-900">
                       <AlertTriangle className="h-3 w-3" />
-                      REVIEW FLAG
+                      Review flag
                     </span>
                   )}
                 </div>
                 <div className="text-xs text-stone-600">
                   Owner: {m.ownerName} ({m.ownerEmail}) · FSSAI:{' '}
-                  <strong>{m.fssaiLicenseNo}</strong> ({m.fssaiStatus}
+                  <strong>{m.fssaiLicenseNo}</strong> (
+                  {formatVerificationStatusLabel(m.fssaiStatus)}
                   {m.fssaiValidUntil
-                    ? ` · expires ${String(m.fssaiValidUntil).slice(0, 10)}`
+                    ? ` · valid until ${formatIstDate(m.fssaiValidUntil, { includeYear: true })}`
                     : ''}
                   )
                 </div>
@@ -259,7 +262,7 @@ export function MerchantsPage({
 
               <div className="flex flex-wrap items-center gap-2">
                 <span className="rounded-full bg-stone-100 px-3 py-1 text-xs font-bold">
-                  {m.verificationStatus}
+                  {formatVerificationStatusLabel(m.verificationStatus)}
                 </span>
                 {m.verificationStatus !== 'VERIFIED' && (
                   <button
@@ -299,7 +302,8 @@ export function MerchantsPage({
                     className="flex items-center gap-2 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1"
                   >
                     <span>
-                      {d.docType}: <strong>{d.documentNumber}</strong> ({d.status})
+                      {formatDocTypeLabel(d.docType)}: <strong>{d.documentNumber}</strong> (
+                      {formatVerificationStatusLabel(d.status)})
                     </span>
                     {d.hasPrivateFile && (
                       <button
@@ -331,7 +335,7 @@ export function MerchantsPage({
                           : 'bg-amber-100 text-amber-900'
                       }`}
                     >
-                      {m.payoutAccount.verified ? 'VERIFIED' : 'PENDING VERIFICATION'}
+                      {m.payoutAccount.verified ? 'Verified' : 'Pending verification'}
                     </span>
                   )}
                 </div>
@@ -349,12 +353,12 @@ export function MerchantsPage({
                       <div className="font-mono text-[11px]">
                         {m.payoutAccount.method === 'UPI'
                           ? `UPI: ${m.payoutAccount.upiVpa}`
-                          : `BANK: ${m.payoutAccount.bankIfsc} · Account ending ****${m.payoutAccount.bankAccountLast4}`}
+                          : `Bank: ${m.payoutAccount.bankIfsc} · Account ending ****${m.payoutAccount.bankAccountLast4}`}
                       </div>
                       {m.payoutAccount.verifiedAt && (
                         <div className="text-[11px] text-stone-500">
                           Verified:{' '}
-                          {new Date(m.payoutAccount.verifiedAt).toLocaleString()}
+                          {formatIstDateTime(m.payoutAccount.verifiedAt)}
                         </div>
                       )}
                     </div>

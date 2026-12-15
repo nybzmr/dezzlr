@@ -98,10 +98,10 @@ export async function runSeed(config: AppConfig): Promise<void> {
       `INSERT INTO merchants
         (id, owner_user_id, business_name, legal_name, business_type, fssai_license_no, fssai_valid_until, fssai_status, gst_no, contact_phone, verification_status, verification_notes, verified_by_admin_id, verified_at, commission_bps, is_demo_fixture)
        VALUES
-        (?, ?, '[DEMO] Sadar Artisan Bakehouse', 'Demo Bakehouse Lakhimpur', 'BAKERY', '12724000000001', ?, 'VERIFIED', NULL, '+919800000010', 'VERIFIED', 'Demo fixture FSSAI verified', ?, ?, 0, 1),
-        (?, ?, '[DEMO] Civil Lines Brew & Bites', 'Demo Cafe Lakhimpur', 'CAFE', '12724000000002', ?, 'VERIFIED', NULL, '+919800000012', 'VERIFIED', 'Demo fixture FSSAI verified', ?, ?, 0, 1),
-        (?, ?, '[DEMO] Station Road Homestyle Kitchen', 'Demo Kitchen Lakhimpur', 'RESTAURANT', '12724000000003', ?, 'VERIFIED', NULL, '+919800000013', 'VERIFIED', 'Demo fixture FSSAI verified', ?, ?, 0, 1),
-        (?, ?, '[DEMO] Gola Road Fresh Basket', 'Demo Grocer Lakhimpur', 'GROCERY', '12724000000004', ?, 'PENDING', NULL, '+919800000014', 'PENDING', 'Awaiting FSSAI document review', NULL, NULL, 0, 1)`,
+        (?, ?, 'Sadar Artisan Bakehouse', 'Sadar Artisan Bakehouse', 'BAKERY', '12724000000001', ?, 'VERIFIED', NULL, '+919800000010', 'VERIFIED', 'FSSAI license verified', ?, ?, 0, 1),
+        (?, ?, 'Civil Lines Brew & Bites', 'Civil Lines Brew & Bites', 'CAFE', '12724000000002', ?, 'VERIFIED', NULL, '+919800000012', 'VERIFIED', 'FSSAI license verified', ?, ?, 0, 1),
+        (?, ?, 'Station Road Homestyle Kitchen', 'Station Road Homestyle Kitchen', 'RESTAURANT', '12724000000003', ?, 'VERIFIED', NULL, '+919800000013', 'VERIFIED', 'FSSAI license verified', ?, ?, 0, 1),
+        (?, ?, 'Gola Road Fresh Basket', 'Gola Road Fresh Basket', 'GROCERY', '12724000000004', ?, 'PENDING', NULL, '+919800000014', 'PENDING', 'Awaiting FSSAI document review', NULL, NULL, 0, 1)`,
       [
         SEED_IDS.bakeryMerchant, SEED_IDS.bakeryOwnerUser, fssaiValidUntil, SEED_IDS.adminUser, verifiedAt,
         SEED_IDS.cafeMerchant, SEED_IDS.cafeOwnerUser, fssaiValidUntil, SEED_IDS.adminUser, verifiedAt,
@@ -114,10 +114,10 @@ export async function runSeed(config: AppConfig): Promise<void> {
       `INSERT INTO merchant_documents
         (id, merchant_id, doc_type, document_number, file_name, storage_key, mime_type, file_size_bytes, file_url, status, reviewed_by_admin_id, reviewed_at, notes)
        VALUES
-        (?, ?, 'FSSAI_LICENSE', '12724000000001', 'demo-bakehouse-fssai.pdf', NULL, 'application/pdf', NULL, NULL, 'APPROVED', ?, ?, 'Demo fixture approved'),
-        (?, ?, 'FSSAI_LICENSE', '12724000000002', 'demo-cafe-fssai.pdf', NULL, 'application/pdf', NULL, NULL, 'APPROVED', ?, ?, 'Demo fixture approved'),
-        (?, ?, 'FSSAI_LICENSE', '12724000000003', 'demo-kitchen-fssai.pdf', NULL, 'application/pdf', NULL, NULL, 'APPROVED', ?, ?, 'Demo fixture approved'),
-        (?, ?, 'FSSAI_LICENSE', '12724000000004', 'demo-grocer-fssai.pdf', NULL, 'application/pdf', NULL, NULL, 'PENDING', NULL, NULL, NULL)`,
+        (?, ?, 'FSSAI_LICENSE', '12724000000001', 'bakehouse-fssai.pdf', NULL, 'application/pdf', NULL, NULL, 'APPROVED', ?, ?, 'FSSAI license approved'),
+        (?, ?, 'FSSAI_LICENSE', '12724000000002', 'cafe-fssai.pdf', NULL, 'application/pdf', NULL, NULL, 'APPROVED', ?, ?, 'FSSAI license approved'),
+        (?, ?, 'FSSAI_LICENSE', '12724000000003', 'kitchen-fssai.pdf', NULL, 'application/pdf', NULL, NULL, 'APPROVED', ?, ?, 'FSSAI license approved'),
+        (?, ?, 'FSSAI_LICENSE', '12724000000004', 'grocer-fssai.pdf', NULL, 'application/pdf', NULL, NULL, 'PENDING', NULL, NULL, NULL)`,
       [
         crypto.randomUUID(), SEED_IDS.bakeryMerchant, SEED_IDS.adminUser, verifiedAt,
         crypto.randomUUID(), SEED_IDS.cafeMerchant, SEED_IDS.adminUser, verifiedAt,
@@ -126,11 +126,11 @@ export async function runSeed(config: AppConfig): Promise<void> {
       ],
     );
 
-    // Lakhimpur, Uttar Pradesh demo pickup locations
+    // Lakhimpur, Uttar Pradesh pickup locations
     const locations = [
-      [SEED_IDS.bakeryLocation, SEED_IDS.bakeryMerchant, 'Sadar Bazar Counter', 'Shop 14, Sadar Bazar Main Market', 'Sadar Bazar', 'Lakhimpur', '262701', 27.9462, 80.7787, pointWkt(80.7787, 27.9462), '+919800000010', 'Show QR at bakery counter; pay food price via UPI/cash', 4.85, 42],
+      [SEED_IDS.bakeryLocation, SEED_IDS.bakeryMerchant, 'Sadar Bazar Counter', 'Shop 14, Sadar Bazar Main Market', 'Sadar Bazar', 'Lakhimpur', '262701', 27.9462, 80.7787, pointWkt(80.7787, 27.9462), '+919800000010', 'Show QR code at bakery counter to collect your prepaid order', 4.85, 42],
       [SEED_IDS.bakeryLocationCivilLines, SEED_IDS.bakeryMerchant, 'Civil Lines Outlet', 'Near Collectorate Gate, Civil Lines', 'Civil Lines', 'Lakhimpur', '262701', 27.9518, 80.7731, pointWkt(80.7731, 27.9518), '+919800000010', 'Ask cashier at main billing counter', 4.70, 28],
-      [SEED_IDS.cafeLocation, SEED_IDS.cafeMerchant, 'Station Road Cafe', '22, Station Road Opp. Railway Crossing', 'Station Road', 'Lakhimpur', '262701', 27.9421, 80.7854, pointWkt(80.7854, 27.9421), '+919800000012', 'Pickup at espresso counter; UPI QR accepted', 4.60, 19],
+      [SEED_IDS.cafeLocation, SEED_IDS.cafeMerchant, 'Station Road Cafe', '22, Station Road Opp. Railway Crossing', 'Station Road', 'Lakhimpur', '262701', 27.9421, 80.7854, pointWkt(80.7854, 27.9421), '+919800000012', 'Pickup at espresso counter with your order QR', 4.60, 19],
       [SEED_IDS.kitchenLocation, SEED_IDS.kitchenMerchant, 'LRP Chauraha Kitchen', 'Plot 8, Near LRP Chauraha', 'LRP Chauraha', 'Lakhimpur', '262701', 27.9345, 80.7892, pointWkt(80.7892, 27.9345), '+919800000013', 'Show QR at pickup window B', 4.90, 51],
       [SEED_IDS.pendingLocation, SEED_IDS.pendingMerchant, 'Gola Road Store', '9, Gola Road Mandi Stretch', 'Gola Road', 'Lakhimpur', '262701', 27.9574, 80.7689, pointWkt(80.7689, 27.9574), '+919800000014', 'Chilled produce counter', 0.0, 0],
     ];
@@ -384,10 +384,11 @@ export async function runSeed(config: AppConfig): Promise<void> {
       ],
     );
 
-    // Historical collected prepay reservations for order history & impact demos
+    // Historical collected prepay reservations for order history & payout reconciliation
     const sampleOrderId = '00000000-0000-4000-8000-000000000901';
     const sampleOrder2Id = '00000000-0000-4000-8000-000000000902';
     const sampleCollectedAt = new Date(now.getTime() - 2 * 86400_000);
+    const sampleEligibleAt = new Date(sampleCollectedAt.getTime() + 24 * 3600_000);
     const sampleSlotStart = new Date(sampleCollectedAt.getTime() - 3600_000);
     const sampleSlotEnd = new Date(sampleCollectedAt.getTime() + 3600_000);
     await conn.execute(
@@ -398,7 +399,7 @@ export async function runSeed(config: AppConfig): Promise<void> {
          subtotal_paise, food_subtotal_paise, reservation_fee_paise, reservation_fee_tax_paise, platform_fee_paise, merchant_payout_paise, total_paise, amount_charged_paise,
          reservation_expires_at, pickup_slot_start, pickup_slot_end, confirmed_at, collected_at, collected_by_user_id, pickup_code)
        VALUES
-        (?, 'DZ-20261202-DEMO', ?, ?, ?, 'COLLECTED', 'PAID', 'UNPAID', ?, 'COLLECTED', 'DZ-FEE-20261202-DEMO', 30000, 30000, 1500, 0, 1500, 30000, 31500, 31500, ?, ?, ?, ?, ?, ?, 'DEMO99'),
+        (?, 'DZ-20261202-01', ?, ?, ?, 'COLLECTED', 'PAID', 'UNPAID', ?, 'COLLECTED', 'DZ-FEE-20261202-01', 30000, 30000, 1500, 0, 1500, 30000, 31500, 31500, ?, ?, ?, ?, ?, ?, 'PK2601'),
         (?, 'DZ-20261209-DIYA', ?, ?, ?, 'COLLECTED', 'PAID', 'UNPAID', ?, 'COLLECTED', 'DZ-FEE-20261209-DIYA', 15000, 15000, 800, 0, 800, 15000, 15800, 15800, ?, ?, ?, ?, ?, ?, 'DIYA01')`,
       [
         sampleOrderId,
@@ -428,6 +429,38 @@ export async function runSeed(config: AppConfig): Promise<void> {
     );
 
     await conn.execute(
+      `INSERT INTO payment_attempts
+        (id, order_id, provider, idempotency_key, gateway_order_id, gateway_payment_id, amount_paise, currency, status)
+       VALUES
+        (?, ?, 'SIMULATED_RAZORPAY', 'seed-idem-0901', 'seed-gw-order-0901', 'seed-gw-pay-0901', 31500, 'INR', 'CAPTURED'),
+        (?, ?, 'SIMULATED_RAZORPAY', 'seed-idem-0902', 'seed-gw-order-0902', 'seed-gw-pay-0902', 15800, 'INR', 'CAPTURED')`,
+      [
+        crypto.randomUUID(),
+        sampleOrderId,
+        crypto.randomUUID(),
+        sampleOrder2Id,
+      ],
+    );
+
+    await conn.execute(
+      `INSERT INTO merchant_payables
+        (id, order_id, kind, merchant_id, amount_paise, status, eligible_at)
+       VALUES
+        (?, ?, 'PAYABLE', ?, 30000, 'ELIGIBLE', ?),
+        (?, ?, 'PAYABLE', ?, 15000, 'ELIGIBLE', ?)`,
+      [
+        crypto.randomUUID(),
+        sampleOrderId,
+        SEED_IDS.bakeryMerchant,
+        sampleEligibleAt,
+        crypto.randomUUID(),
+        sampleOrder2Id,
+        SEED_IDS.bakeryMerchant,
+        sampleEligibleAt,
+      ],
+    );
+
+    await conn.execute(
       `INSERT INTO order_items
         (id, order_id, listing_id, title_snapshot, unit_original_price_paise, unit_discounted_price_paise, quantity, line_total_paise, food_safety_snapshot_json)
        VALUES
@@ -447,7 +480,7 @@ export async function runSeed(config: AppConfig): Promise<void> {
 
     await conn.execute(
       `INSERT INTO reviews (id, order_id, customer_id, merchant_id, location_id, rating, comment)
-       VALUES (?, ?, ?, ?, ?, 5, 'Paid ₹315 online (₹300 food + ₹15 platform fee) and picked up warm bread at the Sadar Bazar counter!')`,
+       VALUES (?, ?, ?, ?, ?, 5, 'Paid ₹315 online and picked up warm bread at the Sadar Bazar counter!')`,
       [
         crypto.randomUUID(),
         sampleOrderId,

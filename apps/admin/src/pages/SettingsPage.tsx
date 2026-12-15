@@ -1,4 +1,6 @@
 import {
+  formatNoShowDefaultLabel,
+  formatTaxModeLabel,
   NO_SHOW_DEFAULT_OUTCOMES,
   NoShowDefaultOutcome,
   TAX_MODES,
@@ -65,7 +67,7 @@ export function SettingsPage({
         </div>
         <div>
           <label className="font-bold text-stone-700">
-            Min Platform Fee (paise, 500 = ₹5)
+            Minimum platform fee (500 = ₹5)
           </label>
           <input
             type="number"
@@ -80,7 +82,7 @@ export function SettingsPage({
         </div>
         <div>
           <label className="font-bold text-stone-700">
-            Max Platform Fee (paise, 1500 = ₹15)
+            Maximum platform fee (1500 = ₹15)
           </label>
           <input
             type="number"
@@ -98,7 +100,7 @@ export function SettingsPage({
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div>
           <label className="font-bold text-stone-700">
-            Tax Mode (Pending CA Sign-Off)
+            Tax mode
           </label>
           <select
             value={settingsForm.taxMode}
@@ -109,7 +111,7 @@ export function SettingsPage({
           >
             {TAX_MODES.map((m) => (
               <option key={m} value={m}>
-                {m}
+                {formatTaxModeLabel(m)}
               </option>
             ))}
           </select>
@@ -167,7 +169,7 @@ export function SettingsPage({
                 }
                 className="mt-0.5 h-4 w-4 rounded border-stone-300"
               />
-              <span>Refund platform fee on early cancel (`refund_fee_on_early_cancel`)</span>
+              <span>Refund platform fee on early cancellation</span>
             </label>
             <p className="mt-1.5 text-[11px] text-stone-500">
               When checked, customers who cancel before the pickup cutoff receive a full refund (food + platform fee). When unchecked, only the food subtotal is refunded.
@@ -176,7 +178,7 @@ export function SettingsPage({
 
           <div className="rounded-xl border border-stone-200 bg-white p-3">
             <label className="font-bold text-stone-800">
-              Seller decision window (`seller_decision_hours`)
+              Partner decision window (hours)
             </label>
             <input
               type="number"
@@ -192,13 +194,13 @@ export function SettingsPage({
               className="mt-1 w-full rounded-xl border border-stone-300 p-2"
             />
             <p className="mt-1.5 text-[11px] text-stone-500">
-              Hours (1–168, default 12) after a no-show for the store to choose RESOLD (refund food) or UNSOLD (keep food payment) before timeout applies.
+              Hours (1–168, default 12) after a missed pickup for the store to choose resold (refund food) or unsold (keep food payment) before the timeout rule applies.
             </p>
           </div>
 
           <div className="rounded-xl border border-stone-200 bg-white p-3">
             <label className="font-bold text-stone-800">
-              No-show timeout outcome (`no_show_default_outcome`)
+              No-show timeout outcome
             </label>
             <select
               value={settingsForm.noShowDefaultOutcome}
@@ -212,18 +214,18 @@ export function SettingsPage({
             >
               {NO_SHOW_DEFAULT_OUTCOMES.map((outcome) => (
                 <option key={outcome} value={outcome}>
-                  {outcome}
+                  {formatNoShowDefaultLabel(outcome)}
                 </option>
               ))}
             </select>
             <p className="mt-1.5 text-[11px] text-stone-500">
-              Automatic outcome when the merchant misses the decision deadline. REFUND_CUSTOMER refunds the food portion; KEEP_FOR_MERCHANT credits the merchant payable.
+              Automatic outcome when the partner misses the decision deadline: refund food share to customer, or credit the partner payable.
             </p>
           </div>
 
           <div className="rounded-xl border border-stone-200 bg-white p-3">
             <label className="font-bold text-stone-800">
-              Merchant payout hold (`payout_hold_hours`)
+              Partner payout hold (hours)
             </label>
             <input
               type="number"
@@ -239,13 +241,13 @@ export function SettingsPage({
               className="mt-1 w-full rounded-xl border border-stone-300 p-2"
             />
             <p className="mt-1.5 text-[11px] text-stone-500">
-              Hours (0–720, default 24) a payable stays in PENDING_HOLD after collection or UNSOLD forfeiture before becoming ELIGIBLE for payout batching.
+              Hours (0–720, default 24) a payable stays on hold after pickup collection or unsold no-show before becoming ready for payout batching.
             </p>
           </div>
 
           <div className="rounded-xl border border-stone-200 bg-white p-3">
             <label className="font-bold text-stone-800">
-              Max open holds per user (`max_open_holds_per_user`)
+              Max open holds per customer
             </label>
             <input
               type="number"
@@ -261,7 +263,7 @@ export function SettingsPage({
               className="mt-1 w-full rounded-xl border border-stone-300 p-2"
             />
             <p className="mt-1.5 text-[11px] text-stone-500">
-              Maximum simultaneous unpaid FEE_PENDING / PAYMENT_PENDING holds allowed per customer (1–20, default 1) to prevent checkout inventory locking.
+              Maximum simultaneous unpaid reservation holds allowed per customer (1–20, default 1) to prevent checkout inventory locking.
             </p>
           </div>
         </div>

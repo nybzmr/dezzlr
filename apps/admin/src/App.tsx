@@ -17,11 +17,22 @@ import {
 } from 'lucide-react';
 import {
   formatInr,
+  formatIncidentSeverityLabel,
+  formatIncidentStatusLabel,
+  formatIstDateTime,
+  formatListingStatusLabel,
+  formatOrderStatusLabel,
+  formatPaymentStatusLabel,
+  formatSentenceCase,
+  formatStaffRoleLabel,
+  formatTicketCategoryLabel,
+  formatTicketStatusLabel,
   LISTING_TYPE_LABELS,
   ListingType,
   NoShowDefaultOutcome,
   TaxMode,
 } from '@dezzlr/shared';
+import { ConfirmDialog } from '@dezzlr/shared-ui';
 import {
   AdminSession,
   ApiError,
@@ -74,6 +85,18 @@ export function App() {
   const [deadLetterCount, setDeadLetterCount] = useState(0);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+
+  const handleConfirmSignOut = async () => {
+    setSigningOut(true);
+    try {
+      await logoutAdminSession();
+    } finally {
+      setSigningOut(false);
+      setConfirmSignOut(false);
+    }
+  };
 
   useEffect(() => {
     bindAdminSessionListener((next) => setSession(next));
@@ -395,10 +418,10 @@ export function App() {
         <div className="border-t border-white/10 p-4">
           <button
             type="button"
-            onClick={() => void logoutAdminSession()}
+            onClick={() => setConfirmSignOut(true)}
             className="flex w-full items-center gap-2 rounded-xl border border-white/15 px-3 py-2 text-xs font-semibold text-emerald-50 hover:bg-white/10"
           >
-            <LogOut className="h-3.5 w-3.5" /> Logout
+            <LogOut className="h-3.5 w-3.5" /> Sign out
           </button>
         </div>
       </aside>
@@ -437,10 +460,10 @@ export function App() {
               {navBtn('audit', 'Audit Logs', Shield)}
               <button
                 type="button"
-                onClick={() => void logoutAdminSession()}
+                onClick={() => setConfirmSignOut(true)}
                 className="ml-2 inline-flex items-center gap-1 rounded-xl border border-stone-200 px-3 py-2 text-xs font-semibold text-stone-600"
               >
-                <LogOut className="h-3.5 w-3.5" /> Logout
+                <LogOut className="h-3.5 w-3.5" /> Sign out
               </button>
             </nav>
           </div>
@@ -642,7 +665,9 @@ export function App() {
                     <td className="py-2.5 pr-3 font-mono">
                       {l.availableQty}/{l.reservedQty}/{l.collectedQty}
                     </td>
-                    <td className="py-2.5 pr-3 font-bold">{l.status}</td>
+                    <td className="py-2.5 pr-3 font-bold">
+                      {formatListingStatusLabel(l.status)}
+                    </td>
                     <td className="py-2.5">
                       {l.status !== 'MODERATED_BLOCKED' ? (
                         <button
@@ -704,9 +729,11 @@ export function App() {
                       {o.dezzlrReceiptNumber ?? '—'}
                     </td>
                     <td className="py-2.5 pr-3">
-                      <span className="font-bold">{o.status}</span>
+                      <span className="font-bold">
+                        {formatOrderStatusLabel(o.status)}
+                      </span>
                       <div className="text-[10px] text-stone-500">
-                        Payment: {o.reservationFeePaymentStatus}
+                        Payment: {formatPaymentStatusLabel(o.reservationFeePaymentStatus)}
                       </div>
                     </td>
                     <td className="py-2.5">
@@ -743,7 +770,7 @@ export function App() {
                   <div className="flex flex-wrap justify-between gap-2">
                     <div>
                       <span className="rounded bg-red-100 px-2 py-0.5 font-bold text-red-800">
-                        {inc.severity}
+                        {formatIncidentSeverityLabel(inc.severity)}
                       </span>{' '}
                       <strong>{inc.businessName}</strong>
                       {inc.listingTitle ? ` · ${inc.listingTitle}` : ''}
@@ -754,7 +781,7 @@ export function App() {
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="rounded-full bg-stone-100 px-2.5 py-0.5 font-bold">
-                        {inc.status}
+                        {formatIncidentStatusLabel(inc.status)}
                       </span>
                       {inc.status !== 'CLOSED' && (
                         <>
@@ -804,14 +831,14 @@ export function App() {
                     <span className="font-bold text-stone-900">
                       {t.subject}
                     </span>{' '}
-                    · <span className="text-stone-500">{t.category}</span>
+                    · <span className="text-stone-500">{formatTicketCategoryLabel(t.category)}</span>
                     <div className="text-stone-500">
                       {t.userName} ({t.userEmail})
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="rounded-full bg-stone-100 px-2.5 py-0.5 font-bold">
-                      {t.status}
+                      {formatTicketStatusLabel(t.status)}
                     </span>
                     {t.status !== 'RESOLVED' && (
                       <button
@@ -859,8 +886,10 @@ export function App() {
                         <span className="font-bold text-emerald-700">✓</span>
                       )}
                     </td>
-                    <td className="py-2.5 pr-3">{u.role}</td>
-                    <td className="py-2.5 pr-3 font-bold">{u.status}</td>
+                    <td className="py-2.5 pr-3">{formatStaffRoleLabel(u.role)}</td>
+                    <td className="py-2.5 pr-3 font-bold">
+                      {formatSentenceCase(u.status)}
+                    </td>
                     <td className="py-2.5">
                       {u.role !== 'ADMIN' && (
                         <button
@@ -908,16 +937,17 @@ export function App() {
                 {auditLogs.map((a) => (
                   <tr key={a.id}>
                     <td className="whitespace-nowrap py-2 pr-3">
-                      {new Date(a.createdAt).toLocaleString()}
+                      {formatIstDateTime(a.createdAt)}
                     </td>
                     <td className="py-2 pr-3">
-                      {a.actorEmail ?? a.actorRole} ({a.actorRole})
+                      {a.actorEmail ?? formatStaffRoleLabel(a.actorRole)} (
+                      {formatStaffRoleLabel(a.actorRole)})
                     </td>
-                    <td className="py-2 pr-3 font-mono font-bold">
-                      {a.action}
+                    <td className="py-2 pr-3 font-semibold">
+                      {formatSentenceCase(a.action)}
                     </td>
-                    <td className="py-2 pr-3 font-mono">
-                      {a.entityType}:{String(a.entityId).slice(0, 8)}
+                    <td className="py-2 pr-3">
+                      {formatSentenceCase(a.entityType)} · {String(a.entityId).slice(0, 8)}
                     </td>
                     <td className="max-w-xs break-all py-2 font-mono text-[11px] text-stone-600">
                       {a.after ? JSON.stringify(a.after) : '—'}
@@ -930,6 +960,17 @@ export function App() {
         )}
       </main>
       </div>
+      <ConfirmDialog
+        open={confirmSignOut}
+        title="Sign out of Admin?"
+        message="You will need to sign in again with your administrator email and password to access operations."
+        confirmLabel="Sign out"
+        cancelLabel="Stay signed in"
+        tone="danger"
+        busy={signingOut}
+        onConfirm={() => void handleConfirmSignOut()}
+        onCancel={() => setConfirmSignOut(false)}
+      />
     </div>
   );
 }

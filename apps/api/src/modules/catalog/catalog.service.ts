@@ -312,6 +312,44 @@ export class CatalogService {
     return mapListingRow(created[0]!);
   }
 
+  private assertListingMutable(
+    existing: RowDataPacket,
+    blockedMessage: string,
+  ): void {
+    if (existing.status === 'MODERATED_BLOCKED') {
+      throw Errors.forbidden('LISTING_MODERATED', blockedMessage);
+    }
+    const status = String(existing.status ?? '');
+    if (status === 'EXPIRED') {
+      throw Errors.conflict(
+        'LISTING_EXPIRED',
+        'Expired listings cannot be modified or reopened',
+      );
+    }
+    if (status === 'WITHDRAWN') {
+      throw Errors.conflict(
+        'LISTING_WITHDRAWN',
+        'Withdrawn listings cannot be modified',
+      );
+    }
+    const nowMs = Date.now();
+    const pickupEndMs = existing.pickup_end
+      ? new Date(existing.pickup_end).getTime()
+      : NaN;
+    const bestBeforeMs = existing.best_before
+      ? new Date(existing.best_before).getTime()
+      : NaN;
+    if (
+      (Number.isFinite(pickupEndMs) && pickupEndMs <= nowMs) ||
+      (Number.isFinite(bestBeforeMs) && bestBeforeMs <= nowMs)
+    ) {
+      throw Errors.conflict(
+        'LISTING_EXPIRED',
+        'Listing pickup window or best-before time has passed and it can no longer be changed',
+      );
+    }
+  }
+
   async updateListing(
     user: AuthUser,
     listingId: string,
@@ -329,12 +367,10 @@ export class CatalogService {
       if (!existing) {
         throw Errors.notFound('LISTING_NOT_FOUND', 'Listing not found for this merchant');
       }
-      if (existing.status === 'MODERATED_BLOCKED') {
-        throw Errors.forbidden(
-          'LISTING_MODERATED',
-          'Listing was blocked by platform moderation and cannot be edited',
-        );
-      }
+      this.assertListingMutable(
+        existing,
+        'Listing was blocked by platform moderation and cannot be edited',
+      );
 
       await this.merchants.assertStaffCanOperateLocation(
         user,
@@ -526,12 +562,10 @@ export class CatalogService {
       if (!existing) {
         throw Errors.notFound('LISTING_NOT_FOUND', 'Listing not found');
       }
-      if (existing.status === 'MODERATED_BLOCKED') {
-        throw Errors.forbidden(
-          'LISTING_MODERATED',
-          'Blocked listings cannot be activated by merchants',
-        );
-      }
+      this.assertListingMutable(
+        existing,
+        'Blocked listings cannot be activated by merchants',
+      );
       if (targetStatus === 'ACTIVE') {
         this.assertMerchantComplianceForActive(existing);
       }

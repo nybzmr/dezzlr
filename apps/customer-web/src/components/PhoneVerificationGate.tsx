@@ -8,7 +8,6 @@ interface RequestOtpResponse {
   sent: boolean;
   phone: string;
   expiresAt: string;
-  devOtpPreview?: string;
 }
 
 interface VerifyOtpResponse {
@@ -30,7 +29,6 @@ export function PhoneVerificationGate({
   const [phone, setPhone] = useState(initialPhone ?? '');
   const [otp, setOtp] = useState('');
   const [sentPhone, setSentPhone] = useState<string | null>(null);
-  const [devOtpPreview, setDevOtpPreview] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState('');
@@ -46,7 +44,6 @@ export function PhoneVerificationGate({
       });
       setSentPhone(res.phone);
       setPhone(res.phone);
-      setDevOtpPreview(import.meta.env.DEV && res.devOtpPreview ? res.devOtpPreview : null);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : t(locale, 'otpSendFailed'));
     } finally {
@@ -128,7 +125,6 @@ export function PhoneVerificationGate({
               onClick={() => {
                 setSentPhone(null);
                 setOtp('');
-                setDevOtpPreview(null);
                 setError('');
               }}
               className="font-semibold text-emerald-800 underline"
@@ -136,11 +132,6 @@ export function PhoneVerificationGate({
               {t(locale, 'changeNumber')}
             </button>
           </div>
-          {devOtpPreview && (
-            <div className="rounded bg-white px-2 py-1 font-mono text-[11px] text-emerald-900">
-              {t(locale, 'devOtpHint')}: <strong>{devOtpPreview}</strong>
-            </div>
-          )}
           <input
             type="text"
             inputMode="numeric"
