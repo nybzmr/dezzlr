@@ -1,6 +1,6 @@
 # Manual Testing Guide
 
-Follow these steps to verify end-to-end functionality locally after running migrations and seeding synthetic fixtures (`npm run db:start && npm run db:migrate && npm run db:seed`).
+Follow these steps to verify end-to-end functionality locally after resetting and seeding synthetic fixtures (`npm run db:start && npm run db:reset:dev`).
 
 Start the services in separate terminals:
 - API (`:3001`): `npm run dev:api`
@@ -8,7 +8,7 @@ Start the services in separate terminals:
 - Merchant Portal (`:5174`): `npm run dev:merchant`
 - Admin Console (`:5175`): `npm run dev:admin`
 
-When running in development mode (`NODE_ENV=development`), login pages provide local quick-fill / quick-login actions for the synthetic development fixtures defined in [`apps/api/src/database/seed.ts`](apps/api/src/database/seed.ts). Never expose seeded test credentials in production deployments.
+When running in development mode (`NODE_ENV=development`), enter any of the dummy accounts documented in [`DEV_ACCOUNTS.md`](file:///Users/nayaabzameer/Documents/AntiGravity/dezzlr/DEV_ACCOUNTS.md) (seeded from [`apps/api/src/database/seed.ts`](file:///Users/nayaabzameer/Documents/AntiGravity/dezzlr/apps/api/src/database/seed.ts)). Never expose seeded test credentials in production deployments.
 
 ---
 
