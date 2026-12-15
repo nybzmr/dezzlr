@@ -11,6 +11,7 @@ import {
   Phone,
   ShieldCheck,
 } from 'lucide-react';
+import { AsyncButton, CollapsibleSection } from '@dezzlr/shared-ui';
 import {
   ApiError,
   apiFetch,
@@ -598,12 +599,12 @@ export function MerchantAccountSecurityCard({
         </div>
       </div>
 
-      {localErr && (
+      {!onError && localErr && (
         <div className="rounded-xl border border-red-200 bg-red-50 p-2.5 text-xs font-semibold text-red-700">
           {localErr}
         </div>
       )}
-      {localMsg && (
+      {!onNotice && localMsg && (
         <div className="rounded-xl border border-emerald-200 bg-[#EFF7F1] p-2.5 text-xs font-semibold text-[#0B5D3B]">
           {localMsg}
         </div>
@@ -677,7 +678,11 @@ export function MerchantAccountSecurityCard({
                   onClick={() => void handleRequestCurrentEmailOtp()}
                   className="rounded-xl border border-amber-300 bg-white px-3 py-2 font-bold text-amber-900 disabled:opacity-50"
                 >
-                  {emailCooldown > 0 ? `Resend (${emailCooldown}s)` : 'Resend'}
+                  {emailBusy && emailCooldown === 0
+                    ? 'Sending...'
+                    : emailCooldown > 0
+                      ? `Resend (${emailCooldown}s)`
+                      : 'Resend'}
                 </button>
                 <button
                   type="submit"
@@ -998,13 +1003,18 @@ export function MerchantAccountSecurityCard({
         </div>
       </div>
 
-      {/* Password Management */}
-      <div className="border-t border-[#EFEAE0] pt-4">
-        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="text-xs font-extrabold text-[#18221D]">Change Account Password</div>
+      {/* Collapsible Password Management */}
+      <CollapsibleSection
+        title="Password Management"
+        subtitle="Update your password via current password, Email OTP, or Phone OTP."
+        defaultOpen={false}
+      >
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-extrabold text-[#18221D]">Choose Verification Method</div>
           <div className="flex gap-1 rounded-xl bg-[#F6F1E7] p-1 text-[11px] font-bold">
             <button
               type="button"
+              disabled={pwdBusy}
               onClick={() => switchTab('PASSWORD')}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 ${
                 tab === 'PASSWORD' ? 'bg-white text-[#18221D] shadow-xs' : 'text-stone-600'
@@ -1014,6 +1024,7 @@ export function MerchantAccountSecurityCard({
             </button>
             <button
               type="button"
+              disabled={pwdBusy}
               onClick={() => switchTab('EMAIL_OTP')}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 ${
                 tab === 'EMAIL_OTP' ? 'bg-white text-[#18221D] shadow-xs' : 'text-stone-600'
@@ -1023,6 +1034,7 @@ export function MerchantAccountSecurityCard({
             </button>
             <button
               type="button"
+              disabled={pwdBusy}
               onClick={() => switchTab('SMS_OTP')}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 ${
                 tab === 'SMS_OTP' ? 'bg-white text-[#18221D] shadow-xs' : 'text-stone-600'
@@ -1052,11 +1064,13 @@ export function MerchantAccountSecurityCard({
                   onClick={() => void handleRequestPwdOtp(activeChannel)}
                   className="rounded-lg bg-[#0B5D3B] px-3 py-1.5 font-bold text-white hover:bg-[#08452B] disabled:opacity-50"
                 >
-                  {pwdCooldown > 0
-                    ? `Resend (${pwdCooldown}s)`
-                    : pwdOtpSent
-                      ? 'Resend OTP'
-                      : 'Send OTP'}
+                  {pwdBusy && pwdCooldown === 0
+                    ? 'Sending...'
+                    : pwdCooldown > 0
+                      ? `Resend (${pwdCooldown}s)`
+                      : pwdOtpSent
+                        ? 'Resend OTP'
+                        : 'Send OTP'}
                 </button>
                 {pwdOtpSent && (
                   <span className="text-stone-600">
@@ -1116,18 +1130,20 @@ export function MerchantAccountSecurityCard({
                 >
                   {showPasswords ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
-                <button
+                <AsyncButton
                   type="submit"
-                  disabled={pwdBusy || (Boolean(activeChannel) && (!pwdOtpSent || pwdOtp.length !== 6))}
-                  className="flex-1 rounded-xl bg-[#0B5D3B] px-3 py-2 font-bold text-white hover:bg-[#08452B] disabled:opacity-50"
+                  busy={pwdBusy}
+                  busyLabel="Updating..."
+                  disabled={Boolean(activeChannel) && (!pwdOtpSent || pwdOtp.length !== 6)}
+                  className="flex-1 rounded-xl bg-[#0B5D3B] px-3 py-2 font-bold text-white hover:bg-[#08452B]"
                 >
-                  {pwdBusy ? 'Updating...' : activeChannel ? 'Verify & Save' : 'Update'}
-                </button>
+                  {activeChannel ? 'Verify & Save' : 'Update'}
+                </AsyncButton>
               </div>
             </div>
           </form>
         )}
-      </div>
+      </CollapsibleSection>
     </div>
   );
 }

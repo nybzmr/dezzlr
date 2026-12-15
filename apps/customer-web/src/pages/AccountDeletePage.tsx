@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { AlertTriangle, ArrowLeft, Trash2 } from 'lucide-react';
-import { ConfirmDialog } from '@dezzlr/shared-ui';
+import { ConfirmDialog, useToast } from '@dezzlr/shared-ui';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { useAuthCart } from '../context/AuthCartContext';
 import { ApiError } from '../lib/api';
 
 export function AccountDeletePage() {
   const navigate = useNavigate();
+  const toast = useToast();
   const { session, deleteAccount } = useAuthCart();
 
   const [acknowledged, setAcknowledged] = useState(false);
@@ -14,6 +15,7 @@ export function AccountDeletePage() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
+  const [dialogError, setDialogError] = useState('');
 
   if (!session) {
     return <Navigate to="/account" replace />;
@@ -23,19 +25,23 @@ export function AccountDeletePage() {
     acknowledged && confirmInput.trim().toUpperCase() === 'DELETE';
 
   const handleFinalDelete = async () => {
+    if (deleting) return;
     setDeleting(true);
     setError('');
+    setDialogError('');
     try {
       await deleteAccount();
       setDialogOpen(false);
+      toast.info('Your Dezzlr account has been deleted.');
       navigate('/account');
     } catch (err) {
-      setDialogOpen(false);
-      setError(
+      const msg =
         err instanceof ApiError
           ? err.message
-          : 'Unable to delete account right now. Check whether you have any active reservations.',
-      );
+          : 'Unable to delete account right now. Check whether you have any active reservations.';
+      setDialogError(msg);
+      setError(msg);
+      toast.error(msg);
     } finally {
       setDeleting(false);
     }
@@ -116,7 +122,10 @@ export function AccountDeletePage() {
           <button
             type="button"
             disabled={!readyToDelete || deleting}
-            onClick={() => setDialogOpen(true)}
+            onClick={() => {
+              setDialogError('');
+              setDialogOpen(true);
+            }}
             className="inline-flex items-center gap-1.5 rounded-xl bg-red-700 px-5 py-2.5 text-xs font-extrabold text-white hover:bg-red-800 disabled:opacity-45"
           >
             <Trash2 className="h-3.5 w-3.5" />
@@ -129,12 +138,16 @@ export function AccountDeletePage() {
         open={dialogOpen}
         title="Permanently delete your Dezzlr account?"
         message="This action cannot be undone. You will be signed out immediately and your personal details will be anonymized."
+        error={dialogError}
         confirmLabel="Yes, Delete Account"
         cancelLabel="Cancel"
         tone="danger"
         busy={deleting}
         onConfirm={() => void handleFinalDelete()}
-        onCancel={() => setDialogOpen(false)}
+        onCancel={() => {
+          setDialogError('');
+          setDialogOpen(false);
+        }}
       />
     </div>
   );

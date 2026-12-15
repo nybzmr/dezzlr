@@ -15,6 +15,8 @@ interface RazorpayModalOptions {
   amount: number;
   currency: string;
   name: string;
+  description?: string;
+  timeout?: number;
   prefill: {
     contact: string;
   };
@@ -94,6 +96,8 @@ export interface OpenRazorpayCheckoutParams {
   amount: number;
   currency: string;
   contact?: string | null;
+  orderNumber?: string;
+  reservationExpiresAt?: string;
   onOrderRefreshed: () => Promise<void> | void;
   onDismiss?: () => void;
   onError?: (err: unknown) => void;
@@ -106,10 +110,25 @@ export async function openRazorpayCheckout({
   amount,
   currency,
   contact,
+  orderNumber,
+  reservationExpiresAt,
   onOrderRefreshed,
   onDismiss,
   onError,
 }: OpenRazorpayCheckoutParams): Promise<void> {
+  let checkoutTimeoutSeconds: number | undefined;
+  if (reservationExpiresAt) {
+    const remainingSec = Math.floor(
+      (new Date(reservationExpiresAt).getTime() - Date.now()) / 1000,
+    );
+    if (remainingSec < 15) {
+      throw new Error(
+        'Less than 15 seconds remain on this hold. Wait for it to release and place a fresh reservation.',
+      );
+    }
+    checkoutTimeoutSeconds = Math.max(15, remainingSec - 10);
+  }
+
   await loadRazorpayCheckoutScript();
   const RazorpayCtor = window.Razorpay;
   if (!RazorpayCtor) {
@@ -117,6 +136,27 @@ export async function openRazorpayCheckout({
   }
 
   let handled = false;
+
+  const normalizeRazorpayError = (err: unknown): Error => {
+    if (err instanceof Error) return err;
+    if (err && typeof err === 'object') {
+      const maybeObj = err as {
+        message?: unknown;
+        description?: unknown;
+        error?: { description?: unknown; reason?: unknown; code?: unknown };
+      };
+      const detail =
+        (typeof maybeObj.error?.description === 'string' &&
+          maybeObj.error.description.trim()) ||
+        (typeof maybeObj.description === 'string' && maybeObj.description.trim()) ||
+        (typeof maybeObj.message === 'string' && maybeObj.message.trim()) ||
+        (typeof maybeObj.error?.reason === 'string' && maybeObj.error.reason.trim());
+      if (detail) {
+        return new Error(detail);
+      }
+    }
+    return new Error('Payment was not completed. Please try again.');
+  };
 
   const handler = async (response: RazorpaySuccessPayload) => {
     handled = true;
@@ -131,7 +171,7 @@ export async function openRazorpayCheckout({
       });
       await onOrderRefreshed();
     } catch (err) {
-      onError?.(err);
+      onError?.(normalizeRazorpayError(err));
     }
   };
 
@@ -141,6 +181,10 @@ export async function openRazorpayCheckout({
     amount,
     currency,
     name: 'Dezzlr',
+    ...(orderNumber ? { description: `Order ${orderNumber}` } : {}),
+    ...(checkoutTimeoutSeconds !== undefined
+      ? { timeout: checkoutTimeoutSeconds }
+      : {}),
     prefill: {
       contact: contact ?? '',
     },
@@ -158,7 +202,7 @@ export async function openRazorpayCheckout({
 
   if (typeof rzp.on === 'function') {
     rzp.on('payment.failed', (err) => {
-      onError?.(err);
+      onError?.(normalizeRazorpayError(err));
     });
   }
 

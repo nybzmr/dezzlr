@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Mail, ShieldCheck } from 'lucide-react';
 import { SupportedLocale } from '@dezzlr/shared';
+import { AsyncButton } from '@dezzlr/shared-ui';
 import { ApiError, apiFetch } from '../lib/api';
 import { t } from '../lib/translations';
 
@@ -111,29 +112,31 @@ export function EmailVerificationGate({
           <input
             type="email"
             required
-            disabled={!allowEmailEdit}
+            disabled={!allowEmailEdit || sending}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="you@example.com"
-            className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-medium disabled:bg-amber-100/50"
+            className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-base font-medium disabled:bg-amber-100/50 sm:text-xs"
           />
           <div className="flex gap-2">
             {onCancel && (
               <button
                 type="button"
+                disabled={sending}
                 onClick={onCancel}
-                className="rounded-xl border border-stone-300 bg-white px-3.5 py-2 font-bold text-stone-700"
+                className="rounded-xl border border-stone-300 bg-white px-3.5 py-2 font-bold text-stone-700 disabled:opacity-50"
               >
                 {cancelLabel ?? t(locale, 'cancel')}
               </button>
             )}
-            <button
+            <AsyncButton
               type="submit"
-              disabled={sending}
-              className="flex-1 rounded-xl bg-[#0B5D3B] py-2 font-extrabold text-white hover:bg-[#094C30] disabled:opacity-50"
+              busy={sending}
+              busyLabel={t(locale, 'sendingOtp')}
+              className="flex-1 justify-center rounded-xl bg-[#0B5D3B] py-2 font-extrabold text-white hover:bg-[#094C30]"
             >
-              {sending ? t(locale, 'sendingOtp') : t(locale, 'sendOtp')}
-            </button>
+              {t(locale, 'sendOtp')}
+            </AsyncButton>
           </div>
         </form>
       ) : (
@@ -145,12 +148,13 @@ export function EmailVerificationGate({
             {allowEmailEdit && (
               <button
                 type="button"
+                disabled={sending || verifying}
                 onClick={() => {
                   setSentEmail(null);
                   setOtp('');
                   setError('');
                 }}
-                className="font-bold text-[#0B5D3B] underline"
+                className="font-bold text-[#0B5D3B] underline disabled:opacity-50"
               >
                 Change email
               </button>
@@ -160,39 +164,43 @@ export function EmailVerificationGate({
             type="text"
             inputMode="numeric"
             required
+            disabled={verifying}
             maxLength={6}
             pattern="\d{6}"
             value={otp}
             onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
             placeholder={t(locale, 'otpPlaceholder')}
-            className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-center font-mono text-sm font-extrabold tracking-widest"
+            className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-center font-mono text-base font-extrabold tracking-widest sm:text-sm"
           />
           <div className="flex gap-2">
             {onCancel && (
               <button
                 type="button"
+                disabled={sending || verifying}
                 onClick={onCancel}
-                className="rounded-xl border border-stone-300 bg-white px-3 py-2 font-bold text-stone-700"
+                className="rounded-xl border border-stone-300 bg-white px-3 py-2 font-bold text-stone-700 disabled:opacity-50"
               >
                 {cancelLabel ?? t(locale, 'cancel')}
               </button>
             )}
             <button
               type="button"
-              disabled={sending || cooldownSec > 0}
+              disabled={sending || verifying || cooldownSec > 0}
               onClick={() => void handleRequestOtp()}
               className="rounded-xl border border-amber-300 bg-white px-3 py-2 font-bold text-amber-900 disabled:opacity-50"
             >
               {cooldownSec > 0 ? `Resend (${cooldownSec}s)` : t(locale, 'resendOtp')}
             </button>
-            <button
+            <AsyncButton
               type="submit"
-              disabled={verifying || otp.length !== 6}
+              busy={verifying}
+              busyLabel={t(locale, 'verifyingOtp')}
+              disabled={otp.length !== 6}
               className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl bg-[#0B5D3B] py-2 font-extrabold text-white hover:bg-[#094C30] disabled:opacity-50"
             >
               <ShieldCheck className="h-3.5 w-3.5" />
-              {verifying ? t(locale, 'verifyingOtp') : 'Verify Email'}
-            </button>
+              Verify Email
+            </AsyncButton>
           </div>
         </form>
       )}

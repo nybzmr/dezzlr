@@ -60,25 +60,47 @@ export async function logoutAdminSession(): Promise<void> {
   setAdminSession(null);
 }
 
+function parseJsonSafe(text: string): Record<string, unknown> {
+  if (!text) return {};
+  try {
+    return JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    return { message: text.slice(0, 240) };
+  }
+}
+
 export async function apiFetch<T>(
   path: string,
   options: RequestInit & { auth?: boolean } = {},
 ): Promise<T> {
-  const { auth = true, headers, ...rest } = options;
+  const { auth = true, headers, signal, ...rest } = options;
   let session = auth ? getAdminSession() : null;
   const usedToken = session?.accessToken;
 
-  const exec = async (token?: string) =>
-    fetch(`/api/v1${path}`, {
-      ...rest,
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Client-Surface': 'admin',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...headers,
-      },
-    });
+  const exec = async (token?: string) => {
+    const controller = signal ? null : new AbortController();
+    const timer = controller ? window.setTimeout(() => controller.abort(), 20_000) : null;
+    try {
+      return await fetch(`/api/v1${path}`, {
+        ...rest,
+        signal: signal ?? controller?.signal,
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Client-Surface': 'admin',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...headers,
+        },
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError' && controller) {
+        throw new ApiError(408, 'REQUEST_TIMEOUT', 'Request timed out. Please try again.');
+      }
+      throw err;
+    } finally {
+      if (timer !== null) window.clearTimeout(timer);
+    }
+  };
 
   let res = await exec(usedToken);
   if (res.status === 401 && auth) {
@@ -90,12 +112,12 @@ export async function apiFetch<T>(
   }
 
   const text = await res.text();
-  const body = text ? JSON.parse(text) : {};
+  const body = parseJsonSafe(text);
   if (!res.ok) {
     throw new ApiError(
       res.status,
-      body.code ?? 'HTTP_ERROR',
-      body.message ?? `Request failed (${res.status})`,
+      typeof body.code === 'string' ? body.code : 'HTTP_ERROR',
+      typeof body.message === 'string' ? body.message : `Request failed (${res.status})`,
     );
   }
   return body as T;
@@ -124,7 +146,13 @@ export async function fetchProtectedBlob(path: string): Promise<Blob> {
   }
 
   if (!res.ok) {
-    throw new ApiError(res.status, 'DOWNLOAD_ERROR', 'Failed to download protected file');
+    const text = await res.text().catch(() => '');
+    const body = parseJsonSafe(text);
+    throw new ApiError(
+      res.status,
+      typeof body.code === 'string' ? body.code : 'DOWNLOAD_ERROR',
+      typeof body.message === 'string' ? body.message : 'Failed to download protected file',
+    );
   }
   return res.blob();
 }

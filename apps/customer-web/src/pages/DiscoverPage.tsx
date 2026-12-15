@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   BellRing,
@@ -7,6 +7,7 @@ import {
   List,
   Map as MapIcon,
   MapPin,
+  RefreshCw,
   Search,
   SlidersHorizontal,
   Star,
@@ -23,6 +24,7 @@ import {
   formatListingCategoryLabel,
   LISTING_CATEGORIES,
 } from '@dezzlr/shared';
+import { ButtonSpinner, useToast } from '@dezzlr/shared-ui';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuthCart } from '../context/AuthCartContext';
 import { ApiError, apiFetch, DiscoveryStoreSummary } from '../lib/api';
@@ -48,11 +50,13 @@ function StorePinsMap({
   centerLat,
   centerLng,
   locale,
+  onClearFilters,
 }: {
   stores: DiscoveryStoreSummary[];
   centerLat: number;
   centerLng: number;
   locale: 'en' | 'hi';
+  onClearFilters?: () => void;
 }) {
   const [activeLocId, setActiveLocId] = useState<string | null>(
     stores[0]?.locationId ?? null,
@@ -85,12 +89,35 @@ function StorePinsMap({
     y: Math.min(90, Math.max(10, (1 - (lat - bounds.minLat) / bounds.latSpan) * 100)),
   });
 
+  if (stores.length === 0) {
+    return (
+      <div className="rounded-3xl border border-dashed border-[#D8D0C2] bg-white p-10 text-center">
+        <Store className="mx-auto h-9 w-9 text-stone-400" />
+        <h2 className="mt-2.5 text-base font-extrabold text-[#18221D]">
+          No stores on map for these filters
+        </h2>
+        <p className="mt-1 text-xs text-stone-500">
+          Expand your search distance or clear filters to see active stores nearby.
+        </p>
+        {onClearFilters && (
+          <button
+            type="button"
+            onClick={onClearFilters}
+            className="mt-4 rounded-full bg-[#0B5D3B] px-5 py-2.5 text-xs font-bold text-white"
+          >
+            Reset Filters
+          </button>
+        )}
+      </div>
+    );
+  }
+
   const activeStore = stores.find((s) => s.locationId === activeLocId) ?? stores[0] ?? null;
   const centerPt = project(centerLat, centerLng);
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-      <div className="relative h-80 overflow-hidden rounded-3xl border border-[#DCEADF] bg-[#EAF2EC] shadow-xs lg:col-span-7 lg:h-[460px]">
+      <div className="relative h-72 overflow-hidden rounded-3xl border border-[#DCEADF] bg-[#EAF2EC] shadow-xs lg:col-span-7 lg:h-[460px]">
         <div
           className="absolute inset-0 opacity-40"
           style={{
@@ -120,7 +147,7 @@ function StorePinsMap({
               type="button"
               onClick={() => setActiveLocId(s.locationId)}
               style={{ left: `${pt.x}%`, top: `${pt.y}%` }}
-              className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full border px-2.5 py-1 text-[11px] font-extrabold shadow-md transition ${
+              className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full border px-2.5 py-1.5 text-[11px] font-extrabold shadow-md transition ${
                 selected
                   ? 'z-10 scale-110 border-[#F3C64F] bg-[#0B5D3B] text-white'
                   : 'border-[#0B5D3B]/30 bg-white text-[#18221D] hover:bg-[#E3F2EA]'
@@ -137,7 +164,7 @@ function StorePinsMap({
           <div className="space-y-4 rounded-3xl border border-[#E6DFD1] bg-white p-5 shadow-xs">
             <div className="overflow-hidden rounded-2xl bg-[#EAE4D7]">
               <img
-                src={activeStore.coverImageUrl}
+                src={activeStore.coverImageUrl || '/assets/food-bakery.svg'}
                 alt={activeStore.businessName}
                 onError={(e) => {
                   (e.currentTarget as HTMLImageElement).src = '/assets/food-bakery.svg';
@@ -176,7 +203,7 @@ function StorePinsMap({
                 }
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#0B5D3B]/30 bg-[#E3F2EA] px-3 py-1.5 text-[11px] font-bold text-[#0B5D3B]"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#0B5D3B]/30 bg-[#E3F2EA] px-3 py-2 text-[11px] font-bold text-[#0B5D3B]"
               >
                 Directions <ExternalLink className="h-3 w-3" />
               </a>
@@ -211,11 +238,7 @@ function StorePinsMap({
               View Storefront <ChevronRight className="h-4 w-4" />
             </Link>
           </div>
-        ) : (
-          <div className="rounded-3xl border border-[#E6DFD1] bg-white p-8 text-center text-xs text-[#5E6B63]">
-            No stores found in this area.
-          </div>
-        )}
+        ) : null}
       </div>
     </div>
   );
@@ -233,15 +256,16 @@ export function DiscoverPage() {
     toggleFavorite,
   } = useAuthCart();
   const navigate = useNavigate();
+  const toast = useToast();
 
   const [stores, setStores] = useState<DiscoveryStoreSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [viewMode, setViewMode] = useState<'list' | 'map'>('list');
 
-  // Filter drawer state & applied filter values
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [sort, setSort] = useState('distance');
   const [category, setCategory] = useState('');
   const [dietaryType, setDietaryType] = useState('');
@@ -249,13 +273,31 @@ export function DiscoverPage() {
   const [maxPricePaise, setMaxPricePaise] = useState<number | undefined>(undefined);
   const [pickupWithinHours, setPickupWithinHours] = useState<number | undefined>(undefined);
 
-  // Draft filters inside sheet/drawer so user can select multiple filters & apply
   const [draftCategory, setDraftCategory] = useState('');
   const [draftDietaryType, setDraftDietaryType] = useState('');
   const [draftExcludedAllergens, setDraftExcludedAllergens] = useState<string[]>([]);
   const [draftMaxPricePaise, setDraftMaxPricePaise] = useState<number | undefined>(undefined);
   const [draftPickupHours, setDraftPickupHours] = useState<number | undefined>(undefined);
   const [draftRadiusKm, setDraftRadiusKm] = useState<number>(radiusKm);
+
+  const [togglingFavIds, setTogglingFavIds] = useState<Set<string>>(() => new Set());
+  const activeReqIdRef = useRef(0);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    if (!filtersOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFiltersOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [filtersOpen]);
 
   const openFilterSheet = () => {
     setDraftCategory(category);
@@ -279,19 +321,23 @@ export function DiscoverPage() {
     setFiltersOpen(false);
   };
 
+  const clearDraftFilters = () => {
+    setDraftCategory('');
+    setDraftDietaryType('');
+    setDraftExcludedAllergens([]);
+    setDraftMaxPricePaise(undefined);
+    setDraftPickupHours(undefined);
+    setDraftRadiusKm(8);
+  };
+
   const clearAllFilters = () => {
     setCategory('');
     setDietaryType('');
     setExcludedAllergens([]);
     setMaxPricePaise(undefined);
     setPickupWithinHours(undefined);
-    setDraftCategory('');
-    setDraftDietaryType('');
-    setDraftExcludedAllergens([]);
-    setDraftMaxPricePaise(undefined);
-    setDraftPickupHours(undefined);
+    clearDraftFilters();
     setRadiusKm(8);
-    setDraftRadiusKm(8);
   };
 
   const activeFilterCount =
@@ -302,65 +348,102 @@ export function DiscoverPage() {
     (pickupWithinHours !== undefined ? 1 : 0) +
     (radiusKm !== 8 ? 1 : 0);
 
-  const loadStores = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const qs = new URLSearchParams({
-        lat: String(coords.lat),
-        lng: String(coords.lng),
-        radiusKm: String(radiusKm),
-        sort,
-        limit: '40',
-      });
-      if (search.trim()) qs.set('q', search.trim());
-      if (category) qs.set('category', category);
-      if (dietaryType) qs.set('dietaryType', dietaryType);
-      if (excludedAllergens.length > 0) {
-        qs.set('excludeAllergen', excludedAllergens.join(','));
-      }
-      if (maxPricePaise !== undefined) qs.set('maxPricePaise', String(maxPricePaise));
-      if (pickupWithinHours !== undefined) {
-        qs.set('pickupWithinHours', String(pickupWithinHours));
-      }
+  const loadStores = useCallback(
+    async (signal?: AbortSignal) => {
+      const reqId = ++activeReqIdRef.current;
+      setLoading(true);
+      setError('');
+      try {
+        const qs = new URLSearchParams({
+          lat: String(coords.lat),
+          lng: String(coords.lng),
+          radiusKm: String(radiusKm),
+          sort,
+          limit: '40',
+        });
+        if (debouncedSearch.trim()) qs.set('q', debouncedSearch.trim());
+        if (category) qs.set('category', category);
+        if (dietaryType) qs.set('dietaryType', dietaryType);
+        if (excludedAllergens.length > 0) {
+          qs.set('excludeAllergen', excludedAllergens.join(','));
+        }
+        if (maxPricePaise !== undefined) qs.set('maxPricePaise', String(maxPricePaise));
+        if (pickupWithinHours !== undefined) {
+          qs.set('pickupWithinHours', String(pickupWithinHours));
+        }
 
-      const res = await apiFetch<{ items: DiscoveryStoreSummary[] }>(
-        `/discovery/stores?${qs.toString()}`,
-        { auth: false },
-      );
-      setStores(res.items);
-    } catch (e) {
-      setError(
-        e instanceof ApiError ? e.message : 'Unable to load nearby stores right now.',
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [
-    coords.lat,
-    coords.lng,
-    radiusKm,
-    sort,
-    search,
-    category,
-    dietaryType,
-    excludedAllergens,
-    maxPricePaise,
-    pickupWithinHours,
-  ]);
+        const res = await apiFetch<{ items: DiscoveryStoreSummary[] }>(
+          `/discovery/stores?${qs.toString()}`,
+          { auth: false, signal },
+        );
+        if (reqId === activeReqIdRef.current) {
+          setStores(res.items);
+        }
+      } catch (e) {
+        if ((e as Error)?.name === 'AbortError') return;
+        if (reqId === activeReqIdRef.current) {
+          setError(
+            e instanceof ApiError ? e.message : 'Unable to load nearby stores right now.',
+          );
+        }
+      } finally {
+        if (reqId === activeReqIdRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [
+      coords.lat,
+      coords.lng,
+      radiusKm,
+      sort,
+      debouncedSearch,
+      category,
+      dietaryType,
+      excludedAllergens,
+      maxPricePaise,
+      pickupWithinHours,
+    ],
+  );
 
   useEffect(() => {
-    void loadStores();
+    const controller = new AbortController();
+    void loadStores(controller.signal);
+    return () => controller.abort();
   }, [loadStores]);
 
-  const handleToggleFavorite = async (e: React.MouseEvent, locationId: string) => {
+  const handleToggleFavorite = async (
+    e: React.MouseEvent,
+    locationId: string,
+    storeName: string,
+  ) => {
     e.preventDefault();
     e.stopPropagation();
     if (!session) {
-      navigate('/account');
+      navigate('/account?redirect=/');
       return;
     }
-    await toggleFavorite(locationId);
+    if (togglingFavIds.has(locationId)) return;
+    const wasFollowing = isFavorited(locationId);
+    setTogglingFavIds((prev) => new Set(prev).add(locationId));
+    try {
+      await toggleFavorite(locationId);
+      toast.success(
+        wasFollowing
+          ? `Turned off drop alerts for ${storeName}.`
+          : `Following ${storeName} for new drops.`,
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof ApiError ? err.message : 'Could not update store alerts.',
+      );
+    } finally {
+      setTogglingFavIds((prev) => {
+        const next = new Set(prev);
+        next.delete(locationId);
+        return next;
+      });
+    }
   };
 
   const toggleDraftAllergen = (a: string) => {
@@ -377,6 +460,7 @@ export function DiscoverPage() {
 
   const renderStoreCard = (store: DiscoveryStoreSummary) => {
     const fav = isFavorited(store.locationId);
+    const toggling = togglingFavIds.has(store.locationId);
     return (
       <Link
         key={store.locationId}
@@ -402,17 +486,24 @@ export function DiscoverPage() {
 
           <button
             type="button"
+            disabled={toggling}
             aria-label={
               fav ? 'Stop notifications from this store' : 'Notify me when this store lists'
             }
-            onClick={(e) => void handleToggleFavorite(e, store.locationId)}
-            className={`absolute top-3 right-3 flex h-9 w-9 items-center justify-center rounded-full shadow-sm transition ${
+            onClick={(e) => void handleToggleFavorite(e, store.locationId, store.businessName)}
+            className={`absolute top-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full shadow-sm transition disabled:opacity-75 ${
               fav
                 ? 'bg-[#F3C64F] text-[#18221D]'
                 : 'bg-white/95 text-[#18221D] hover:bg-white'
             }`}
           >
-            {fav ? <BellRing className="h-4 w-4" /> : <Bell className="h-4 w-4" />}
+            {toggling ? (
+              <ButtonSpinner className="h-4 w-4 text-[#0B5D3B]" />
+            ) : fav ? (
+              <BellRing className="h-4 w-4" />
+            ) : (
+              <Bell className="h-4 w-4" />
+            )}
           </button>
 
           {store.logoUrl ? (
@@ -465,7 +556,7 @@ export function DiscoverPage() {
               </div>
             </div>
 
-            <span className="inline-flex items-center gap-1 rounded-full bg-[#FAF7F0] px-3 py-1.5 text-xs font-bold text-[#18221D] transition group-hover:bg-[#0B5D3B] group-hover:text-white">
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#FAF7F0] px-3 py-2 text-xs font-bold text-[#18221D] transition group-hover:bg-[#0B5D3B] group-hover:text-white">
               {locale === 'hi' ? 'स्टोर खोलें' : 'Browse store'}
               <ChevronRight className="h-3.5 w-3.5" />
             </span>
@@ -476,14 +567,14 @@ export function DiscoverPage() {
   };
 
   return (
-    <div className="space-y-6 px-4 pt-4 md:px-0 md:pt-0">
-      {/* Compact Store Discovery Hero */}
-      <section className="rounded-3xl bg-[#0B5D3B] p-5 text-white shadow-sm md:p-7">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1.5">
+    <div className="space-y-4 px-4 pt-3 md:space-y-5 md:px-0 md:pt-0">
+      {/* Compact Store Discovery Hero (mobile header already shows locality) */}
+      <section className="rounded-3xl bg-[#0B5D3B] p-4 text-white shadow-sm md:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1">
             <Link
               to="/account/location"
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#094C30] px-3 py-1.5 text-xs font-bold text-[#F3C64F] hover:bg-black/25"
+              className="hidden items-center gap-1.5 rounded-full bg-[#094C30] px-3 py-1.5 text-xs font-bold text-[#F3C64F] hover:bg-black/25 md:inline-flex"
             >
               <MapPin className="h-3.5 w-3.5" />
               <span>
@@ -493,7 +584,7 @@ export function DiscoverPage() {
                 {locale === 'hi' ? 'बदलें' : 'Change'}
               </span>
             </Link>
-            <h1 className="text-2xl font-extrabold tracking-tight md:text-3xl">
+            <h1 className="text-xl font-extrabold tracking-tight md:text-2xl">
               {locale === 'hi' ? 'आपके पास के बेकरी और स्टोर' : 'Nearby Bakeries & Stores'}
             </h1>
             <p className="max-w-xl text-xs text-emerald-100/90 md:text-sm">
@@ -503,29 +594,27 @@ export function DiscoverPage() {
             </p>
           </div>
 
-          <div className="flex items-center gap-2 self-end">
-            <button
-              type="button"
-              onClick={() => setViewMode(viewMode === 'list' ? 'map' : 'list')}
-              className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-4 py-2 text-xs font-bold text-white transition hover:bg-white/25"
-            >
-              {viewMode === 'list' ? (
-                <>
-                  <MapIcon className="h-4 w-4 text-[#F3C64F]" />
-                  {t(locale, 'mapViewLabel')}
-                </>
-              ) : (
-                <>
-                  <List className="h-4 w-4 text-[#F3C64F]" />
-                  {t(locale, 'listViewLabel')}
-                </>
-              )}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setViewMode(viewMode === 'list' ? 'map' : 'list')}
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-white/15 px-4 py-2 text-xs font-bold text-white transition hover:bg-white/25"
+          >
+            {viewMode === 'list' ? (
+              <>
+                <MapIcon className="h-4 w-4 text-[#F3C64F]" />
+                {t(locale, 'mapViewLabel')}
+              </>
+            ) : (
+              <>
+                <List className="h-4 w-4 text-[#F3C64F]" />
+                {t(locale, 'listViewLabel')}
+              </>
+            )}
+          </button>
         </div>
       </section>
 
-      {/* Simplified Search, Sort & Single Prominent Filters Trigger */}
+      {/* Search, Sort & Filter Trigger */}
       <section className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-4 h-4 w-4 -translate-y-1/2 text-[#647069]" />
@@ -537,15 +626,25 @@ export function DiscoverPage() {
                 ? 'बेकरी, कैफे, इलाका या आइटम खोजें...'
                 : 'Search bakeries, stores, localities, or items...'
             }
-            className="w-full rounded-2xl border border-[#DFD7C8] bg-white py-3 pr-4 pl-11 text-sm text-[#18221D] shadow-xs placeholder:text-[#7C8780] focus:border-[#0B5D3B] focus:outline-none"
+            className="w-full rounded-2xl border border-[#DFD7C8] bg-white py-3 pr-9 pl-11 text-base text-[#18221D] shadow-xs placeholder:text-[#7C8780] focus:border-[#0B5D3B] focus:outline-none sm:text-sm"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              aria-label="Clear search"
+              className="absolute top-1/2 right-3 -translate-y-1/2 rounded-full p-1 text-stone-400 hover:bg-stone-100 hover:text-stone-700"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={openFilterSheet}
-            className={`inline-flex items-center gap-2 rounded-2xl border px-4 py-3 text-xs font-extrabold shadow-xs transition ${
+            className={`inline-flex min-h-11 items-center gap-2 rounded-2xl border px-4 py-2.5 text-xs font-extrabold shadow-xs transition ${
               activeFilterCount > 0
                 ? 'border-[#0B5D3B] bg-[#0B5D3B] text-white'
                 : 'border-[#DFD7C8] bg-white text-[#18221D] hover:bg-[#FAF7F2]'
@@ -564,7 +663,7 @@ export function DiscoverPage() {
             aria-label="Sort stores"
             value={sort}
             onChange={(e) => setSort(e.target.value)}
-            className="rounded-2xl border border-[#DFD7C8] bg-white px-3.5 py-3 text-xs font-bold text-[#18221D] shadow-xs"
+            className="min-h-11 rounded-2xl border border-[#DFD7C8] bg-white px-3.5 py-2.5 text-xs font-bold text-[#18221D] shadow-xs"
           >
             <option value="distance">{locale === 'hi' ? 'सबसे नज़दीकी' : 'Nearest'}</option>
             <option value="rating">{locale === 'hi' ? 'उच्च रेटिंग' : 'Top rated'}</option>
@@ -576,7 +675,7 @@ export function DiscoverPage() {
             <button
               type="button"
               onClick={clearAllFilters}
-              className="rounded-2xl border border-[#DFD7C8] bg-white px-3 py-3 text-xs font-bold text-[#0B5D3B] hover:bg-emerald-50"
+              className="min-h-11 rounded-2xl border border-[#DFD7C8] bg-white px-3.5 py-2.5 text-xs font-bold text-[#0B5D3B] hover:bg-emerald-50"
             >
               {locale === 'hi' ? 'हटाएं' : 'Clear'}
             </button>
@@ -585,22 +684,50 @@ export function DiscoverPage() {
       </section>
 
       {error && (
-        <div className="rounded-2xl border border-red-200 bg-red-50 p-4 text-xs font-semibold text-red-900">
-          {error}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-red-200 bg-red-50 p-4 text-xs font-semibold text-red-900">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void loadStores()}
+            className="inline-flex items-center gap-1 rounded-xl bg-white px-3 py-1.5 font-bold text-red-800 hover:bg-red-100"
+          >
+            <RefreshCw className="h-3 w-3" /> Retry
+          </button>
         </div>
       )}
 
-      {/* Favorite Stores Strip */}
+      {/* Compact Favorite Stores Quick-Access Strip (avoids duplicating full store cards above feed) */}
       {!loading && favoriteStores.length > 0 && viewMode === 'list' && (
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="flex items-center gap-2 text-base font-extrabold text-[#18221D]">
-              <BellRing className="h-4 w-4 text-[#0B5D3B]" />
-              {t(locale, 'favouritesHeading')}
-            </h2>
-          </div>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {favoriteStores.map(renderStoreCard)}
+        <section className="space-y-2">
+          <h2 className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-[#0B5D3B]">
+            <BellRing className="h-3.5 w-3.5" />
+            {t(locale, 'favouritesHeading')}
+          </h2>
+          <div className="flex gap-2.5 overflow-x-auto pb-1">
+            {favoriteStores.map((fs) => (
+              <Link
+                key={fs.locationId}
+                to={`/stores/${fs.locationId}`}
+                className="flex shrink-0 items-center gap-2.5 rounded-2xl border border-[#E6DFD1] bg-white px-3 py-2 shadow-xs transition hover:border-[#0B5D3B]"
+              >
+                <img
+                  src={fs.logoUrl || fs.coverImageUrl || '/assets/food-bakery.svg'}
+                  alt={fs.businessName}
+                  onError={(e) => {
+                    (e.currentTarget as HTMLImageElement).src = '/assets/food-bakery.svg';
+                  }}
+                  className="h-8 w-8 rounded-xl border border-[#E6DFD1] object-cover"
+                />
+                <div className="min-w-0">
+                  <div className="max-w-[140px] truncate text-xs font-extrabold text-[#18221D]">
+                    {fs.businessName}
+                  </div>
+                  <div className="text-[11px] font-semibold text-[#0B5D3B]">
+                    {fs.activeListingCount} offer{fs.activeListingCount === 1 ? '' : 's'}
+                  </div>
+                </div>
+              </Link>
+            ))}
           </div>
         </section>
       )}
@@ -621,6 +748,7 @@ export function DiscoverPage() {
           centerLat={coords.lat}
           centerLng={coords.lng}
           locale={locale}
+          onClearFilters={activeFilterCount > 0 ? clearAllFilters : undefined}
         />
       ) : stores.length === 0 ? (
         <div className="rounded-3xl border border-dashed border-[#D8D0C2] bg-white p-10 text-center">
@@ -640,14 +768,14 @@ export function DiscoverPage() {
               <button
                 type="button"
                 onClick={clearAllFilters}
-                className="rounded-full bg-[#0B5D3B] px-4 py-2 text-xs font-bold text-white"
+                className="rounded-full bg-[#0B5D3B] px-5 py-2.5 text-xs font-bold text-white"
               >
                 Clear Filters
               </button>
             )}
             <Link
               to="/account/location"
-              className="rounded-full border border-[#D8D0C2] bg-[#FAF7F2] px-4 py-2 text-xs font-bold text-[#18221D]"
+              className="rounded-full border border-[#D8D0C2] bg-[#FAF7F2] px-5 py-2.5 text-xs font-bold text-[#18221D]"
             >
               Change Location
             </Link>
@@ -670,7 +798,12 @@ export function DiscoverPage() {
 
       {/* Responsive Filter Modal: Mobile Bottom Sheet / Desktop Right Drawer */}
       {filtersOpen && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 md:items-stretch md:justify-end">
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 md:items-stretch md:justify-end"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="discover-filters-title"
+        >
           <div
             className="fixed inset-0"
             onClick={() => setFiltersOpen(false)}
@@ -678,7 +811,7 @@ export function DiscoverPage() {
           <div className="relative z-10 flex max-h-[88vh] w-full flex-col rounded-t-3xl bg-[#F6F1E7] shadow-2xl md:h-full md:max-h-none md:max-w-md md:rounded-t-none md:rounded-l-3xl">
             <div className="flex items-center justify-between border-b border-[#E4DDD0] bg-white px-5 py-4 md:rounded-tl-3xl">
               <div>
-                <h3 className="text-base font-extrabold text-[#18221D]">
+                <h3 id="discover-filters-title" className="text-base font-extrabold text-[#18221D]">
                   {locale === 'hi' ? 'स्टोर और आइटम फ़िल्टर' : 'Filter Stores & Food'}
                 </h3>
                 <p className="text-xs text-stone-500">
@@ -696,14 +829,13 @@ export function DiscoverPage() {
             </div>
 
             <div className="flex-1 space-y-5 overflow-y-auto p-5 text-xs">
-              {/* Category */}
               <div>
                 <div className="font-extrabold text-[#18221D]">Category</div>
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   <button
                     type="button"
                     onClick={() => setDraftCategory('')}
-                    className={`rounded-full px-3 py-1.5 font-bold ${
+                    className={`rounded-full px-3 py-2 font-bold ${
                       draftCategory === ''
                         ? 'bg-[#0B5D3B] text-white'
                         : 'border border-[#D8D0C2] bg-white text-stone-700'
@@ -716,7 +848,7 @@ export function DiscoverPage() {
                       key={c}
                       type="button"
                       onClick={() => setDraftCategory(c)}
-                      className={`rounded-full px-3 py-1.5 font-bold ${
+                      className={`rounded-full px-3 py-2 font-bold ${
                         draftCategory === c
                           ? 'bg-[#0B5D3B] text-white'
                           : 'border border-[#D8D0C2] bg-white text-stone-700'
@@ -728,14 +860,13 @@ export function DiscoverPage() {
                 </div>
               </div>
 
-              {/* Dietary Classification */}
               <div>
                 <div className="font-extrabold text-[#18221D]">Veg / Egg / Non-Veg</div>
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   <button
                     type="button"
                     onClick={() => setDraftDietaryType('')}
-                    className={`rounded-full px-3 py-1.5 font-bold ${
+                    className={`rounded-full px-3 py-2 font-bold ${
                       draftDietaryType === ''
                         ? 'bg-[#0B5D3B] text-white'
                         : 'border border-[#D8D0C2] bg-white text-stone-700'
@@ -748,7 +879,7 @@ export function DiscoverPage() {
                       key={dt}
                       type="button"
                       onClick={() => setDraftDietaryType(dt)}
-                      className={`rounded-full px-3 py-1.5 font-bold ${
+                      className={`rounded-full px-3 py-2 font-bold ${
                         draftDietaryType === dt
                           ? 'bg-[#0B5D3B] text-white'
                           : 'border border-[#D8D0C2] bg-white text-stone-700'
@@ -760,7 +891,6 @@ export function DiscoverPage() {
                 </div>
               </div>
 
-              {/* Exclude Allergens */}
               <div>
                 <div className="font-extrabold text-[#18221D]">Exclude Allergens</div>
                 <div className="mt-2 flex flex-wrap gap-1.5">
@@ -771,7 +901,7 @@ export function DiscoverPage() {
                         key={a}
                         type="button"
                         onClick={() => toggleDraftAllergen(a)}
-                        className={`rounded-full px-3 py-1.5 font-bold ${
+                        className={`rounded-full px-3 py-2 font-bold ${
                           active
                             ? 'bg-amber-600 text-white'
                             : 'border border-[#D8D0C2] bg-white text-stone-700'
@@ -784,7 +914,6 @@ export function DiscoverPage() {
                 </div>
               </div>
 
-              {/* Price Range */}
               <div>
                 <div className="font-extrabold text-[#18221D]">Price Range</div>
                 <div className="mt-2 flex flex-wrap gap-1.5">
@@ -793,7 +922,7 @@ export function DiscoverPage() {
                       key={String(opt.value)}
                       type="button"
                       onClick={() => setDraftMaxPricePaise(opt.value)}
-                      className={`rounded-full px-3 py-1.5 font-bold ${
+                      className={`rounded-full px-3 py-2 font-bold ${
                         draftMaxPricePaise === opt.value
                           ? 'bg-[#0B5D3B] text-white'
                           : 'border border-[#D8D0C2] bg-white text-stone-700'
@@ -805,7 +934,6 @@ export function DiscoverPage() {
                 </div>
               </div>
 
-              {/* Pickup Timing */}
               <div>
                 <div className="font-extrabold text-[#18221D]">Pickup Timing</div>
                 <div className="mt-2 flex flex-wrap gap-1.5">
@@ -814,7 +942,7 @@ export function DiscoverPage() {
                       key={String(opt.value)}
                       type="button"
                       onClick={() => setDraftPickupHours(opt.value)}
-                      className={`rounded-full px-3 py-1.5 font-bold ${
+                      className={`rounded-full px-3 py-2 font-bold ${
                         draftPickupHours === opt.value
                           ? 'bg-[#0B5D3B] text-white'
                           : 'border border-[#D8D0C2] bg-white text-stone-700'
@@ -826,7 +954,6 @@ export function DiscoverPage() {
                 </div>
               </div>
 
-              {/* Distance Radius */}
               <div>
                 <div className="font-extrabold text-[#18221D]">Maximum Distance</div>
                 <div className="mt-2 flex flex-wrap gap-1.5">
@@ -835,7 +962,7 @@ export function DiscoverPage() {
                       key={km}
                       type="button"
                       onClick={() => setDraftRadiusKm(km)}
-                      className={`rounded-full px-3 py-1.5 font-bold ${
+                      className={`rounded-full px-3 py-2 font-bold ${
                         draftRadiusKm === km
                           ? 'bg-[#0B5D3B] text-white'
                           : 'border border-[#D8D0C2] bg-white text-stone-700'
@@ -848,18 +975,18 @@ export function DiscoverPage() {
               </div>
             </div>
 
-            <div className="flex items-center gap-3 border-t border-[#E4DDD0] bg-white px-5 py-4">
+            <div className="flex items-center gap-3 border-t border-[#E4DDD0] bg-white px-5 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
               <button
                 type="button"
-                onClick={clearAllFilters}
-                className="rounded-xl border border-[#D8D0C2] px-4 py-2.5 text-xs font-bold text-[#18221D]"
+                onClick={clearDraftFilters}
+                className="rounded-xl border border-[#D8D0C2] px-4 py-3 text-xs font-bold text-[#18221D]"
               >
-                Clear All
+                Reset
               </button>
               <button
                 type="button"
                 onClick={applyFilterSheet}
-                className="flex-1 rounded-xl bg-[#0B5D3B] py-2.5 text-xs font-extrabold text-white hover:bg-[#08452B]"
+                className="flex-1 rounded-xl bg-[#0B5D3B] py-3 text-xs font-extrabold text-white hover:bg-[#08452B]"
               >
                 Show Matching Stores
               </button>

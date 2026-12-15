@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SupportedLocale } from '@dezzlr/shared';
 import { t } from '../i18n/translations';
@@ -18,11 +18,13 @@ interface VerifyOtpResponse {
 export function PhoneVerificationGate({
   initialPhone,
   locale,
+  submitLabel,
   onVerified,
   onCancel,
 }: {
   initialPhone?: string | null;
   locale: SupportedLocale;
+  submitLabel?: string;
   onVerified: (verifiedPhone: string) => Promise<void> | void;
   onCancel?: () => void;
 }) {
@@ -31,9 +33,19 @@ export function PhoneVerificationGate({
   const [sentPhone, setSentPhone] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [verifying, setVerifying] = useState(false);
+  const [resendCooldownSec, setResendCooldownSec] = useState(0);
   const [error, setError] = useState('');
 
+  useEffect(() => {
+    if (resendCooldownSec <= 0) return undefined;
+    const id = setInterval(() => {
+      setResendCooldownSec((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [resendCooldownSec]);
+
   const handleRequestOtp = async () => {
+    if (sending || resendCooldownSec > 0) return;
     setSending(true);
     setError('');
     try {
@@ -43,6 +55,7 @@ export function PhoneVerificationGate({
       });
       setSentPhone(res.phone);
       setPhone(res.phone);
+      setResendCooldownSec(30);
     } catch (err) {
       setError(err instanceof MobileApiError ? err.message : 'Unable to send OTP');
     } finally {
@@ -126,11 +139,20 @@ export function PhoneVerificationGate({
           />
           <View style={styles.row}>
             <Pressable
-              disabled={sending}
+              disabled={sending || resendCooldownSec > 0}
               onPress={() => void handleRequestOtp()}
-              style={styles.secondaryBtn}
+              style={[
+                styles.secondaryBtn,
+                (sending || resendCooldownSec > 0) && styles.disabledBtn,
+              ]}
             >
-              <Text style={styles.secondaryText}>{t(locale, 'resendOtp')}</Text>
+              <Text style={styles.secondaryText}>
+                {sending
+                  ? t(locale, 'sendingOtp')
+                  : resendCooldownSec > 0
+                    ? `${t(locale, 'resendOtp')} (${resendCooldownSec}s)`
+                    : t(locale, 'resendOtp')}
+              </Text>
             </Pressable>
             <Pressable
               disabled={verifying || otp.length !== 6}
@@ -142,7 +164,9 @@ export function PhoneVerificationGate({
               ]}
             >
               <Text style={styles.primaryText}>
-                {verifying ? t(locale, 'verifyingOtp') : t(locale, 'verifyAndRetryReserve')}
+                {verifying
+                  ? t(locale, 'verifyingOtp')
+                  : (submitLabel ?? t(locale, 'verifyAndRetryReserve'))}
               </Text>
             </Pressable>
           </View>

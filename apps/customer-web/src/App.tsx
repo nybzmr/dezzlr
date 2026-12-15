@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import {
   Clock,
   Leaf,
@@ -11,9 +12,11 @@ import {
   DEFAULT_RESERVATION_FEE_CONFIG,
   formatInr,
 } from '@dezzlr/shared';
+import { ToastProvider } from '@dezzlr/shared-ui';
 import {
   BrowserRouter,
   Link,
+  Navigate,
   NavLink,
   Route,
   Routes,
@@ -39,6 +42,14 @@ import { OrdersPage } from './pages/OrdersPage';
 import { ProductDetailPage } from './pages/ProductDetailPage';
 import { StoreDetailPage } from './pages/StoreDetailPage';
 
+function ScrollToTop() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [pathname]);
+  return null;
+}
+
 function FloatingBasketBar() {
   const location = useLocation();
   const { cart, publicConfig } = useAuthCart();
@@ -63,7 +74,7 @@ function FloatingBasketBar() {
   );
 
   return (
-    <div className="fixed right-4 bottom-20 left-4 z-30 mx-auto max-w-md md:bottom-5 md:left-auto md:right-6 md:w-96">
+    <div className="fixed right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-4 z-30 mx-auto max-w-md md:right-6 md:bottom-5 md:left-auto md:w-96">
       <Link
         to="/checkout"
         className="flex items-center justify-between gap-3 rounded-2xl border border-[#F3C64F]/40 bg-[#0B5D3B] px-4 py-3 text-white shadow-lg transition hover:bg-[#08452B]"
@@ -85,14 +96,23 @@ function FloatingBasketBar() {
 }
 
 function Shell() {
+  const location = useLocation();
   const {
     session,
     bootstrapping,
     locale,
     setLocale,
     coords,
+    cart,
     unreadNotificationsCount,
   } = useAuthCart();
+
+  const basketVisible = Boolean(
+    cart &&
+      cart.items.length > 0 &&
+      !location.pathname.startsWith('/checkout') &&
+      !location.pathname.startsWith('/orders'),
+  );
 
   const mobileNavClass = ({ isActive }: { isActive: boolean }) =>
     `relative flex flex-1 flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-bold transition ${
@@ -224,7 +244,11 @@ function Shell() {
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-7xl pb-28 md:px-6 md:py-6 md:pb-16 lg:px-8">
+      <main
+        className={`mx-auto w-full max-w-7xl md:px-6 md:py-6 lg:px-8 ${
+          basketVisible ? 'pb-40 md:pb-24' : 'pb-24 md:pb-14'
+        }`}
+      >
         {bootstrapping ? (
           <div className="m-4 rounded-2xl border border-[#E6DFD1] bg-white p-8 text-center text-xs font-semibold text-[#5E6B63]">
             Restoring your Dezzlr session...
@@ -247,6 +271,7 @@ function Shell() {
             <Route path="/legal/privacy" element={<PrivacyPolicyPage />} />
             <Route path="/legal/terms" element={<TermsConditionsPage />} />
             <Route path="/legal/refunds" element={<RefundPolicyPage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         )}
       </main>
@@ -335,10 +360,13 @@ function Shell() {
 
 export function App() {
   return (
-    <AuthCartProvider>
-      <BrowserRouter>
-        <Shell />
-      </BrowserRouter>
-    </AuthCartProvider>
+    <ToastProvider>
+      <AuthCartProvider>
+        <BrowserRouter>
+          <ScrollToTop />
+          <Shell />
+        </BrowserRouter>
+      </AuthCartProvider>
+    </ToastProvider>
   );
 }

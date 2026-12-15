@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ALLERGENS,
   Allergen,
@@ -25,7 +25,7 @@ import {
   LISTING_TYPES,
   ListingType,
 } from '@dezzlr/shared';
-import { ConfirmDialog } from '@dezzlr/shared-ui';
+import { AsyncButton, CollapsibleSection, ConfirmDialog, useToast } from '@dezzlr/shared-ui';
 import {
   AlertCircle,
   ArrowLeft,
@@ -36,6 +36,7 @@ import {
   Lock,
   Pause,
   Play,
+  Rocket,
   RotateCcw,
   Save,
   Trash2,
@@ -108,6 +109,7 @@ export function ListingEditorPage({
   const { id } = useParams<{ id?: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const toast = useToast();
 
   const isCreateMode = !id || id === 'new';
   const initialProductId = searchParams.get('productId') ?? '';
@@ -120,10 +122,21 @@ export function ListingEditorPage({
   const [dedupNotice, setDedupNotice] = useState('');
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [safetyExpanded, setSafetyExpanded] = useState(false);
+  const errorBannerRef = useRef<HTMLDivElement | null>(null);
 
   const [products, setProducts] = useState<MerchantProductItem[]>([]);
   const [mediaLibrary, setMediaLibrary] = useState<MerchantMediaAsset[]>([]);
+  const [allListings, setAllListings] = useState<MerchantListingItem[]>([]);
   const [existingListing, setExistingListing] = useState<MerchantListingItem | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const idTimer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 15_000);
+    return () => window.clearInterval(idTimer);
+  }, []);
 
   // Create mode: Reuse existing product vs create new product
   const [creationMode, setCreationMode] = useState<'REUSE' | 'NEW'>(
@@ -171,6 +184,7 @@ export function ListingEditorPage({
   // Dialogs
   const [confirmWithdrawOpen, setConfirmWithdrawOpen] = useState(false);
   const [confirmArchiveOpen, setConfirmArchiveOpen] = useState(false);
+  const [dialogError, setDialogError] = useState('');
 
   const selectedLocation = useMemo(
     () => locations.find((l) => l.id === locationId) ?? locations[0] ?? null,
@@ -178,8 +192,8 @@ export function ListingEditorPage({
   );
 
   const quarterHourStartOptions = useMemo(
-    () => buildIstQuarterHourOptions(slotDateKey),
-    [slotDateKey],
+    () => buildIstQuarterHourOptions(slotDateKey, nowMs + 60_000),
+    [slotDateKey, nowMs],
   );
 
   const selectableStartOptions = useMemo(
@@ -258,18 +272,19 @@ export function ListingEditorPage({
     setLoading(true);
     setError('');
     try {
-      const [productRows, mediaRows, allListings] = await Promise.all([
+      const [productRows, mediaRows, listingRows] = await Promise.all([
         apiFetch<MerchantProductItem[]>('/merchant/products?includeArchived=false'),
         apiFetch<MerchantMediaAsset[]>('/merchant/media?purpose=PRODUCT_IMAGE').catch(() => []),
-        !isCreateMode || initialReuseListingId
-          ? apiFetch<MerchantListingItem[]>('/merchant/listings?includeArchived=true')
-          : Promise.resolve<MerchantListingItem[]>([]),
+        apiFetch<MerchantListingItem[]>('/merchant/listings?includeArchived=true').catch(
+          () => [],
+        ),
       ]);
       setProducts(productRows);
       setMediaLibrary(mediaRows);
+      setAllListings(listingRows);
 
       if (!isCreateMode && id) {
-        const found = allListings.find((l) => l.id === id);
+        const found = listingRows.find((l) => l.id === id);
         if (!found) {
           setError('Listing not found for this merchant.');
           setExistingListing(null);
@@ -298,7 +313,7 @@ export function ListingEditorPage({
       }
 
       if (initialReuseListingId) {
-        const source = allListings.find((l) => l.id === initialReuseListingId);
+        const source = listingRows.find((l) => l.id === initialReuseListingId);
         if (source) {
           applyProductFields(source);
           setLocationId(source.locationId);
@@ -387,7 +402,9 @@ export function ListingEditorPage({
       );
       setMediaLibrary(refreshed);
     } catch (err: any) {
-      setError(err?.message || 'Image upload failed. Please upload a JPEG, PNG, or WebP under 5 MB.');
+      const text = err?.message || 'Image upload failed. Please upload a JPEG, PNG, or WebP under 5 MB.';
+      setError(text);
+      toast.error(text);
     } finally {
       setUploadingImage(false);
     }
@@ -408,25 +425,155 @@ export function ListingEditorPage({
     };
   }, [selectableStartOptions, selectedSlotStartTime, endTimeOptions, selectedDurationMinutes]);
 
+  const conflictingListing = useMemo(() => {
+    const checkWindow =
+      isCreateMode || slotChangeEnabled
+        ? selectedSlotWindow
+        : existingListing
+          ? {
+              pickupStart: existingListing.pickupStart,
+              pickupEnd: existingListing.pickupEnd,
+            }
+          : null;
+    if (!checkWindow || !locationId) return null;
+
+    const startMs = Date.parse(checkWindow.pickupStart);
+    const endMs = Date.parse(checkWindow.pickupEnd);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return null;
+
+    const normTitle = title.trim().toLowerCase();
+    const matchProductId =
+      creationMode === 'REUSE'
+        ? selectedProductId
+        : existingListing?.productId ?? '';
+
+    return (
+      allListings.find((l) => {
+        if (l.archivedAt) return false;
+        if (!['DRAFT', 'ACTIVE', 'PAUSED', 'SOLD_OUT'].includes(l.status)) {
+          return false;
+        }
+        if (existingListing && l.id === existingListing.id) return false;
+        if (initialReuseListingId && l.id === initialReuseListingId) return false;
+        if (l.locationId !== locationId) return false;
+
+        const sameProduct =
+          (matchProductId && l.productId === matchProductId) ||
+          (normTitle.length >= 3 && l.title.trim().toLowerCase() === normTitle);
+        if (!sameProduct) return false;
+
+        const otherStartMs = Date.parse(l.pickupStart);
+        const otherEndMs = Date.parse(l.pickupEnd);
+        if (!Number.isFinite(otherStartMs) || !Number.isFinite(otherEndMs)) return false;
+        if (otherEndMs <= nowMs) return false;
+
+        return otherStartMs < endMs && otherEndMs > startMs;
+      }) ?? null
+    );
+  }, [
+    allListings,
+    isCreateMode,
+    slotChangeEnabled,
+    selectedSlotWindow,
+    existingListing,
+    locationId,
+    title,
+    creationMode,
+    selectedProductId,
+    initialReuseListingId,
+    nowMs,
+  ]);
+
+  const showValidationError = (message: string, focusId?: string) => {
+    setError(message);
+    toast.error(message);
+    requestAnimationFrame(() => {
+      if (focusId) {
+        const el = document.getElementById(focusId);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          if ('focus' in el && typeof (el as HTMLElement).focus === 'function') {
+            (el as HTMLElement).focus();
+          }
+          return;
+        }
+      }
+      errorBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  };
+
+  const validateProductAndPricing = (minQty: number): boolean => {
+    const cleanTitle = title.trim();
+    const cleanDesc = description.trim();
+    const cleanStorage = storageInstructions.trim();
+    const cleanCollect = collectionInstructions.trim();
+
+    if (isCreateMode && !locationId) {
+      showValidationError('Select a store location first.', 'listing-location-select');
+      return false;
+    }
+    if (isCreateMode && creationMode === 'REUSE' && !selectedProductId) {
+      showValidationError('Choose a saved product or switch to Create New Product.', 'listing-saved-product');
+      return false;
+    }
+    if (cleanTitle.length < 3 || cleanTitle.length > 120) {
+      showValidationError('Product name must be between 3 and 120 characters.', 'listing-title-input');
+      return false;
+    }
+    if (cleanDesc.length < 10 || cleanDesc.length > 800) {
+      showValidationError('Description must be at least 10 characters so customers know what is included.', 'listing-description-input');
+      return false;
+    }
+    if (cleanStorage.length < 5 || cleanStorage.length > 300) {
+      setSafetyExpanded(true);
+      showValidationError('Storage instructions must be between 5 and 300 characters.', 'listing-storage-input');
+      return false;
+    }
+    if (cleanCollect.length < 5 || cleanCollect.length > 300) {
+      setSafetyExpanded(true);
+      showValidationError('Counter collection instructions must be between 5 and 300 characters.', 'listing-collection-input');
+      return false;
+    }
+    if (!Number.isFinite(originalRupees) || originalRupees < 11 || originalRupees > 10000) {
+      showValidationError('Original price must be between ₹11 and ₹10,000.', 'listing-original-price');
+      return false;
+    }
+    if (!Number.isFinite(discountedRupees) || discountedRupees < 10 || discountedRupees >= originalRupees) {
+      showValidationError('Selling price must be at least ₹10 and strictly lower than original price.', 'listing-selling-price');
+      return false;
+    }
+    if (!Number.isInteger(totalQty) || totalQty < minQty || totalQty > 1000) {
+      showValidationError(`Total quantity must be a whole number of at least ${minQty}.`, 'listing-total-qty');
+      return false;
+    }
+    if (!Number.isInteger(maxPerOrder) || maxPerOrder < 1 || maxPerOrder > 20) {
+      showValidationError('Max per order must be between 1 and 20.', 'listing-max-order');
+      return false;
+    }
+    return true;
+  };
+
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving || uploadingImage) return;
     setError('');
     setSuccess('');
 
-    if (!locationId) {
-      setError('Select a store location first.');
+    if (!validateProductAndPricing(1)) return;
+    const freshNowMs = Date.now();
+    setNowMs(freshNowMs);
+    if (!selectedSlotWindow || Date.parse(selectedSlotWindow.pickupStart) <= freshNowMs) {
+      showValidationError(
+        'Selected pickup start time is no longer in the future. Please pick the next available start time.',
+        'listing-slot-start',
+      );
       return;
     }
-    if (!selectedSlotWindow || !selectedSlotWindow.isFuture) {
-      setError('Choose a valid future start and end time in 15-minute intervals.');
-      return;
-    }
-    if (discountedRupees >= originalRupees) {
-      setError('Selling price must be strictly lower than original price.');
-      return;
-    }
-    if (creationMode === 'REUSE' && !selectedProductId) {
-      setError('Choose a saved product or switch to Create New Product.');
+    if (conflictingListing) {
+      showValidationError(
+        `"${conflictingListing.title}" already has an active or draft listing for this pickup window at this counter. Edit the existing listing or choose a non-overlapping slot.`,
+        'listing-slot-conflict',
+      );
       return;
     }
 
@@ -438,6 +585,11 @@ export function ListingEditorPage({
         Math.min(Date.now() - 5 * 60_000, pickupStartMs - 15 * 60_000),
       ).toISOString();
       const bestBefore = new Date(pickupEndMs + 2 * 3600_000).toISOString();
+      const flashMsg = isRepublishMode
+        ? `"${title.trim()}" is back live for the new pickup window.`
+        : publishImmediately && verificationStatus === 'VERIFIED'
+          ? `"${title.trim()}" published live.`
+          : `"${title.trim()}" saved as draft.`;
 
       if (creationMode === 'REUSE' && selectedProductId) {
         if (updateSavedProductTemplate) {
@@ -481,13 +633,7 @@ export function ListingEditorPage({
         });
         navigate('/listings', {
           replace: true,
-          state: {
-            flash: isRepublishMode
-              ? `"${title.trim()}" is back live for the new pickup window.`
-              : publishImmediately && verificationStatus === 'VERIFIED'
-                ? `"${title.trim()}" published live.`
-                : `"${title.trim()}" saved as draft.`,
-          },
+          state: { flash: flashMsg },
         });
         return;
       }
@@ -524,16 +670,10 @@ export function ListingEditorPage({
       });
       navigate('/listings', {
         replace: true,
-        state: {
-          flash: isRepublishMode
-            ? `"${title.trim()}" is back live for the new pickup window.`
-            : publishImmediately && verificationStatus === 'VERIFIED'
-              ? `"${title.trim()}" published live.`
-              : `"${title.trim()}" saved as draft.`,
-        },
+        state: { flash: flashMsg },
       });
     } catch (err: any) {
-      setError(err?.message || 'Unable to publish listing right now.');
+      showValidationError(err?.message || 'Unable to publish listing right now.');
     } finally {
       setSaving(false);
     }
@@ -541,19 +681,12 @@ export function ListingEditorPage({
 
   const handleEditSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!existingListing) return;
+    if (!existingListing || saving || uploadingImage) return;
     setError('');
     setSuccess('');
 
-    if (discountedRupees >= originalRupees) {
-      setError('Selling price must be strictly lower than original price.');
-      return;
-    }
-    const minQty = existingListing.reservedQty + existingListing.collectedQty;
-    if (totalQty < minQty) {
-      setError(`Total quantity must be at least ${minQty} to cover reserved and collected orders.`);
-      return;
-    }
+    const minQty = Math.max(1, existingListing.reservedQty + existingListing.collectedQty);
+    if (!validateProductAndPricing(minQty)) return;
 
     setSaving(true);
     try {
@@ -579,11 +712,29 @@ export function ListingEditorPage({
         payload.dietaryTags = dietaryTags;
       }
 
-      if (slotChangeEnabled && selectedSlotWindow && selectedSlotWindow.isFuture) {
+      if (slotChangeEnabled && selectedSlotWindow) {
+        const freshNowMs = Date.now();
+        setNowMs(freshNowMs);
+        if (Date.parse(selectedSlotWindow.pickupStart) <= freshNowMs) {
+          showValidationError(
+            'Selected pickup start time is no longer in the future. Please choose a later slot.',
+            'listing-slot-start',
+          );
+          setSaving(false);
+          return;
+        }
         const pickupEndMs = Date.parse(selectedSlotWindow.pickupEnd);
         payload.pickupStart = selectedSlotWindow.pickupStart;
         payload.pickupEnd = selectedSlotWindow.pickupEnd;
         payload.bestBefore = new Date(pickupEndMs + 2 * 3600_000).toISOString();
+      }
+      if (conflictingListing) {
+        showValidationError(
+          `"${conflictingListing.title}" already has an overlapping listing at this counter. Choose another slot instead of duplicating.`,
+          'listing-slot-conflict',
+        );
+        setSaving(false);
+        return;
       }
 
       await apiFetch(`/merchant/listings/${existingListing.id}`, {
@@ -610,20 +761,24 @@ export function ListingEditorPage({
         });
       }
 
+      const flashMsg = `"${title.trim()}" changes saved.`;
       navigate('/listings', {
         replace: true,
-        state: { flash: `"${title.trim()}" changes saved.` },
+        state: { flash: flashMsg },
       });
     } catch (err: any) {
-      setError(err?.message || 'Unable to save changes to this listing.');
+      showValidationError(err?.message || 'Unable to save changes to this listing.');
     } finally {
       setSaving(false);
     }
   };
 
-  const handleLifecycleAction = async (action: 'pause' | 'resume' | 'withdraw' | 'archive') => {
-    if (!existingListing) return;
+  const handleLifecycleAction = async (
+    action: 'publish' | 'pause' | 'resume' | 'withdraw' | 'archive',
+  ) => {
+    if (!existingListing || saving) return;
     setSaving(true);
+    setDialogError('');
     setError('');
     setSuccess('');
     try {
@@ -633,19 +788,27 @@ export function ListingEditorPage({
       setConfirmWithdrawOpen(false);
       setConfirmArchiveOpen(false);
       if (action === 'archive') {
-        navigate('/listings');
+        const msgText = `"${existingListing.title}" archived.`;
+        toast.success(msgText);
+        navigate('/listings', { replace: true, state: { flash: msgText } });
         return;
       }
-      setSuccess(
-        action === 'pause'
-          ? 'Listing paused.'
-          : action === 'resume'
-            ? 'Listing resumed.'
-            : 'Listing withdrawn.',
-      );
+      const msgText =
+        action === 'publish'
+          ? 'Listing published live.'
+          : action === 'pause'
+            ? 'Listing paused.'
+            : action === 'resume'
+              ? 'Listing resumed live.'
+              : 'Listing withdrawn.';
+      setSuccess(msgText);
+      toast.success(msgText);
       await loadEditorData();
     } catch (err: any) {
-      setError(err?.message || `Could not ${action} listing.`);
+      const text = err?.message || `Could not ${action} listing.`;
+      setDialogError(text);
+      setError(text);
+      toast.error(text);
     } finally {
       setSaving(false);
     }
@@ -684,14 +847,14 @@ export function ListingEditorPage({
           <div>
             <h1 className="text-xl font-extrabold tracking-tight text-[#18221D]">
               {isRepublishMode
-                ? 'Republish Expired Listing'
+                ? 'Schedule New Batch'
                 : isCreateMode
                   ? 'Create Surplus Listing'
                   : existingListing?.title ?? 'Manage Listing'}
             </h1>
             <p className="text-xs text-stone-600">
               {isRepublishMode
-                ? 'Brings your existing expired listing back live for a new pickup window (without duplicating cards).'
+                ? 'Creates a new offer from this past batch for an upcoming pickup window.'
                 : isCreateMode
                   ? 'Reuse a saved product or create a new item and set any start and end time in 15-minute intervals.'
                   : 'Update stock, price, or product details while protecting confirmed customer reservations.'}
@@ -701,33 +864,48 @@ export function ListingEditorPage({
 
         {!isCreateMode && existingListing && !isExpiredOrArchivedEdit && (
           <div className="flex flex-wrap items-center gap-2">
-            {existingListing.status !== 'DRAFT' && existingListing.status !== 'MODERATED_BLOCKED' && (
-              <button
+            {existingListing.status === 'DRAFT' && verificationStatus === 'VERIFIED' && (
+              <AsyncButton
                 type="button"
-                disabled={saving}
+                busy={saving}
+                busyLabel="Publishing..."
+                icon={<Rocket className="h-3.5 w-3.5" />}
+                onClick={() => void handleLifecycleAction('publish')}
+                className="rounded-xl bg-[#0B5D3B] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#08452B]"
+              >
+                Publish Live
+              </AsyncButton>
+            )}
+            {existingListing.status !== 'DRAFT' && existingListing.status !== 'MODERATED_BLOCKED' && (
+              <AsyncButton
+                type="button"
+                busy={saving}
+                busyLabel={existingListing.status === 'PAUSED' ? 'Resuming...' : 'Pausing...'}
+                icon={
+                  existingListing.status === 'PAUSED' ? (
+                    <Play className="h-3.5 w-3.5 text-[#0B5D3B]" />
+                  ) : (
+                    <Pause className="h-3.5 w-3.5 text-amber-700" />
+                  )
+                }
                 onClick={() =>
                   void handleLifecycleAction(
                     existingListing.status === 'PAUSED' ? 'resume' : 'pause',
                   )
                 }
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8D0C2] bg-white px-3.5 py-2 text-xs font-bold text-[#18221D] hover:bg-stone-50"
+                className="rounded-xl border border-[#D8D0C2] bg-white px-3.5 py-2 text-xs font-bold text-[#18221D] hover:bg-stone-50"
               >
-                {existingListing.status === 'PAUSED' ? (
-                  <>
-                    <Play className="h-3.5 w-3.5 text-[#0B5D3B]" /> Resume Live
-                  </>
-                ) : (
-                  <>
-                    <Pause className="h-3.5 w-3.5 text-amber-700" /> Pause Listing
-                  </>
-                )}
-              </button>
+                {existingListing.status === 'PAUSED' ? 'Resume Live' : 'Pause Listing'}
+              </AsyncButton>
             )}
             <button
               type="button"
               disabled={saving}
-              onClick={() => setConfirmWithdrawOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-white px-3.5 py-2 text-xs font-bold text-red-700 hover:bg-red-50"
+              onClick={() => {
+                setDialogError('');
+                setConfirmWithdrawOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-white px-3.5 py-2 text-xs font-bold text-red-700 hover:bg-red-50 disabled:opacity-50"
             >
               <Trash2 className="h-3.5 w-3.5" /> Withdraw
             </button>
@@ -736,7 +914,11 @@ export function ListingEditorPage({
       </div>
 
       {error && (
-        <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-900">
+        <div
+          ref={errorBannerRef}
+          role="alert"
+          className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-900"
+        >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>{error}</span>
         </div>
@@ -801,13 +983,14 @@ export function ListingEditorPage({
             </div>
           </div>
 
-          <div className="mt-4 rounded-xl bg-[#FAF7F2] p-4 text-xs text-stone-700">
-            Expired listings stay locked to preserve historical customer orders and financial records. Use{' '}
-            <strong>Bring Live Again</strong> above to publish a fresh listing using the same saved product name and image in seconds.
+              <div className="mt-4 rounded-xl bg-[#FAF7F2] p-4 text-xs text-stone-700">
+            Finished pickup batches stay locked to preserve historical customer orders and financial records. Click{' '}
+            <strong>Schedule Again</strong> above to create a new offer using the same saved product name and image.
           </div>
         </div>
       ) : (
         <form
+          noValidate
           onSubmit={isCreateMode ? handleCreateSubmit : handleEditSave}
           className="grid grid-cols-1 gap-6 lg:grid-cols-12"
         >
@@ -816,7 +999,7 @@ export function ListingEditorPage({
             {isRepublishMode && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#CBE2D2] bg-[#EFF7F1] px-4 py-3 text-xs text-[#0B5D3B]">
                 <span>
-                  Updating & republishing expired listing for a new pickup window. Past orders remain intact.
+                  Scheduling a fresh pickup window using this saved batch’s product details. Past orders remain intact.
                 </span>
                 <Link
                   to="/listings/new"
@@ -885,6 +1068,7 @@ export function ListingEditorPage({
                     <label className="block text-xs font-bold text-[#18221D]">
                       Choose Saved Product
                       <select
+                        id="listing-saved-product"
                         value={selectedProductId}
                         onChange={(e) => handleSelectSavedProduct(e.target.value)}
                         className="mt-1.5 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2.5 text-xs font-semibold text-[#18221D]"
@@ -1013,6 +1197,7 @@ export function ListingEditorPage({
                   <label className="block text-xs font-bold text-[#18221D]">
                     Product Name
                     <input
+                      id="listing-title-input"
                       required
                       minLength={3}
                       maxLength={120}
@@ -1068,6 +1253,7 @@ export function ListingEditorPage({
                 <label className="block text-xs font-bold text-[#18221D]">
                   Description
                   <textarea
+                    id="listing-description-input"
                     required
                     minLength={10}
                     maxLength={800}
@@ -1162,80 +1348,92 @@ export function ListingEditorPage({
                   </div>
                 </div>
 
-                {/* Allergens & Dietary Tags */}
-                <div>
-                  <div className="flex items-center justify-between text-xs font-bold text-[#18221D]">
-                    <span>Allergens</span>
-                    {slotLockedByOrders && (
-                      <span className="text-[11px] font-medium text-amber-700">
-                        Locked while active orders exist
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {ALLERGENS.map((a) => (
-                      <button
-                        key={a}
-                        type="button"
-                        disabled={slotLockedByOrders}
-                        onClick={() => toggleAllergen(a)}
-                        className={`rounded-lg border px-2.5 py-1 text-xs font-semibold disabled:opacity-60 ${
-                          allergens.includes(a)
-                            ? 'border-amber-600 bg-amber-100 text-amber-950'
-                            : 'border-[#D8D0C2] bg-white text-stone-700'
-                        }`}
-                      >
-                        {formatAllergenLabel(a)}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                {/* Collapsible Food Safety, Allergens & Instructions */}
+                <CollapsibleSection
+                  title="Allergens, Dietary Labels & Storage Instructions"
+                  subtitle="Defaults pre-filled cleanly — expand to adjust allergens or instructions."
+                  badge={`${allergens.length} allergens`}
+                  open={safetyExpanded}
+                  onToggle={setSafetyExpanded}
+                >
+                  <div className="space-y-4">
+                    <div>
+                      <div className="flex items-center justify-between text-xs font-bold text-[#18221D]">
+                        <span>Allergens</span>
+                        {slotLockedByOrders && (
+                          <span className="text-[11px] font-medium text-amber-700">
+                            Locked while active orders exist
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {ALLERGENS.map((a) => (
+                          <button
+                            key={a}
+                            type="button"
+                            disabled={slotLockedByOrders}
+                            onClick={() => toggleAllergen(a)}
+                            className={`rounded-lg border px-2.5 py-1 text-xs font-semibold disabled:opacity-60 ${
+                              allergens.includes(a)
+                                ? 'border-amber-600 bg-amber-100 text-amber-950'
+                                : 'border-[#D8D0C2] bg-white text-stone-700'
+                            }`}
+                          >
+                            {formatAllergenLabel(a)}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
 
-                <div>
-                  <div className="text-xs font-bold text-[#18221D]">Dietary Labels</div>
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {DIETARY_TAGS.map((tag) => (
-                      <button
-                        key={tag}
-                        type="button"
-                        disabled={slotLockedByOrders}
-                        onClick={() => toggleDietaryTag(tag)}
-                        className={`rounded-lg border px-2.5 py-1 text-xs font-semibold disabled:opacity-60 ${
-                          dietaryTags.includes(tag)
-                            ? 'border-[#0B5D3B] bg-emerald-100 text-[#0B5D3B]'
-                            : 'border-[#D8D0C2] bg-white text-stone-700'
-                        }`}
-                      >
-                        {formatDietaryTagLabel(tag)}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                    <div>
+                      <div className="text-xs font-bold text-[#18221D]">Dietary Labels</div>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {DIETARY_TAGS.map((tag) => (
+                          <button
+                            key={tag}
+                            type="button"
+                            disabled={slotLockedByOrders}
+                            onClick={() => toggleDietaryTag(tag)}
+                            className={`rounded-lg border px-2.5 py-1 text-xs font-semibold disabled:opacity-60 ${
+                              dietaryTags.includes(tag)
+                                ? 'border-[#0B5D3B] bg-emerald-100 text-[#0B5D3B]'
+                                : 'border-[#D8D0C2] bg-white text-stone-700'
+                            }`}
+                          >
+                            {formatDietaryTagLabel(tag)}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label className="block text-xs font-bold text-[#18221D]">
-                    Storage Instructions
-                    <input
-                      required
-                      minLength={5}
-                      maxLength={300}
-                      value={storageInstructions}
-                      onChange={(e) => setStorageInstructions(e.target.value)}
-                      className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-xs font-medium"
-                    />
-                  </label>
-                  <label className="block text-xs font-bold text-[#18221D]">
-                    Counter Collection Instructions
-                    <input
-                      required
-                      minLength={5}
-                      maxLength={300}
-                      value={collectionInstructions}
-                      onChange={(e) => setCollectionInstructions(e.target.value)}
-                      className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-xs font-medium"
-                    />
-                  </label>
-                </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <label className="block text-xs font-bold text-[#18221D]">
+                        Storage Instructions
+                        <input
+                          id="listing-storage-input"
+                          required
+                          minLength={5}
+                          maxLength={300}
+                          value={storageInstructions}
+                          onChange={(e) => setStorageInstructions(e.target.value)}
+                          className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-xs font-medium"
+                        />
+                      </label>
+                      <label className="block text-xs font-bold text-[#18221D]">
+                        Counter Collection Instructions
+                        <input
+                          id="listing-collection-input"
+                          required
+                          minLength={5}
+                          maxLength={300}
+                          value={collectionInstructions}
+                          onChange={(e) => setCollectionInstructions(e.target.value)}
+                          className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-xs font-medium"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                </CollapsibleSection>
               </section>
             )}
 
@@ -1254,6 +1452,7 @@ export function ListingEditorPage({
                 <label className="block text-xs font-bold text-[#18221D]">
                   Store Location
                   <select
+                    id="listing-location-select"
                     disabled={!isCreateMode}
                     value={locationId}
                     onChange={(e) => setLocationId(e.target.value)}
@@ -1282,6 +1481,7 @@ export function ListingEditorPage({
                 <label className="block text-xs font-bold text-[#18221D]">
                   Selling Price (₹)
                   <input
+                    id="listing-selling-price"
                     type="number"
                     min={10}
                     max={10000}
@@ -1294,6 +1494,7 @@ export function ListingEditorPage({
                 <label className="block text-xs font-bold text-[#18221D]">
                   Original Price (₹)
                   <input
+                    id="listing-original-price"
                     type="number"
                     min={11}
                     max={10000}
@@ -1306,6 +1507,7 @@ export function ListingEditorPage({
                 <label className="block text-xs font-bold text-[#18221D]">
                   Total Quantity
                   <input
+                    id="listing-total-qty"
                     type="number"
                     min={existingListing ? Math.max(1, existingListing.reservedQty + existingListing.collectedQty) : 1}
                     max={1000}
@@ -1318,6 +1520,7 @@ export function ListingEditorPage({
                 <label className="block text-xs font-bold text-[#18221D]">
                   Max Per Order
                   <input
+                    id="listing-max-order"
                     type="number"
                     min={1}
                     max={20}
@@ -1411,6 +1614,7 @@ export function ListingEditorPage({
                         <label className="block text-xs font-bold text-[#18221D]">
                           Start Time (IST · 15-min steps)
                           <select
+                            id="listing-slot-start"
                             value={selectedSlotStartTime}
                             onChange={(e) => setSelectedSlotStartTime(e.target.value)}
                             className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-white px-3 py-2 text-xs font-bold text-[#18221D]"
@@ -1455,6 +1659,34 @@ export function ListingEditorPage({
                         </span>
                       </div>
                     )}
+
+                    {conflictingListing && (
+                      <div
+                        id="listing-slot-conflict"
+                        role="alert"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="font-extrabold">
+                            Duplicate slot detected for this counter
+                          </div>
+                          <p className="mt-0.5 text-[11px]">
+                            "{conflictingListing.title}" is already scheduled at{' '}
+                            {formatIstTimeRange(
+                              conflictingListing.pickupStart,
+                              conflictingListing.pickupEnd,
+                            )}
+                            . Update the existing listing instead of creating a duplicate, or choose another time/branch.
+                          </p>
+                        </div>
+                        <Link
+                          to={`/listings/${conflictingListing.id}`}
+                          className="shrink-0 rounded-lg bg-[#0B5D3B] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#08452B]"
+                        >
+                          Edit Existing Listing →
+                        </Link>
+                      </div>
+                    )}
                   </>
                 )}
               </div>
@@ -1471,31 +1703,50 @@ export function ListingEditorPage({
                 </label>
               )}
 
+              {error && (
+                <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-900">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-end gap-3 border-t border-stone-100 pt-4">
                 <Link
                   to="/listings"
-                  className="rounded-xl border border-[#D8D0C2] bg-white px-4 py-2.5 text-xs font-bold text-stone-700 hover:bg-stone-50"
+                  className={`rounded-xl border border-[#D8D0C2] bg-white px-4 py-2.5 text-xs font-bold text-stone-700 hover:bg-stone-50 ${
+                    saving ? 'pointer-events-none opacity-50' : ''
+                  }`}
                 >
                   Cancel
                 </Link>
-                <button
+                <AsyncButton
                   type="submit"
-                  disabled={saving}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0B5D3B] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#08452B] disabled:opacity-60"
-                >
-                  <Save className="h-4 w-4" />
-                  {saving
-                    ? 'Saving...'
-                    : isRepublishMode
+                  busy={saving}
+                  busyLabel={
+                    isRepublishMode
                       ? publishImmediately && verificationStatus === 'VERIFIED'
-                        ? 'Bring Listing Back Live'
-                        : 'Save Republished Draft'
+                        ? 'Republishing...'
+                        : 'Saving Draft...'
                       : isCreateMode
                         ? publishImmediately && verificationStatus === 'VERIFIED'
-                          ? 'Publish Listing'
-                          : 'Save Draft Listing'
-                        : 'Save Changes'}
-                </button>
+                          ? 'Publishing...'
+                          : 'Saving Draft...'
+                        : 'Saving Changes...'
+                  }
+                  disabled={uploadingImage}
+                  icon={<Save className="h-4 w-4" />}
+                  className="rounded-xl bg-[#0B5D3B] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#08452B]"
+                >
+                  {isRepublishMode
+                    ? publishImmediately && verificationStatus === 'VERIFIED'
+                      ? 'Publish New Slot'
+                      : 'Save Draft Listing'
+                    : isCreateMode
+                      ? publishImmediately && verificationStatus === 'VERIFIED'
+                        ? 'Publish Listing'
+                        : 'Save Draft Listing'
+                      : 'Save Changes'}
+                </AsyncButton>
               </div>
             </section>
           </div>
@@ -1603,8 +1854,12 @@ export function ListingEditorPage({
         cancelLabel="Cancel"
         tone="danger"
         busy={saving}
+        error={dialogError || undefined}
         onConfirm={() => void handleLifecycleAction('withdraw')}
-        onCancel={() => setConfirmWithdrawOpen(false)}
+        onCancel={() => {
+          setDialogError('');
+          setConfirmWithdrawOpen(false);
+        }}
       />
 
       <ConfirmDialog
@@ -1615,8 +1870,12 @@ export function ListingEditorPage({
         cancelLabel="Cancel"
         tone="primary"
         busy={saving}
+        error={dialogError || undefined}
         onConfirm={() => void handleLifecycleAction('archive')}
-        onCancel={() => setConfirmArchiveOpen(false)}
+        onCancel={() => {
+          setDialogError('');
+          setConfirmArchiveOpen(false);
+        }}
       />
     </div>
   );

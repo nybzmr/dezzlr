@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Phone, ShieldCheck } from 'lucide-react';
 import { SupportedLocale } from '@dezzlr/shared';
+import { AsyncButton } from '@dezzlr/shared-ui';
 import { ApiError, apiFetch } from '../lib/api';
 import { t } from '../lib/translations';
 
@@ -18,11 +19,13 @@ interface VerifyOtpResponse {
 export function PhoneVerificationGate({
   initialPhone,
   locale,
+  submitLabel,
   onVerified,
   onCancel,
 }: {
   initialPhone?: string | null;
   locale: SupportedLocale;
+  submitLabel?: string;
   onVerified: (verifiedPhone: string) => Promise<void> | void;
   onCancel?: () => void;
 }) {
@@ -31,19 +34,28 @@ export function PhoneVerificationGate({
   const [sentPhone, setSentPhone] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [verifying, setVerifying] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = window.setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [cooldown]);
 
   const handleRequestOtp = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    if (sending) return;
     setSending(true);
     setError('');
     try {
       const res = await apiFetch<RequestOtpResponse>('/auth/phone/request-otp', {
         method: 'POST',
-        body: JSON.stringify({ phone }),
+        body: JSON.stringify({ phone: phone.trim() }),
       });
       setSentPhone(res.phone);
       setPhone(res.phone);
+      setCooldown(30);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : t(locale, 'otpSendFailed'));
     } finally {
@@ -53,7 +65,7 @@ export function PhoneVerificationGate({
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!sentPhone) return;
+    if (!sentPhone || verifying) return;
     setVerifying(true);
     setError('');
     try {
@@ -70,7 +82,7 @@ export function PhoneVerificationGate({
   };
 
   return (
-    <div className="mt-3 space-y-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs">
+    <div className="mt-3 space-y-2.5 rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs">
       <div className="flex items-start gap-2">
         <Phone className="mt-0.5 h-4 w-4 shrink-0 text-amber-800" />
         <div>
@@ -80,54 +92,59 @@ export function PhoneVerificationGate({
       </div>
 
       {error && (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-red-700">
+        <div className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 font-semibold text-red-700">
           {error}
         </div>
       )}
 
       {!sentPhone ? (
-        <form onSubmit={handleRequestOtp} className="space-y-2">
+        <form onSubmit={handleRequestOtp} className="space-y-2.5">
           <input
             type="tel"
             required
+            disabled={sending}
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
             placeholder={t(locale, 'phonePlaceholder')}
-            className="w-full rounded-lg border border-amber-300 bg-white px-2.5 py-2 text-xs focus:border-emerald-700 focus:outline-none"
+            className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2.5 text-base focus:border-[#0B5D3B] focus:outline-none disabled:opacity-60 sm:text-xs"
           />
           <div className="flex gap-2">
             {onCancel && (
               <button
                 type="button"
+                disabled={sending}
                 onClick={onCancel}
-                className="rounded-lg border border-stone-300 bg-white px-3 py-2 font-semibold text-stone-700"
+                className="rounded-xl border border-[#D8D0C2] bg-white px-3.5 py-2.5 font-semibold text-stone-700 disabled:opacity-50"
               >
                 {t(locale, 'cancel')}
               </button>
             )}
-            <button
+            <AsyncButton
               type="submit"
-              disabled={sending}
-              className="flex-1 rounded-lg bg-emerald-800 py-2 font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+              busy={sending}
+              busyLabel={t(locale, 'sendingOtp')}
+              className="flex-1 rounded-xl bg-[#0B5D3B] py-2.5 font-bold text-white hover:bg-[#08452B]"
             >
-              {sending ? t(locale, 'sendingOtp') : t(locale, 'sendOtp')}
-            </button>
+              {t(locale, 'sendOtp')}
+            </AsyncButton>
           </div>
         </form>
       ) : (
-        <form onSubmit={handleVerifyOtp} className="space-y-2">
-          <div className="flex items-center justify-between text-[11px] font-medium text-amber-950">
+        <form onSubmit={handleVerifyOtp} className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium text-amber-950">
             <span>
               {t(locale, 'otpSentTo')} <strong>{sentPhone}</strong>
             </span>
             <button
               type="button"
+              disabled={verifying || sending}
               onClick={() => {
                 setSentPhone(null);
                 setOtp('');
+                setCooldown(0);
                 setError('');
               }}
-              className="font-semibold text-emerald-800 underline"
+              className="font-semibold text-[#0B5D3B] underline disabled:opacity-50"
             >
               {t(locale, 'changeNumber')}
             </button>
@@ -136,30 +153,35 @@ export function PhoneVerificationGate({
             type="text"
             inputMode="numeric"
             required
+            disabled={verifying}
             maxLength={6}
             pattern="\d{6}"
             value={otp}
             onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
             placeholder={t(locale, 'otpPlaceholder')}
-            className="w-full rounded-lg border border-amber-300 bg-white px-2.5 py-2 font-mono text-sm tracking-widest focus:border-emerald-700 focus:outline-none"
+            className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2.5 font-mono text-base tracking-widest focus:border-[#0B5D3B] focus:outline-none disabled:opacity-60 sm:text-sm"
           />
           <div className="flex gap-2">
-            <button
+            <AsyncButton
               type="button"
-              disabled={sending}
+              busy={sending && cooldown === 0}
+              busyLabel="Sending..."
+              disabled={cooldown > 0 || verifying}
               onClick={() => void handleRequestOtp()}
-              className="rounded-lg border border-amber-300 bg-white px-3 py-2 font-semibold text-amber-900 disabled:opacity-50"
+              className="rounded-xl border border-amber-300 bg-white px-3.5 py-2.5 font-semibold text-amber-900"
             >
-              {t(locale, 'resendOtp')}
-            </button>
-            <button
+              {cooldown > 0 ? `Resend (${cooldown}s)` : t(locale, 'resendOtp')}
+            </AsyncButton>
+            <AsyncButton
               type="submit"
-              disabled={verifying || otp.length !== 6}
-              className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-emerald-800 py-2 font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+              busy={verifying}
+              busyLabel={t(locale, 'verifyingOtp')}
+              disabled={otp.length !== 6}
+              icon={<ShieldCheck className="h-3.5 w-3.5" />}
+              className="flex-1 rounded-xl bg-[#0B5D3B] py-2.5 font-bold text-white hover:bg-[#08452B]"
             >
-              <ShieldCheck className="h-3.5 w-3.5" />
-              {verifying ? t(locale, 'verifyingOtp') : t(locale, 'verifyAndRetryReserve')}
-            </button>
+              {submitLabel ?? t(locale, 'verifyAndRetryReserve')}
+            </AsyncButton>
           </div>
         </form>
       )}

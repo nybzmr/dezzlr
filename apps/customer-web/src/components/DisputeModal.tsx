@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { DisputeKind, formatIstDateTime, SupportedLocale } from '@dezzlr/shared';
+import { AsyncButton } from '@dezzlr/shared-ui';
 import { ApiError, apiFetch, CustomerOrder } from '../lib/api';
 import { t, translateDisputeKind } from '../lib/translations';
 
@@ -24,14 +25,25 @@ export function DisputeModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [submitting, onClose]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting || description.trim().length < 3) return;
     setSubmitting(true);
     setError('');
     try {
       await apiFetch(`/orders/${order.id}/dispute`, {
         method: 'POST',
-        body: JSON.stringify({ kind, description }),
+        body: JSON.stringify({ kind, description: description.trim() }),
       });
       await onSubmitted();
     } catch (err) {
@@ -42,7 +54,11 @@ export function DisputeModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+    >
       <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl">
         <div className="flex items-center justify-between border-b border-stone-200 pb-2.5">
           <div>
@@ -55,8 +71,10 @@ export function DisputeModal({
           </div>
           <button
             type="button"
+            disabled={submitting}
             onClick={onClose}
-            className="rounded-full bg-stone-100 p-1.5 text-stone-600"
+            aria-label={t(locale, 'cancel')}
+            className="rounded-full bg-stone-100 p-1.5 text-stone-600 hover:bg-stone-200 disabled:opacity-50"
           >
             <X className="h-4 w-4" />
           </button>
@@ -72,20 +90,24 @@ export function DisputeModal({
         )}
 
         {error && (
-          <div className="mt-2.5 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700">
+          <div
+            role="alert"
+            className="mt-2.5 rounded-lg border border-red-200 bg-red-50 p-2 text-xs font-semibold text-red-700"
+          >
             {error}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="mt-3 space-y-3 text-xs">
+        <form noValidate onSubmit={handleSubmit} className="mt-3 space-y-3 text-xs">
           <div>
             <label className="block font-semibold text-stone-700">
               {t(locale, 'disputeIssueType')}
             </label>
             <select
               value={kind}
+              disabled={submitting}
               onChange={(e) => setKind(e.target.value as DisputeKind)}
-              className="mt-1 w-full rounded-xl border border-stone-300 bg-white p-2 text-xs"
+              className="mt-1 w-full rounded-xl border border-stone-300 bg-white p-2 text-base text-[#18221D] sm:text-xs"
             >
               {allowedKinds.map((k) => (
                 <option key={k} value={k}>
@@ -104,28 +126,32 @@ export function DisputeModal({
               minLength={3}
               maxLength={600}
               rows={3}
+              disabled={submitting}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder={t(locale, 'disputeDescriptionPlaceholder')}
-              className="mt-1 w-full rounded-xl border border-stone-300 p-2 text-xs"
+              className="mt-1 w-full rounded-xl border border-stone-300 p-2 text-base text-[#18221D] sm:text-xs"
             />
           </div>
 
           <div className="flex gap-2">
             <button
               type="button"
+              disabled={submitting}
               onClick={onClose}
-              className="flex-1 rounded-xl border border-stone-300 py-2 font-semibold text-stone-700"
+              className="flex-1 rounded-xl border border-stone-300 py-2 font-semibold text-stone-700 hover:bg-stone-50 disabled:opacity-50"
             >
               {t(locale, 'cancel')}
             </button>
-            <button
+            <AsyncButton
               type="submit"
-              disabled={submitting || description.trim().length < 3}
-              className="flex-1 rounded-xl bg-emerald-800 py-2 font-bold text-white disabled:opacity-50"
+              busy={submitting}
+              busyLabel={t(locale, 'submitting')}
+              disabled={description.trim().length < 3}
+              className="flex-1 justify-center rounded-xl bg-[#0B5D3B] py-2 font-bold text-white hover:bg-[#094C30] disabled:opacity-50"
             >
-              {submitting ? t(locale, 'submitting') : t(locale, 'submitDispute')}
-            </button>
+              {t(locale, 'submitDispute')}
+            </AsyncButton>
           </div>
         </form>
       </div>

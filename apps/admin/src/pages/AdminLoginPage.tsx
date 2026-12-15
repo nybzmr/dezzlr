@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Shield } from 'lucide-react';
+import { AsyncButton } from '@dezzlr/shared-ui';
 import { AdminSession, ApiError, apiFetch } from '../lib/api';
 
 export function AdminLoginPage({
@@ -13,18 +14,20 @@ export function AdminLoginPage({
   const [loading, setLoading] = useState(false);
 
   const loginWith = async (em: string, pw: string) => {
+    if (loading) return;
     setLoading(true);
     setError('');
     try {
       const res = await apiFetch<AdminSession>('/auth/login', {
         method: 'POST',
         auth: false,
-        body: JSON.stringify({ email: em, password: pw }),
+        body: JSON.stringify({ email: em.trim(), password: pw }),
       });
       if (res.user.role !== 'ADMIN') {
         setError('Access denied: ADMIN role required.');
         return;
       }
+      setPassword('');
       onLogin(res);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Login failed');
@@ -51,7 +54,7 @@ export function AdminLoginPage({
         </div>
 
         {error && (
-          <div className="mt-4 rounded-xl bg-red-50 p-3 text-xs text-red-700">
+          <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-800">
             {error}
           </div>
         )}
@@ -66,26 +69,29 @@ export function AdminLoginPage({
           <input
             type="email"
             required
+            disabled={loading}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="Admin Email"
-            className="w-full rounded-xl border border-stone-300 px-3 py-2.5"
+            className="w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2.5 disabled:opacity-60"
           />
           <input
             type="password"
             required
+            disabled={loading}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="Password"
-            className="w-full rounded-xl border border-stone-300 px-3 py-2.5"
+            className="w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2.5 disabled:opacity-60"
           />
-          <button
+          <AsyncButton
             type="submit"
-            disabled={loading}
+            busy={loading}
+            busyLabel="Signing in..."
             className="w-full rounded-xl bg-[#0B5D3B] py-2.5 font-bold text-white hover:bg-[#084A2E]"
           >
-            {loading ? 'Signing in...' : 'Sign in to Admin'}
-          </button>
+            Sign in to Admin
+          </AsyncButton>
         </form>
       </div>
     </div>

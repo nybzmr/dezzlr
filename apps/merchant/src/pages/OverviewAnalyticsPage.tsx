@@ -114,6 +114,7 @@ export function OverviewAnalyticsPage({
 }) {
   const [data, setData] = useState<AnalyticsPayload | null>(null);
   const [payouts, setPayouts] = useState<MerchantPayoutSummary | null>(null);
+  const [payoutsUnavailable, setPayoutsUnavailable] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [perfFilter, setPerfFilter] = useState<PerfFilter>('ALL');
@@ -121,11 +122,15 @@ export function OverviewAnalyticsPage({
   const loadDashboard = useCallback(async () => {
     setLoading(true);
     setError('');
+    setPayoutsUnavailable(false);
     try {
       const [analyticsRes, payoutsRes] = await Promise.all([
         apiFetch<AnalyticsPayload>('/merchant/analytics'),
         canManageFinance
-          ? apiFetch<MerchantPayoutSummary>('/merchant/payouts').catch(() => null)
+          ? apiFetch<MerchantPayoutSummary>('/merchant/payouts').catch(() => {
+              setPayoutsUnavailable(true);
+              return null;
+            })
           : Promise.resolve(null),
       ]);
       setData(analyticsRes);
@@ -272,11 +277,12 @@ export function OverviewAnalyticsPage({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            disabled={loading}
             onClick={() => void loadDashboard()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8D0C2] bg-white px-3 py-2 text-xs font-bold text-[#18221D] hover:bg-stone-50"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8D0C2] bg-white px-3 py-2 text-xs font-bold text-[#18221D] hover:bg-stone-50 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
+            {loading ? 'Refreshing...' : 'Refresh'}
           </button>
           <Link
             to="/scan"
@@ -294,6 +300,19 @@ export function OverviewAnalyticsPage({
           </Link>
         </div>
       </div>
+
+      {error && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-900">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void loadDashboard()}
+            className="rounded-lg bg-white px-2.5 py-1 font-bold text-red-800 hover:bg-red-100"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Primary Operational Metrics */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -370,13 +389,21 @@ export function OverviewAnalyticsPage({
             </div>
             <div className="mt-2 flex items-baseline gap-2">
               <span className="text-2xl font-extrabold text-[#0B5D3B]">
-                {formatInr(payouts?.totals.eligiblePaise ?? 0)}
+                {payoutsUnavailable ? '—' : formatInr(payouts?.totals.eligiblePaise ?? 0)}
               </span>
-              <span className="text-xs font-semibold text-stone-500">eligible</span>
+              {!payoutsUnavailable && (
+                <span className="text-xs font-semibold text-stone-500">eligible</span>
+              )}
             </div>
             <div className="mt-2 flex items-center justify-between text-xs text-stone-600">
               <span>
-                On hold: <strong>{formatInr(payouts?.totals.pendingHoldPaise ?? 0)}</strong>
+                {payoutsUnavailable ? (
+                  <span className="text-amber-700">Payout summary unavailable</span>
+                ) : (
+                  <>
+                    On hold: <strong>{formatInr(payouts?.totals.pendingHoldPaise ?? 0)}</strong>
+                  </>
+                )}
               </span>
               <Link to="/payouts" className="font-bold text-[#0B5D3B] hover:underline">
                 View payouts
@@ -524,7 +551,11 @@ export function OverviewAnalyticsPage({
                         {l.title}
                       </Link>
                       <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[11px] font-semibold text-stone-700">
-                        {formatListingStatusLabel(expired && l.status === 'ACTIVE' ? 'EXPIRED' : l.status)}
+                        {l.status === 'WITHDRAWN'
+                          ? 'Withdrawn'
+                          : expired
+                            ? 'Slot ended'
+                            : formatListingStatusLabel(l.status)}
                       </span>
                       {lowStock && (
                         <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
@@ -564,10 +595,10 @@ export function OverviewAnalyticsPage({
                     </div>
 
                     <Link
-                      to={`/listings/${l.id}`}
+                      to={expired ? `/listings/new?reuseListingId=${l.id}` : `/listings/${l.id}`}
                       className="rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-1.5 text-xs font-bold text-[#18221D] hover:border-[#0B5D3B] hover:text-[#0B5D3B]"
                     >
-                      {expired ? 'Reuse' : 'Manage'}
+                      {expired ? 'Relist' : 'Manage'}
                     </Link>
                   </div>
                 </div>

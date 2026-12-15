@@ -352,21 +352,35 @@ export async function apiFetch<T>(
   path: string,
   options: RequestInit & { auth?: boolean } = {},
 ): Promise<T> {
-  const { auth = true, headers, ...rest } = options;
+  const { auth = true, headers, signal, ...rest } = options;
   let session = auth ? sessionCoordinator.getSession() : null;
-  const usedAccessToken = session?.accessToken;
+  const usedToken = session?.accessToken;
+  const usedAccessToken = usedToken;
 
-  const exec = async (token?: string) =>
-    fetch(`/api/v1${path}`, {
-      ...rest,
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Client-Surface': 'customer',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...headers,
-      },
-    });
+  const exec = async (token?: string) => {
+    const controller = signal ? null : new AbortController();
+    const timer = controller ? window.setTimeout(() => controller.abort(), 20_000) : null;
+    try {
+      return await fetch(`/api/v1${path}`, {
+        ...rest,
+        signal: signal ?? controller?.signal,
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Client-Surface': 'customer',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...headers,
+        },
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError' && controller) {
+        throw new ApiError(408, 'REQUEST_TIMEOUT', 'Request timed out. Please try again.');
+      }
+      throw err;
+    } finally {
+      if (timer !== null) window.clearTimeout(timer);
+    }
+  };
 
   let res = await exec(usedAccessToken);
 

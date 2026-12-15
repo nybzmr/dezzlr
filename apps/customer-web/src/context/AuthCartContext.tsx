@@ -125,6 +125,20 @@ function findLocalityById(id?: string | null): LocalityPreset | undefined {
   return LAKHIMPUR_LOCALITIES.find((p) => p.id === id);
 }
 
+const CART_STORAGE_KEY = 'dezzlr_customer_cart_v1';
+
+function readStoredCart(): CartState | null {
+  try {
+    const raw = window.sessionStorage.getItem(CART_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CartState;
+    if (!parsed || !parsed.locationId || !Array.isArray(parsed.items)) return null;
+    return parsed.items.length > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export function AuthCartProvider({ children }: { children: React.ReactNode }) {
   const [bootstrapping, setBootstrapping] = useState(true);
   const [session, setSessionState] = useState<StoredSession | null>(null);
@@ -133,8 +147,20 @@ export function AuthCartProvider({ children }: { children: React.ReactNode }) {
   const [radiusKm, setRadiusKm] = useState<number>(DEFAULT_LAUNCH_CITY.radiusKm);
   const [favorites, setFavorites] = useState<FavoriteCounter[]>([]);
   const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
-  const [cart, setCart] = useState<CartState | null>(null);
+  const [cart, setCart] = useState<CartState | null>(() => readStoredCart());
   const [publicConfig, setPublicConfig] = useState<PublicConfigResponse | null>(null);
+
+  useEffect(() => {
+    try {
+      if (cart && cart.items.length > 0) {
+        window.sessionStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+      } else {
+        window.sessionStorage.removeItem(CART_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage quota / privacy mode failures
+    }
+  }, [cart]);
 
   const syncUserToLocalState = useCallback((user: StoredUserProfile) => {
     if (user.preferredLocale) setLocaleState(user.preferredLocale);

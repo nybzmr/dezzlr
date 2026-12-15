@@ -25,6 +25,7 @@ import {
   formatSignedInr,
   PAYABLE_FILTER_OPTIONS,
 } from '@dezzlr/shared';
+import { AsyncButton, useToast } from '@dezzlr/shared-ui';
 import { ApiError, apiFetch } from '../lib/api';
 import { useMerchantI18n } from '../lib/i18n';
 
@@ -78,6 +79,7 @@ interface MerchantPayoutsResponse {
 
 export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
   const { t } = useMerchantI18n();
+  const toast = useToast();
   const [accountInfo, setAccountInfo] = useState<PayoutAccountResponse | null>(null);
   const [payouts, setPayouts] = useState<MerchantPayoutsResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -99,6 +101,7 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
   const [showStatusGuide, setShowStatusGuide] = useState(false);
   const [showAccountForm, setShowAccountForm] = useState(false);
   const accountSectionRef = useRef<HTMLDivElement | null>(null);
+  const accountInitializedRef = useRef(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -120,14 +123,17 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
       setPayouts(payoutRes);
       if (acctRes) {
         setAccountInfo(acctRes);
-        if (!acctRes.configured || !acctRes.verified) {
-          setShowAccountForm(true);
-        }
-        if (acctRes.account) {
-          setMethod(acctRes.account.method);
-          setHolderName(acctRes.account.accountHolderName);
-          if (acctRes.account.upiVpa) setUpiVpa(acctRes.account.upiVpa);
-          if (acctRes.account.bankIfsc) setBankIfsc(acctRes.account.bankIfsc);
+        if (!accountInitializedRef.current) {
+          accountInitializedRef.current = true;
+          if (!acctRes.configured || !acctRes.verified) {
+            setShowAccountForm(true);
+          }
+          if (acctRes.account) {
+            setMethod(acctRes.account.method);
+            setHolderName(acctRes.account.accountHolderName);
+            if (acctRes.account.upiVpa) setUpiVpa(acctRes.account.upiVpa);
+            if (acctRes.account.bankIfsc) setBankIfsc(acctRes.account.bankIfsc);
+          }
         }
       }
     } catch (err) {
@@ -156,17 +162,52 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
 
   const handleSaveAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaving(true);
+    if (saving) return;
     setError('');
     setMessage('');
+
+    const cleanHolder = holderName.trim();
+    const cleanUpi = upiVpa.trim();
+    const cleanAcct = bankAccountNumber.trim();
+    const cleanIfsc = bankIfsc.trim().toUpperCase();
+
+    if (cleanHolder.length < 2) {
+      const text = 'Account holder name must be at least 2 characters.';
+      setError(text);
+      toast.error(text);
+      return;
+    }
+    if (method === 'UPI') {
+      if (!/^[^@\s]+@[a-zA-Z0-9.\-_]{2,}$/.test(cleanUpi)) {
+        const text = 'Enter a valid UPI ID (e.g. bakery@hdfcbank).';
+        setError(text);
+        toast.error(text);
+        return;
+      }
+    } else {
+      if (!/^\d{6,24}$/.test(cleanAcct)) {
+        const text = 'Bank account number must be 6 to 24 digits.';
+        setError(text);
+        toast.error(text);
+        return;
+      }
+      if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(cleanIfsc)) {
+        const text = 'Enter a valid 11-character IFSC code (e.g. HDFC0001234).';
+        setError(text);
+        toast.error(text);
+        return;
+      }
+    }
+
+    setSaving(true);
     try {
       const payload =
         method === 'UPI'
-          ? { accountHolderName: holderName.trim(), upiVpa: upiVpa.trim() }
+          ? { accountHolderName: cleanHolder, upiVpa: cleanUpi }
           : {
-              accountHolderName: holderName.trim(),
-              bankAccountNumber: bankAccountNumber.trim(),
-              bankIfsc: bankIfsc.trim().toUpperCase(),
+              accountHolderName: cleanHolder,
+              bankAccountNumber: cleanAcct,
+              bankIfsc: cleanIfsc,
             };
       const updated = await apiFetch<PayoutAccountResponse>('/merchant/payout-account', {
         method: 'PUT',
@@ -176,11 +217,12 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
       setBankAccountNumber('');
       setShowAccountForm(false);
       setMessage(t('payoutAccountSavedMsg'));
+      toast.success('Payout destination saved.');
       await loadData();
     } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : 'Could not save payout account.',
-      );
+      const text = err instanceof ApiError ? err.message : 'Could not save payout account.';
+      setError(text);
+      toast.error(text);
     } finally {
       setSaving(false);
     }
@@ -244,11 +286,12 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
           </button>
           <button
             type="button"
+            disabled={loading}
             onClick={() => void loadData()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8D0C2] bg-white px-3 py-1.5 text-xs font-bold text-[#18221D] hover:bg-stone-50"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8D0C2] bg-white px-3 py-1.5 text-xs font-bold text-[#18221D] hover:bg-stone-50 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            {t('refresh')}
+            {loading ? 'Refreshing...' : t('refresh')}
           </button>
         </div>
       </div>
@@ -712,7 +755,7 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
             {t('managerReadOnlyNotice')}
           </p>
         ) : showAccountForm ? (
-          <form onSubmit={handleSaveAccount} className="mt-4 space-y-3 text-xs">
+          <form noValidate onSubmit={handleSaveAccount} className="mt-4 space-y-3 text-xs">
             <div className="flex gap-2">
               <button
                 type="button"
@@ -800,13 +843,14 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
               )}
             </div>
 
-            <button
+            <AsyncButton
               type="submit"
-              disabled={saving}
-              className="rounded-xl bg-[#0B5D3B] px-5 py-2.5 font-bold text-white hover:bg-[#08452B] disabled:opacity-50"
+              busy={saving}
+              busyLabel={t('saving')}
+              className="rounded-xl bg-[#0B5D3B] px-5 py-2.5 font-bold text-white hover:bg-[#08452B]"
             >
-              {saving ? t('saving') : t('savePayoutAccountBtn')}
-            </button>
+              {t('savePayoutAccountBtn')}
+            </AsyncButton>
           </form>
         ) : null}
       </div>

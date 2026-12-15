@@ -26,7 +26,7 @@ import {
   NoShowDefaultOutcome,
   TaxMode,
 } from '@dezzlr/shared';
-import { ConfirmDialog } from '@dezzlr/shared-ui';
+import { ConfirmDialog, ToastProvider, useToast } from '@dezzlr/shared-ui';
 import {
   AdminSession,
   ApiError,
@@ -70,7 +70,8 @@ type TabKey =
   | 'settings'
   | 'audit';
 
-export function App() {
+function AdminShell() {
+  const toast = useToast();
   const [bootstrapping, setBootstrapping] = useState(true);
   const [session, setSession] = useState<AdminSession | null>(() => getAdminSession());
   const [tab, setTab] = useState<TabKey>('overview');
@@ -78,6 +79,7 @@ export function App() {
 
   const [analytics, setAnalytics] = useState<any>(null);
   const [loadingTab, setLoadingTab] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
   const [merchants, setMerchants] = useState<AdminMerchantItem[]>([]);
   const [listings, setListings] = useState<any[]>([]);
   const [orders, setOrders] = useState<any[]>([]);
@@ -98,10 +100,42 @@ export function App() {
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
 
+  const handleMessage = useCallback(
+    (next: string) => {
+      setMsg(next);
+      if (next) toast.success(next);
+    },
+    [toast],
+  );
+
+  const handleError = useCallback(
+    (next: string) => {
+      setErr(next);
+      if (next) toast.error(next);
+    },
+    [toast],
+  );
+
   const handleConfirmSignOut = async () => {
     setSigningOut(true);
     try {
       await logoutAdminSession();
+      setAnalytics(null);
+      setMerchants([]);
+      setListings([]);
+      setOrders([]);
+      setIncidents([]);
+      setTickets([]);
+      setUsers([]);
+      setJobs([]);
+      setAuditLogs([]);
+      setSettingsForm(null);
+      setOpenDisputesCount(0);
+      setDeadLetterCount(0);
+      setPendingProfileRequestsCount(0);
+      setMsg('');
+      setErr('');
+      setTab('overview');
     } finally {
       setSigningOut(false);
       setConfirmSignOut(false);
@@ -109,10 +143,38 @@ export function App() {
   };
 
   useEffect(() => {
+    if (!drawerOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDrawerOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [drawerOpen]);
+
+  useEffect(() => {
     bindAdminSessionListener((next) => setSession(next));
     void refreshAdminCookie().finally(() => setBootstrapping(false));
     return () => bindAdminSessionListener(() => {});
   }, []);
+
+  const refreshBadgeCounts = useCallback(async () => {
+    if (!session) return;
+    try {
+      const [a, j, openDisputes] = await Promise.all([
+        apiFetch<any>('/admin/analytics'),
+        apiFetch<AdminJobItem[]>('/admin/jobs'),
+        apiFetch<{ disputes: Array<{ id: string }> }>('/admin/disputes?status=OPEN'),
+      ]);
+      setAnalytics(a);
+      setDeadLetterCount(j.filter((job) => job.status === 'DEAD_LETTER').length);
+      setOpenDisputesCount(openDisputes.disputes.length);
+      setPendingProfileRequestsCount(
+        Number(a?.operations?.pendingProfileRequests ?? 0),
+      );
+    } catch {
+      // Ignore background count refresh errors
+    }
+  }, [session]);
 
   const refreshTab = useCallback(
     async (target = tab) => {
@@ -159,12 +221,14 @@ export function App() {
           setAuditLogs(await apiFetch<any[]>('/admin/audit-logs'));
         }
       } catch (e) {
-        setErr(e instanceof ApiError ? e.message : 'Unable to load admin data.');
+        const text = e instanceof ApiError ? e.message : 'Unable to load admin data.';
+        setErr(text);
+        toast.error(text);
       } finally {
         setLoadingTab(false);
       }
     },
-    [session, tab],
+    [session, tab, toast],
   );
 
   useEffect(() => {
@@ -190,9 +254,9 @@ export function App() {
     );
   }
 
-  const saveSettings = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!settingsForm) return;
+  const saveSettings = async () => {
+    if (!settingsForm || savingSettings) return;
+    setSavingSettings(true);
     setErr('');
     setMsg('');
     try {
@@ -221,9 +285,11 @@ export function App() {
         }),
       });
       setSettingsForm(updated);
-      setMsg('Platform settings updated (applies cleanly to new orders).');
+      handleMessage('Platform settings updated (applies cleanly to new orders).');
     } catch (e2) {
-      setErr(e2 instanceof ApiError ? e2.message : 'Failed to save settings.');
+      handleError(e2 instanceof ApiError ? e2.message : 'Failed to save settings.');
+    } finally {
+      setSavingSettings(false);
     }
   };
 
@@ -439,7 +505,7 @@ export function App() {
   return (
     <div className="min-h-screen bg-[#F6F1E7] lg:flex">
       {/* Desktop Left Sidebar */}
-      <aside className="hidden w-64 shrink-0 flex-col justify-between border-r border-[#08452B] bg-[#0B5D3B] text-white lg:flex">
+      <aside className="hidden w-64 shrink-0 flex-col justify-between border-r border-[#08452B] bg-[#0B5D3B] text-white lg:sticky lg:top-0 lg:flex lg:h-screen lg:overflow-y-auto">
         <div className="space-y-5 overflow-y-auto p-4">
           <div className="flex items-center gap-2.5 rounded-2xl bg-[#08452B] p-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#F3C64F] text-[#0B5D3B]">
@@ -469,7 +535,12 @@ export function App() {
 
       {/* Mobile Navigation Drawer */}
       {drawerOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
+        <div
+          className="fixed inset-0 z-50 flex lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Admin navigation"
+        >
           <div
             className="fixed inset-0 bg-black/50"
             onClick={() => setDrawerOpen(false)}
@@ -512,7 +583,7 @@ export function App() {
 
       <div className="min-w-0 flex-1">
         {/* Mobile Header */}
-        <header className="flex items-center justify-between border-b border-[#08452B] bg-[#08452B] px-4 py-2.5 text-white lg:hidden">
+        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-[#08452B] bg-[#08452B] px-4 py-2.5 text-white lg:hidden">
           <div className="flex items-center gap-2.5">
             <button
               type="button"
@@ -553,15 +624,29 @@ export function App() {
                 </div>
                 <button
                   type="button"
+                  disabled={loadingTab}
                   onClick={() => void refreshTab('overview')}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8D0C2] bg-white px-3.5 py-2 text-xs font-bold text-[#18221D] hover:bg-stone-50"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8D0C2] bg-white px-3.5 py-2 text-xs font-bold text-[#18221D] hover:bg-stone-50 disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${loadingTab ? 'animate-spin' : ''}`} />
-                  Refresh
+                  {loadingTab ? 'Refreshing...' : 'Refresh'}
                 </button>
               </div>
 
-              {!analytics ? (
+              {!analytics && err ? (
+                <div className="rounded-2xl border border-red-200 bg-white p-6 text-center text-xs">
+                  <div className="font-extrabold text-[#18221D]">Unable to load dashboard</div>
+                  <p className="mt-1 text-red-700">{err}</p>
+                  <button
+                    type="button"
+                    disabled={loadingTab}
+                    onClick={() => void refreshTab('overview')}
+                    className="mt-3 rounded-xl bg-[#0B5D3B] px-4 py-2 font-bold text-white hover:bg-[#08452B] disabled:opacity-50"
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : !analytics ? (
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                   {[1, 2, 3, 4].map((i) => (
                     <div
@@ -669,13 +754,22 @@ export function App() {
           )}
 
           {tab === 'payouts' && (
-            <PayoutsPage onMessage={setMsg} onError={setErr} />
+            <PayoutsPage
+              onMessage={(m) => {
+                handleMessage(m);
+                if (m) void refreshBadgeCounts();
+              }}
+              onError={handleError}
+            />
           )}
 
           {tab === 'disputes' && (
             <DisputesPage
-              onMessage={setMsg}
-              onError={setErr}
+              onMessage={(m) => {
+                handleMessage(m);
+                if (m) void refreshBadgeCounts();
+              }}
+              onError={handleError}
               onOpenCountChange={setOpenDisputesCount}
             />
           )}
@@ -683,85 +777,141 @@ export function App() {
           {tab === 'merchants' && (
             <MerchantsPage
               merchants={merchants}
-              onReload={() => refreshTab('merchants')}
-              onMessage={setMsg}
-              onError={setErr}
+              loading={loadingTab}
+              onReload={async () => {
+                await refreshTab('merchants');
+                void refreshBadgeCounts();
+              }}
+              onMessage={handleMessage}
+              onError={handleError}
             />
           )}
 
           {tab === 'profileRequests' && (
             <ProfileRequestsPage
-              onMessage={setMsg}
-              onError={setErr}
+              onMessage={(m) => {
+                handleMessage(m);
+                if (m) void refreshBadgeCounts();
+              }}
+              onError={handleError}
               onPendingCountChange={setPendingProfileRequestsCount}
             />
           )}
 
-          {tab === 'finance' && <FinancePage onError={setErr} />}
+          {tab === 'finance' && <FinancePage onError={handleError} />}
 
           {tab === 'jobs' && (
             <JobsPage
               jobs={jobs}
-              onReload={() => refreshTab('jobs')}
-              onMessage={setMsg}
-              onError={setErr}
+              loading={loadingTab}
+              onReload={async () => {
+                await refreshTab('jobs');
+                void refreshBadgeCounts();
+              }}
+              onMessage={handleMessage}
+              onError={handleError}
             />
           )}
 
           {tab === 'listings' && (
             <AdminModerationView
               listings={listings}
-              onReload={() => refreshTab('listings')}
-              onMessage={setMsg}
-              onError={setErr}
+              loading={loadingTab}
+              onReload={async () => {
+                await refreshTab('listings');
+                void refreshBadgeCounts();
+              }}
+              onMessage={handleMessage}
+              onError={handleError}
             />
           )}
 
           {tab === 'orders' && (
             <AdminOrdersView
               orders={orders}
-              onReload={() => refreshTab('orders')}
-              onMessage={setMsg}
-              onError={setErr}
+              loading={loadingTab}
+              onReload={async () => {
+                await refreshTab('orders');
+                void refreshBadgeCounts();
+              }}
+              onMessage={handleMessage}
+              onError={handleError}
             />
           )}
 
           {tab === 'incidents' && (
             <AdminIncidentsView
               incidents={incidents}
-              onReload={() => refreshTab('incidents')}
-              onMessage={setMsg}
-              onError={setErr}
+              loading={loadingTab}
+              onReload={async () => {
+                await refreshTab('incidents');
+                void refreshBadgeCounts();
+              }}
+              onMessage={handleMessage}
+              onError={handleError}
             />
           )}
 
           {tab === 'tickets' && (
             <AdminTicketsView
               tickets={tickets}
-              onReload={() => refreshTab('tickets')}
-              onMessage={setMsg}
-              onError={setErr}
+              loading={loadingTab}
+              onReload={async () => {
+                await refreshTab('tickets');
+                void refreshBadgeCounts();
+              }}
+              onMessage={handleMessage}
+              onError={handleError}
             />
           )}
 
           {tab === 'users' && (
             <AdminUsersView
               users={users}
-              onReload={() => refreshTab('users')}
-              onMessage={setMsg}
-              onError={setErr}
+              loading={loadingTab}
+              onReload={async () => {
+                await refreshTab('users');
+                void refreshBadgeCounts();
+              }}
+              onMessage={handleMessage}
+              onError={handleError}
             />
           )}
 
-          {tab === 'settings' && settingsForm && (
-            <SettingsPage
-              settingsForm={settingsForm}
-              setSettingsForm={setSettingsForm}
-              onSave={saveSettings}
-            />
+          {tab === 'settings' && (
+            settingsForm ? (
+              <SettingsPage
+                settingsForm={settingsForm}
+                setSettingsForm={setSettingsForm}
+                saving={savingSettings}
+                onError={handleError}
+                onSave={saveSettings}
+              />
+            ) : err ? (
+              <div className="rounded-2xl border border-red-200 bg-white p-6 text-center text-xs">
+                <div className="font-extrabold text-[#18221D]">Unable to load settings</div>
+                <p className="mt-1 text-red-700">{err}</p>
+                <button
+                  type="button"
+                  disabled={loadingTab}
+                  onClick={() => void refreshTab('settings')}
+                  className="mt-3 rounded-xl bg-[#0B5D3B] px-4 py-2 font-bold text-white hover:bg-[#08452B] disabled:opacity-50"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : (
+              <div className="h-48 animate-pulse rounded-2xl border border-[#E4DDD0] bg-white" />
+            )
           )}
 
-          {tab === 'audit' && <AdminAuditLogsView auditLogs={auditLogs} />}
+          {tab === 'audit' && (
+            <AdminAuditLogsView
+              auditLogs={auditLogs}
+              loading={loadingTab}
+              onReload={() => refreshTab('audit')}
+            />
+          )}
         </main>
       </div>
 
@@ -777,5 +927,13 @@ export function App() {
         onCancel={() => setConfirmSignOut(false)}
       />
     </div>
+  );
+}
+
+export function App() {
+  return (
+    <ToastProvider>
+      <AdminShell />
+    </ToastProvider>
   );
 }

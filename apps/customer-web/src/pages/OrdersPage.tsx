@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clipboard,
   ClipboardCheck,
   Clock,
@@ -22,7 +24,7 @@ import {
   ListingType,
   SupportedLocale,
 } from '@dezzlr/shared';
-import { ConfirmDialog } from '@dezzlr/shared-ui';
+import { AsyncButton, CollapsibleSection, ConfirmDialog, useToast } from '@dezzlr/shared-ui';
 import { DietaryBadge } from '../components/DietaryBadge';
 import { DisputeModal } from '../components/DisputeModal';
 import { OrderStatusBadge } from '../components/OrderStatusBadge';
@@ -49,6 +51,29 @@ const ACTIVE_ORDER_STATUSES = new Set([
   'NO_SHOW',
   'REFUND_REQUIRED',
 ]);
+
+function sanitizePickupInstructions(text?: string | null): string {
+  const cleaned = text?.trim() ?? '';
+  if (!cleaned || /pay food price via upi\/cash/i.test(cleaned)) {
+    return 'Show QR or pickup code at the store counter to collect your prepaid order.';
+  }
+  return cleaned;
+}
+
+function wasOrderPaid(
+  order: CustomerOrder,
+  money: ReturnType<typeof getOrderMoney>,
+): boolean {
+  return (
+    ['PAID', 'REFUND_PENDING', 'PARTIALLY_REFUNDED', 'REFUNDED'].includes(
+      order.reservationFeePaymentStatus,
+    ) ||
+    ['CONFIRMED', 'COLLECTED', 'NO_SHOW', 'NO_SHOW_FORFEITED', 'REFUND_REQUIRED', 'REFUNDED'].includes(
+      order.status,
+    ) ||
+    money.refundedPaise > 0
+  );
+}
 
 function getOrderMoney(order: CustomerOrder) {
   const foodSubtotalPaise = order.foodSubtotalPaise ?? 0;
@@ -166,6 +191,7 @@ export function OrdersPage() {
   } = useAuthCart();
 
   const [orders, setOrders] = useState<CustomerOrder[]>([]);
+  const toast = useToast();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [actionMessage, setActionMessage] = useState('');
@@ -178,6 +204,8 @@ export function OrdersPage() {
   const [simOutcome, setSimOutcome] = useState<
     'success' | 'failure' | 'duplicate_webhook' | 'delayed_after_expiry'
   >('success');
+  const [simError, setSimError] = useState('');
+  const [cancelError, setCancelError] = useState('');
   const [pollingOrderId, setPollingOrderId] = useState<string | null>(null);
   const [copiedOrderId, setCopiedOrderId] = useState<string | null>(null);
   const [disputeOrder, setDisputeOrder] = useState<CustomerOrder | null>(null);
@@ -186,6 +214,22 @@ export function OrdersPage() {
   const [reviewComment, setReviewComment] = useState('');
   const [submittingReview, setSubmittingReview] = useState(false);
   const [phoneGateOrder, setPhoneGateOrder] = useState<CustomerOrder | null>(null);
+  const [expandedBreakdownIds, setExpandedBreakdownIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [expandedPolicyIds, setExpandedPolicyIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [expandedPastIds, setExpandedPastIds] = useState<
+    Record<string, boolean>
+  >({});
+
+  const toggleExpanded = (
+    setter: React.Dispatch<React.SetStateAction<Record<string, boolean>>>,
+    id: string,
+  ) => {
+    setter((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   const [searchParams, setSearchParams] = useSearchParams();
   const pollTimerRef = useRef<number | null>(null);
@@ -255,7 +299,22 @@ export function OrdersPage() {
   );
   const visibleOrders = tab === 'ACTIVE' ? activeOrders : pastOrders;
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (simModal && busyOrderId !== simModal.order.id) {
+        setSimModal(null);
+        setSimError('');
+      } else if (phoneGateOrder) {
+        setPhoneGateOrder(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [simModal, busyOrderId, phoneGateOrder]);
+
   const startPayment = async (order: CustomerOrder) => {
+    if (busyOrderId === order.id) return;
     setBusyOrderId(order.id);
     setError('');
     setActionMessage('');
@@ -270,6 +329,7 @@ export function OrdersPage() {
 
       if (init.provider === 'simulated_razorpay' && isSimulatedCheckoutAllowed) {
         setSimOutcome('success');
+        setSimError('');
         setSimModal({ order, init });
         return;
       }
@@ -281,8 +341,12 @@ export function OrdersPage() {
         amount: init.amountPaise,
         currency: init.currency || 'INR',
         contact: session?.user.phone ?? '',
+        orderNumber: order.orderNumber,
+        reservationExpiresAt: init.reservationExpiresAt || order.reservationExpiresAt,
         onOrderRefreshed: async () => {
-          setActionMessage(t(locale, 'paymentConfirmedMessage'));
+          const msg = t(locale, 'paymentConfirmedMessage');
+          setActionMessage(msg);
+          toast.success(msg);
           setPollingOrderId(null);
           await loadOrders();
         },
@@ -292,9 +356,11 @@ export function OrdersPage() {
             `${t(locale, 'paymentModalClosed')} ${formatIstTime(init.reservationExpiresAt)}`,
           );
         },
-        onError: () => {
+        onError: (err) => {
           setPollingOrderId(order.id);
-          setError(t(locale, 'paymentVerifyFailed'));
+          const msg = err instanceof Error ? err.message : t(locale, 'paymentVerifyFailed');
+          setError(msg);
+          toast.error(msg);
         },
       });
       setPollingOrderId(order.id);
@@ -302,7 +368,14 @@ export function OrdersPage() {
       if (err instanceof ApiError && err.code === 'PHONE_VERIFICATION_REQUIRED') {
         setPhoneGateOrder(order);
       } else {
-        setError(err instanceof ApiError ? err.message : t(locale, 'paymentInitFailed'));
+        const msg =
+          err instanceof ApiError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : t(locale, 'paymentInitFailed');
+        setError(msg);
+        toast.error(msg);
       }
     } finally {
       setBusyOrderId(null);
@@ -334,59 +407,54 @@ export function OrdersPage() {
   }, [orders, searchParams, setSearchParams]);
 
   const handleSimulatedConfirm = async () => {
-    if (!simModal) return;
+    if (!simModal || busyOrderId === simModal.order.id) return;
     setBusyOrderId(simModal.order.id);
     setError('');
+    setSimError('');
     try {
-      await apiFetch(`/orders/${simModal.order.id}/payment/simulate`, {
-        method: 'POST',
-        body: JSON.stringify({ outcome: simOutcome }),
-      });
+      const simRes = await apiFetch<{ delayedRes?: { status?: string } }>(
+        `/orders/${simModal.order.id}/payment/simulate`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ outcome: simOutcome }),
+        },
+      );
       setSimModal(null);
-      if (simOutcome === 'success' || simOutcome === 'duplicate_webhook') {
-        setActionMessage(t(locale, 'paymentConfirmedMessage'));
+      if (
+        simOutcome === 'success' ||
+        simOutcome === 'duplicate_webhook' ||
+        simRes?.delayedRes?.status === 'CONFIRMED'
+      ) {
+        const msg = t(locale, 'paymentConfirmedMessage');
+        setActionMessage(msg);
+        toast.success(msg);
       } else if (simOutcome === 'failure') {
-        setActionMessage(t(locale, 'cancelledHoldReleased'));
+        const msg = t(locale, 'cancelledHoldReleased');
+        setActionMessage(msg);
+        toast.info(msg);
       } else {
-        setActionMessage(t(locale, 'refundProcessingMessage'));
+        const msg = t(locale, 'refundProcessingMessage');
+        setActionMessage(msg);
+        toast.info(msg);
       }
       await loadOrders();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : t(locale, 'paymentVerifyFailed'));
+      const msg = err instanceof ApiError ? err.message : t(locale, 'paymentVerifyFailed');
+      setSimError(msg);
+      setError(msg);
+      toast.error(msg);
     } finally {
       setBusyOrderId(null);
     }
   };
 
-  useEffect(() => {
-    const highlightId = searchParams.get('highlight');
-    const shouldAutoPay = searchParams.get('autopay') === '1';
-    if (!shouldAutoPay || !highlightId || orders.length === 0) return;
-    if (autoPayTriggeredRef.current === highlightId) return;
-
-    const targetOrder = orders.find((o) => o.id === highlightId);
-    if (!targetOrder) return;
-
-    const unpaid =
-      targetOrder.status === 'RESERVED' ||
-      targetOrder.status === 'FEE_PENDING' ||
-      targetOrder.status === 'PAYMENT_PENDING';
-    autoPayTriggeredRef.current = highlightId;
-
-    const next = new URLSearchParams(searchParams);
-    next.delete('autopay');
-    setSearchParams(next, { replace: true });
-
-    if (unpaid) {
-      void startPayment(targetOrder);
-    }
-  }, [orders, searchParams, setSearchParams]);
-
   const [cancelTarget, setCancelTarget] = useState<CustomerOrder | null>(null);
 
   const handleCancelOrder = async (order: CustomerOrder) => {
+    if (busyOrderId === order.id) return;
     setBusyOrderId(order.id);
     setError('');
+    setCancelError('');
     setActionMessage('');
     try {
       const res = await apiFetch<{
@@ -397,45 +465,24 @@ export function OrdersPage() {
         method: 'POST',
         body: JSON.stringify({}),
       });
-      if (res.refundEligible) {
-        setActionMessage(t(locale, 'cancelledBeforeCutoff'));
-      } else if (order.status === 'CONFIRMED') {
-        setActionMessage(t(locale, 'cancelledLateDecisionPending'));
-      } else {
-        setActionMessage(t(locale, 'cancelledHoldReleased'));
-      }
+      const msg = res.refundEligible
+        ? t(locale, 'cancelledBeforeCutoff')
+        : order.status === 'CONFIRMED'
+          ? t(locale, 'cancelledLateDecisionPending')
+          : t(locale, 'cancelledHoldReleased');
+      setActionMessage(msg);
+      toast.success(msg);
       setCancelTarget(null);
       await loadOrders();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : t(locale, 'cancelFailed'));
+      const msg = err instanceof ApiError ? err.message : t(locale, 'cancelFailed');
+      setCancelError(msg);
+      setError(msg);
+      toast.error(msg);
     } finally {
       setBusyOrderId(null);
     }
   };
-
-  useEffect(() => {
-    const highlightId = searchParams.get('highlight');
-    const shouldAutoPay = searchParams.get('autopay') === '1';
-    if (!shouldAutoPay || !highlightId || orders.length === 0) return;
-    if (autoPayTriggeredRef.current === highlightId) return;
-
-    const targetOrder = orders.find((o) => o.id === highlightId);
-    if (!targetOrder) return;
-
-    const unpaid =
-      targetOrder.status === 'RESERVED' ||
-      targetOrder.status === 'FEE_PENDING' ||
-      targetOrder.status === 'PAYMENT_PENDING';
-    autoPayTriggeredRef.current = highlightId;
-
-    const next = new URLSearchParams(searchParams);
-    next.delete('autopay');
-    setSearchParams(next, { replace: true });
-
-    if (unpaid) {
-      void startPayment(targetOrder);
-    }
-  }, [orders, searchParams, setSearchParams]);
 
   const handleCopyToken = async (order: CustomerOrder) => {
     if (!order.qrToken) return;
@@ -449,8 +496,11 @@ export function OrdersPage() {
   };
 
   const handleSubmitReview = async (orderId: string) => {
+    if (submittingReview) return;
     if (reviewComment.trim().length < 3) {
-      setError('Please write at least 3 characters for your review.');
+      const msg = 'Please write at least 3 characters for your review.';
+      setError(msg);
+      toast.error(msg);
       return;
     }
     setSubmittingReview(true);
@@ -467,10 +517,14 @@ export function OrdersPage() {
       setReviewOrderId(null);
       setReviewComment('');
       setReviewRating(5);
-      setActionMessage('Thanks for sharing feedback on this pickup!');
+      const msg = 'Thanks for sharing feedback on this pickup!';
+      setActionMessage(msg);
+      toast.success(msg);
       await loadOrders();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not submit review');
+      const msg = err instanceof ApiError ? err.message : 'Could not submit review';
+      setError(msg);
+      toast.error(msg);
     } finally {
       setSubmittingReview(false);
     }
@@ -590,14 +644,35 @@ export function OrdersPage() {
                     : t(locale, 'noPastOrders')}
               </h2>
               <p className="mx-auto mt-1.5 max-w-md text-xs text-[#5E6B63]">
-                {t(locale, 'noOrdersYet')}
+                {orders.length === 0
+                  ? t(locale, 'noOrdersYet')
+                  : tab === 'ACTIVE'
+                    ? locale === 'hi'
+                      ? 'आपके सभी पिछले ऑर्डर Past टैब में देखे जा सकते हैं।'
+                      : 'All your previous orders can be viewed in the Past tab.'
+                    : locale === 'hi'
+                      ? 'आपके वर्तमान सक्रिय ऑर्डर Active टैब में हैं।'
+                      : 'Your current active holds or pickup tickets are waiting in the Active tab.'}
               </p>
-              <Link
-                to="/"
-                className="mt-5 inline-flex w-full max-w-sm items-center justify-center rounded-2xl bg-[#0B5D3B] px-5 py-3 text-sm font-extrabold text-white transition hover:bg-[#094C30]"
-              >
-                {t(locale, 'seeTonightsItems')}
-              </Link>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                {orders.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setTab(tab === 'ACTIVE' ? 'PAST' : 'ACTIVE')}
+                    className="inline-flex items-center justify-center rounded-2xl border border-[#CBE2D2] bg-[#EFF7F1] px-5 py-3 text-sm font-extrabold text-[#0B5D3B] transition hover:bg-[#E3F2EA]"
+                  >
+                    {tab === 'ACTIVE'
+                      ? `${t(locale, 'pastTab')} (${pastOrders.length})`
+                      : `${t(locale, 'activeTab')} (${activeOrders.length})`}
+                  </button>
+                )}
+                <Link
+                  to="/"
+                  className="inline-flex w-full max-w-sm items-center justify-center rounded-2xl bg-[#0B5D3B] px-5 py-3 text-sm font-extrabold text-white transition hover:bg-[#094C30]"
+                >
+                  {t(locale, 'seeTonightsItems')}
+                </Link>
+              </div>
             </div>
 
             {/* 3-Step Guide */}
@@ -643,8 +718,341 @@ export function OrdersPage() {
               </div>
             </div>
           </div>
+        ) : tab === 'PAST' ? (
+          <div className="grid items-start gap-3 md:grid-cols-2">
+            {visibleOrders.map((order) => {
+              const money = getOrderMoney(order);
+              const isExpanded = Boolean(expandedPastIds[order.id]);
+              const paid = wasOrderPaid(order, money);
+              const isRefunded =
+                order.status === 'REFUNDED' ||
+                (money.refundedPaise > 0 && order.status !== 'NO_SHOW_FORFEITED');
+              const slotStart =
+                order.pickupSlotStart ?? order.items[0]?.pickupStart ?? null;
+              const slotEnd =
+                order.pickupSlotEnd ?? order.items[0]?.pickupEnd ?? null;
+
+              return (
+                <article
+                  key={order.id}
+                  className="space-y-3 rounded-3xl border border-[#E6DFD1] bg-white p-4 shadow-xs"
+                >
+                  {/* Compact Header */}
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-base font-extrabold text-[#18221D]">
+                          {order.businessName}
+                        </span>
+                        <OrderStatusBadge
+                          status={order.displayStatus ?? order.status}
+                          refundBadge={order.refundBadge}
+                          locale={locale}
+                        />
+                      </div>
+                      <div className="mt-0.5 text-xs text-[#5E6B63]">
+                        {order.locationName}, {order.neighborhood} ·{' '}
+                        {formatIstDate(order.createdAt)}
+                      </div>
+                      <div className="mt-0.5 font-mono text-[11px] text-[#6E7A72]">
+                        {order.orderNumber}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Compact Items Summary */}
+                  <div className="space-y-1.5 rounded-2xl border border-[#EFE8DA] bg-[#FBF9F4] p-3">
+                    {order.items.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-start justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <span className="font-bold text-[#18221D]">
+                            {item.quantity}× {item.title}
+                          </span>
+                          {isExpanded && (
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                              {item.dietaryType && (
+                                <DietaryBadge
+                                  dietaryType={item.dietaryType}
+                                  locale={locale}
+                                  compact
+                                />
+                              )}
+                              {item.listingType && (
+                                <span className="rounded-full bg-[#EFE8DA] px-2 py-0.5 text-[10px] font-bold text-[#4F5B54]">
+                                  {LISTING_TYPE_LABELS[item.listingType as ListingType] ??
+                                    item.listingType}
+                                </span>
+                              )}
+                              {item.portionLabel && (
+                                <span className="text-[11px] text-[#5E6B63]">
+                                  {item.portionLabel}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                        <span className="shrink-0 font-bold text-[#18221D] tabular-nums">
+                          {formatInr(item.lineTotalPaise)}
+                        </span>
+                      </div>
+                    ))}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E6DFD1] pt-2 text-xs">
+                      {isRefunded ? (
+                        <span className="font-bold text-[#0B5D3B]">
+                          {t(locale, 'refundedLabel')}:{' '}
+                          {formatInr(money.refundedPaise)} {t(locale, 'ofPaidLabel')}{' '}
+                          {formatInr(money.amountChargedPaise)}
+                          {order.noShow &&
+                            order.noShow.platformFeeRetainedPaise > 0 && (
+                              <span className="ml-1 font-normal text-emerald-800">
+                                ({t(locale, 'platformFeeRetained')}:{' '}
+                                {formatInr(order.noShow.platformFeeRetainedPaise)})
+                              </span>
+                            )}
+                        </span>
+                      ) : order.status === 'COLLECTED' ? (
+                        <span className="font-bold text-[#18221D]">
+                          {t(locale, 'totalPaid')}: {formatInr(money.amountChargedPaise)}
+                        </span>
+                      ) : order.status === 'NO_SHOW_FORFEITED' ? (
+                        <span className="font-bold text-[#3D4B43]">
+                          {t(locale, 'totalPaid')}: {formatInr(money.amountChargedPaise)}
+                        </span>
+                      ) : !paid ? (
+                        <span className="font-semibold text-stone-600">
+                          {t(locale, 'notChargedLabel')}
+                        </span>
+                      ) : (
+                        <span className="font-bold text-[#18221D]">
+                          {t(locale, 'amountPaid')}: {formatInr(money.amountChargedPaise)}
+                        </span>
+                      )}
+
+                      {order.status === 'COLLECTED' && order.collectedAt && (
+                        <span className="text-[11px] text-[#5E6B63]">
+                          {t(locale, 'collectedLabel')}:{' '}
+                          {formatIstDateTime(order.collectedAt)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Contextual Past Actions + Expand Toggle */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {order.status === 'COLLECTED' &&
+                        !order.hasReview &&
+                        reviewOrderId !== order.id && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReviewOrderId(order.id);
+                              setReviewRating(5);
+                              setReviewComment('');
+                            }}
+                            className="inline-flex items-center gap-1 rounded-xl bg-[#0B5D3B] px-3 py-1.5 text-[11px] font-extrabold text-white hover:bg-[#094C30]"
+                          >
+                            <Star className="h-3 w-3" /> Rate pickup
+                          </button>
+                        )}
+                      {order.status === 'COLLECTED' && order.hasReview && (
+                        <span className="text-[11px] font-bold text-[#0B5D3B]">
+                          ✓ Reviewed
+                        </span>
+                      )}
+                      {order.canDispute && !order.dispute && (
+                        <button
+                          type="button"
+                          onClick={() => setDisputeOrder(order)}
+                          className="rounded-xl border border-[#E6DFD1] px-3 py-1.5 text-[11px] font-bold text-[#C85A32] hover:bg-[#FCEBE6]"
+                        >
+                          {t(locale, 'reportProblem')}
+                        </button>
+                      )}
+                      {order.dispute && (
+                        <span className="rounded-full bg-[#EFE8DA] px-2.5 py-0.5 text-[10px] font-bold text-[#3D4B43]">
+                          {t(locale, 'disputeExistingTitle')}:{' '}
+                          {t(
+                            locale,
+                            `disputeStatus_${order.dispute.status}` as Parameters<
+                              typeof t
+                            >[1],
+                          )}
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleExpanded(setExpandedPastIds, order.id)}
+                      className="inline-flex items-center gap-1 rounded-xl border border-[#E6DFD1] bg-[#FBF9F4] px-3 py-1.5 text-[11px] font-bold text-[#3D4B43] hover:bg-[#EFE8DA]"
+                    >
+                      <span>
+                        {isExpanded
+                          ? t(locale, 'hideDetails')
+                          : t(locale, 'viewDetails')}
+                      </span>
+                      {isExpanded ? (
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Expanded Past Details Drawer */}
+                  {isExpanded && (
+                    <div className="space-y-2.5 border-t border-[#EFE8DA] pt-3">
+                      <PickupSlotBanner
+                        pickupStart={slotStart}
+                        pickupEnd={slotEnd}
+                        locale={locale}
+                        variant="card"
+                      />
+
+                      {paid && (
+                        <PricingBreakdown
+                          foodSubtotalPaise={money.foodSubtotalPaise}
+                          platformFeePaise={money.platformFeePaise}
+                          platformFeeTaxPaise={money.platformFeeTaxPaise}
+                          totalPayablePaise={money.totalPayablePaise}
+                          locale={locale}
+                          mode={isRefunded ? 'refunded' : 'paid'}
+                        />
+                      )}
+
+                      {order.dezzlrReceiptNumber && paid && (
+                        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[#5E6B63]">
+                          <span>
+                            {t(locale, 'receiptPrefix')}:{' '}
+                            <strong className="font-mono text-[#18221D]">
+                              {order.dezzlrReceiptNumber}
+                            </strong>
+                          </span>
+                          {!isRefunded && (
+                            <span className="font-semibold text-[#0B5D3B]">
+                              {t(locale, 'prepaidOnlineSummary')}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {order.status === 'EXPIRED' && (
+                        <div className="rounded-xl border border-stone-200 bg-stone-50 p-2.5 text-xs text-stone-700">
+                          Online payment was not completed within the 5-minute hold window, so held items returned to the store.
+                        </div>
+                      )}
+
+                      {order.status === 'NO_SHOW_FORFEITED' && (
+                        <div className="rounded-xl border border-stone-200 bg-stone-50 p-2.5 text-xs text-stone-800">
+                          <div className="font-extrabold">
+                            {t(locale, 'noShowForfeitedTitle')}
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-stone-600">
+                            {t(locale, 'noShowForfeitedDetail')}
+                          </p>
+                        </div>
+                      )}
+
+                      {order.dispute && (
+                        <div className="rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] p-2.5 text-xs">
+                          <div className="font-extrabold text-[#18221D]">
+                            {translateDisputeKind(
+                              locale,
+                              order.dispute.kind as CustomerOrder['disputeAllowedKinds'][number],
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-[#5E6B63]">
+                            {order.dispute.description}
+                          </p>
+                          {order.dispute.adminNote && (
+                            <p className="mt-1 text-[11px] font-semibold text-[#0B5D3B]">
+                              {t(locale, 'disputeResolutionLabel')}:{' '}
+                              {order.dispute.adminNote}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Inline Review Form */}
+                  {reviewOrderId === order.id && (
+                    <div className="space-y-2 rounded-2xl border border-[#CBE2D2] bg-[#FBF9F4] p-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-extrabold text-[#18221D]">
+                          Rate your pickup experience
+                        </span>
+                        <div className="flex gap-1">
+                          {[1, 2, 3, 4, 5].map((star) => (
+                            <button
+                              key={star}
+                              type="button"
+                              onClick={() => setReviewRating(star)}
+                              className={`rounded-lg px-2 py-0.5 text-xs font-extrabold ${
+                                reviewRating >= star
+                                  ? 'bg-[#F3C64F] text-[#18221D]'
+                                  : 'bg-[#EFE8DA] text-[#5E6B63]'
+                              }`}
+                            >
+                              {star}★
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={reviewComment}
+                        disabled={submittingReview}
+                        onChange={(e) => setReviewComment(e.target.value)}
+                        placeholder="How was the food quality and pickup counter? (min 3 chars)"
+                        className="w-full rounded-xl border border-[#DDD4C4] bg-white p-2 text-base text-[#18221D] sm:text-xs"
+                      />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-[#6E7A72]">
+                          {reviewComment.trim().length < 3
+                            ? `${Math.max(0, 3 - reviewComment.trim().length)} more character(s) needed`
+                            : 'Ready to post'}
+                        </span>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            disabled={submittingReview}
+                            onClick={() => setReviewOrderId(null)}
+                            className="rounded-xl px-3 py-1.5 text-xs font-bold text-[#5E6B63] disabled:opacity-50"
+                          >
+                            {t(locale, 'cancel')}
+                          </button>
+                          <AsyncButton
+                            type="button"
+                            busy={submittingReview}
+                            busyLabel={t(locale, 'submitting')}
+                            disabled={reviewComment.trim().length < 3}
+                            onClick={() => void handleSubmitReview(order.id)}
+                            className="rounded-xl bg-[#0B5D3B] px-4 py-1.5 text-xs font-extrabold text-white hover:bg-[#094C30] disabled:opacity-50"
+                          >
+                            {t(locale, 'submit')}
+                          </AsyncButton>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
         ) : (
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div
+            className={
+              visibleOrders.length === 1
+                ? 'grid grid-cols-1 gap-4'
+                : 'grid items-start gap-4 lg:grid-cols-2'
+            }
+          >
             {visibleOrders.map((order) => {
               const money = getOrderMoney(order);
               const slotStart =
@@ -655,390 +1063,248 @@ export function OrdersPage() {
                 order.status === 'RESERVED' ||
                 order.status === 'FEE_PENDING' ||
                 order.status === 'PAYMENT_PENDING';
+              const isConfirmedTicket =
+                order.status === 'CONFIRMED' && Boolean(order.qrToken);
+              const isSingleDesktopSplit =
+                visibleOrders.length === 1 && (isConfirmedTicket || needsPayment);
+              const showBreakdown = Boolean(expandedBreakdownIds[order.id]);
+              const showPolicy = Boolean(expandedPolicyIds[order.id]);
 
-              return (
-                <article
-                  key={order.id}
-                  className="flex flex-col justify-between space-y-3.5 rounded-3xl border border-[#E6DFD1] bg-white p-5 shadow-xs"
-                >
-                  <div className="space-y-3">
-                    {/* Top Row */}
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-base font-extrabold text-[#18221D]">
-                            {order.businessName}
-                          </span>
-                          <OrderStatusBadge
-                            status={order.displayStatus ?? order.status}
-                            refundBadge={order.refundBadge}
-                            locale={locale}
-                          />
-                        </div>
-                        <div className="mt-0.5 flex items-center gap-1 text-xs text-[#5E6B63]">
-                          <MapPin className="h-3 w-3 text-[#0B5D3B]" />
-                          <span>
-                            {order.locationName}, {order.neighborhood}
-                          </span>
-                        </div>
-                        <div className="mt-0.5 font-mono text-[11px] text-[#6E7A72]">
-                          {order.orderNumber} ·{' '}
-                          {formatIstDate(order.createdAt)}
-                        </div>
-                      </div>
-                      {needsPayment && order.reservationExpiresAt && (
-                        <CountdownBadge
-                          expiresAt={order.reservationExpiresAt}
+              const detailsColumn = (
+                <div className="space-y-3">
+                  {/* Top Row */}
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-base font-extrabold text-[#18221D]">
+                          {order.businessName}
+                        </span>
+                        <OrderStatusBadge
+                          status={order.displayStatus ?? order.status}
+                          refundBadge={order.refundBadge}
                           locale={locale}
                         />
-                      )}
-                    </div>
-
-                    {/* Prominent Pickup Slot */}
-                    <PickupSlotBanner
-                      pickupStart={slotStart}
-                      pickupEnd={slotEnd}
-                      locale={locale}
-                      variant={tab === 'ACTIVE' ? 'detail' : 'card'}
-                    />
-
-                    {/* Itemized Breakdown with Dietary Badges */}
-                    <div className="space-y-1.5 rounded-2xl border border-[#EFE8DA] bg-[#FBF9F4] p-3">
-                      {order.items.map((item) => (
-                        <div
-                          key={item.id}
-                          className="flex items-start justify-between gap-2 text-xs"
-                        >
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-extrabold text-[#18221D]">
-                              {item.quantity}× {item.title}
-                            </span>
-                            {item.dietaryType && (
-                              <DietaryBadge
-                                dietaryType={item.dietaryType}
-                                locale={locale}
-                                compact
-                              />
-                            )}
-                            {item.listingType && (
-                              <span className="rounded-full bg-[#EFE8DA] px-2 py-0.5 text-[10px] font-bold text-[#4F5B54]">
-                                {LISTING_TYPE_LABELS[item.listingType as ListingType] ??
-                                  item.listingType}
-                              </span>
-                            )}
-                            {item.portionLabel && (
-                              <span className="text-[11px] text-[#5E6B63]">
-                                · {item.portionLabel}
-                              </span>
-                            )}
-                          </div>
-                          <span className="shrink-0 font-bold text-[#18221D]">
-                            {formatInr(item.lineTotalPaise)}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-
-                    {/* Money Breakdown */}
-                    <PricingBreakdown
-                      foodSubtotalPaise={money.foodSubtotalPaise}
-                      platformFeePaise={money.platformFeePaise}
-                      platformFeeTaxPaise={money.platformFeeTaxPaise}
-                      totalPayablePaise={money.totalPayablePaise}
-                      locale={locale}
-                    />
-
-                    {order.dezzlrReceiptNumber && (
-                      <div className="flex items-center justify-between text-[11px] text-[#5E6B63]">
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-1 text-xs text-[#5E6B63]">
+                        <MapPin className="h-3 w-3 shrink-0 text-[#0B5D3B]" />
                         <span>
-                          {t(locale, 'receiptPrefix')}:{' '}
-                          <strong className="font-mono text-[#18221D]">
-                            {order.dezzlrReceiptNumber}
-                          </strong>
-                        </span>
-                        <span className="font-semibold text-[#0B5D3B]">
-                          {t(locale, 'prepaidOnlineSummary')}
+                          {order.locationName}, {order.neighborhood}
                         </span>
                       </div>
-                    )}
-
-                    {/* Confirmed QR Ticket */}
-                    {order.status === 'CONFIRMED' && order.qrToken && (
-                      <div className="rounded-2xl border border-[#CBE2D2] bg-[#EFF7F1] p-4">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs font-extrabold uppercase tracking-wider text-[#0B5D3B]">
-                            {t(locale, 'pickupTicketTitle')}
-                          </span>
-                          {slotEnd && (
-                            <WindowCountdown pickupEnd={slotEnd} locale={locale} />
-                          )}
-                        </div>
-
-                        <div className="mt-3 flex flex-col items-center gap-3 sm:flex-row">
-                          <QrCanvas value={order.qrToken} size={156} />
-                          <div className="flex-1 space-y-2 text-center sm:text-left">
-                            {order.pickupCode && (
-                              <div>
-                                <div className="text-[11px] font-bold uppercase tracking-wider text-[#2F6E51]">
-                                  Pickup Code
-                                </div>
-                                <div className="inline-block rounded-xl border border-[#CBE2D2] bg-white px-4 py-1.5 font-mono text-2xl font-extrabold tracking-widest text-[#0B5D3B]">
-                                  {order.pickupCode}
-                                </div>
-                              </div>
-                            )}
-                            <p className="text-xs text-[#2F4538]">
-                              {order.addressLine1} · {order.pickupInstructions}
-                            </p>
-                            <div className="flex flex-wrap justify-center gap-2 sm:justify-start">
-                              <button
-                                type="button"
-                                onClick={() => void handleCopyToken(order)}
-                                className="inline-flex items-center gap-1 rounded-xl border border-[#CBE2D2] bg-white px-3 py-1.5 text-xs font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
-                              >
-                                {copiedOrderId === order.id ? (
-                                  <>
-                                    <ClipboardCheck className="h-3.5 w-3.5" />
-                                    {t(locale, 'qrTokenCopied')}
-                                  </>
-                                ) : (
-                                  <>
-                                    <Clipboard className="h-3.5 w-3.5" />
-                                    {t(locale, 'copyQrToken')}
-                                  </>
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setCancelTarget(order)}
-                                disabled={busyOrderId === order.id}
-                                className="rounded-xl border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50 disabled:opacity-50"
-                              >
-                                {t(locale, 'cancelOrder')}
-                              </button>
-                            </div>
-                          </div>
-                        </div>
+                      <div className="mt-0.5 font-mono text-[11px] text-[#6E7A72]">
+                        {order.orderNumber} · {formatIstDate(order.createdAt)}
                       </div>
-                    )}
-
-                    {/* Hold / Payment Actions */}
-                    {needsPayment && (
-                      <div className="space-y-2">
-                        {pollingOrderId === order.id && (
-                          <div className="rounded-xl bg-[#FEF3D6] px-3 py-2 text-xs font-semibold text-[#8A5A00]">
-                            {t(locale, 'checkingPaymentStatus')}
-                          </div>
-                        )}
-                        <div className="flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            onClick={() => void startPayment(order)}
-                            disabled={busyOrderId === order.id}
-                            className="flex-1 rounded-2xl bg-[#0B5D3B] px-4 py-2.5 text-xs font-extrabold text-white transition hover:bg-[#094C30] disabled:opacity-50"
-                          >
-                            {busyOrderId === order.id
-                              ? t(locale, 'initiatingPayment')
-                              : order.status === 'PAYMENT_PENDING'
-                                ? `${t(locale, 'retryPaymentButton')} · ${formatInr(
-                                    money.totalPayablePaise,
-                                  )}`
-                                : `${t(locale, 'payNowButton')} · ${formatInr(
-                                    money.totalPayablePaise,
-                                  )}`}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setCancelTarget(order)}
-                            disabled={busyOrderId === order.id}
-                            className="rounded-2xl border border-[#E6DFD1] bg-[#FBF9F4] px-4 py-2.5 text-xs font-bold text-[#4F5B54] hover:bg-[#EFE8DA]"
-                          >
-                            {t(locale, 'cancelHold')}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* No-show / Refund / Forfeited notices */}
-                    {order.status === 'NO_SHOW' && (
-                      <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
-                        <div className="font-extrabold">
-                          {t(locale, 'noShowPendingTitle')}
-                        </div>
-                        {order.noShow?.deadlineAt && (
-                          <div className="mt-0.5 text-[11px] font-semibold">
-                            {t(locale, 'noShowDeadlineLabel')}:{' '}
-                            {formatIstDateTime(order.noShow.deadlineAt)}
-                          </div>
-                        )}
-                        <p className="mt-1 text-[11px] text-amber-900">
-                          {t(locale, 'noShowPendingNote')}
-                        </p>
-                      </div>
-                    )}
-
-                    {order.status === 'NO_SHOW_FORFEITED' && (
-                      <div className="rounded-2xl border border-stone-200 bg-stone-50 p-3 text-xs text-stone-800">
-                        <div className="font-extrabold">
-                          {t(locale, 'noShowForfeitedTitle')}
-                        </div>
-                        <p className="mt-1 text-[11px] text-stone-600">
-                          {t(locale, 'noShowForfeitedDetail')}
-                        </p>
-                      </div>
-                    )}
-
-                    {order.status === 'EXPIRED' && (
-                      <div className="rounded-2xl border border-stone-200 bg-stone-50 p-3 text-xs text-stone-700">
-                        Online payment was not completed within the 5-minute hold window, so held items returned to the store.
-                      </div>
-                    )}
-
-                    {order.status === 'REFUND_REQUIRED' && (
-                      <div className="rounded-2xl border border-sky-200 bg-sky-50 p-3 text-xs font-semibold text-sky-900">
-                        {t(locale, 'refundProcessingMessage')}
-                      </div>
-                    )}
-
-                    {(order.status === 'REFUNDED' ||
-                      (money.refundedPaise > 0 &&
-                        order.status !== 'NO_SHOW_FORFEITED')) && (
-                      <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-950">
-                        <strong>{t(locale, 'refundedLabel')}:</strong>{' '}
-                        {formatInr(money.refundedPaise)} {t(locale, 'ofPaidLabel')}{' '}
-                        {formatInr(money.amountChargedPaise)}
-                        {order.noShow &&
-                          order.noShow.platformFeeRetainedPaise > 0 && (
-                            <span className="ml-1 text-[11px] text-emerald-800">
-                              ({t(locale, 'platformFeeRetained')}:{' '}
-                              {formatInr(order.noShow.platformFeeRetainedPaise)})
-                            </span>
-                          )}
-                      </div>
-                    )}
-
-                    {order.status === 'COLLECTED' && order.collectedAt && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950">
-                        <span className="font-bold">
-                          {t(locale, 'collectedLabel')}:{' '}
-                          {formatIstDateTime(order.collectedAt)}
-                        </span>
-                        {!order.hasReview && reviewOrderId !== order.id && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReviewOrderId(order.id);
-                              setReviewRating(5);
-                              setReviewComment('');
-                            }}
-                            className="inline-flex items-center gap-1 rounded-xl bg-[#0B5D3B] px-3 py-1 text-[11px] font-extrabold text-white hover:bg-[#094C30]"
-                          >
-                            <Star className="h-3 w-3" /> Rate pickup
-                          </button>
-                        )}
-                        {order.hasReview && (
-                          <span className="text-[11px] font-bold text-[#0B5D3B]">
-                            ✓ Reviewed
-                          </span>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Inline Review Form */}
-                    {reviewOrderId === order.id && (
-                      <div className="space-y-2 rounded-2xl border border-[#CBE2D2] bg-[#FBF9F4] p-3">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-extrabold text-[#18221D]">
-                            Rate your pickup experience
-                          </span>
-                          <div className="flex gap-1">
-                            {[1, 2, 3, 4, 5].map((star) => (
-                              <button
-                                key={star}
-                                type="button"
-                                onClick={() => setReviewRating(star)}
-                                className={`rounded-lg px-2 py-0.5 text-xs font-extrabold ${
-                                  reviewRating >= star
-                                    ? 'bg-[#F3C64F] text-[#18221D]'
-                                    : 'bg-[#EFE8DA] text-[#5E6B63]'
-                                }`}
-                              >
-                                {star}★
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                        <textarea
-                          rows={2}
-                          value={reviewComment}
-                          onChange={(e) => setReviewComment(e.target.value)}
-                          placeholder="How was the food quality and pickup counter?"
-                          className="w-full rounded-xl border border-[#DDD4C4] bg-white p-2 text-xs"
-                        />
-                        <div className="flex justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setReviewOrderId(null)}
-                            className="rounded-xl px-3 py-1.5 text-xs font-bold text-[#5E6B63]"
-                          >
-                            {t(locale, 'cancel')}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={submittingReview}
-                            onClick={() => void handleSubmitReview(order.id)}
-                            className="rounded-xl bg-[#0B5D3B] px-4 py-1.5 text-xs font-extrabold text-white disabled:opacity-50"
-                          >
-                            {submittingReview ? t(locale, 'submitting') : t(locale, 'submit')}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Existing Dispute Card */}
-                    {order.dispute && (
-                      <div className="rounded-2xl border border-[#DDD4C4] bg-[#FBF9F4] p-3 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-extrabold text-[#18221D]">
-                            {t(locale, 'disputeExistingTitle')}:{' '}
-                            {translateDisputeKind(
-                              locale,
-                              order.dispute.kind as CustomerOrder['disputeAllowedKinds'][number],
-                            )}
-                          </span>
-                          <span className="rounded-full bg-[#EFE8DA] px-2 py-0.5 text-[10px] font-bold text-[#3D4B43]">
-                            {t(
-                              locale,
-                              `disputeStatus_${order.dispute.status}` as Parameters<
-                                typeof t
-                              >[1],
-                            )}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-[#5E6B63]">
-                          {order.dispute.description}
-                        </p>
-                        {order.dispute.adminNote && (
-                          <p className="mt-1 text-[11px] font-semibold text-[#0B5D3B]">
-                            {t(locale, 'disputeResolutionLabel')}:{' '}
-                            {order.dispute.adminNote}
-                          </p>
-                        )}
-                      </div>
+                    </div>
+                    {needsPayment && order.reservationExpiresAt && (
+                      <CountdownBadge
+                        expiresAt={order.reservationExpiresAt}
+                        locale={locale}
+                      />
                     )}
                   </div>
 
-                  {/* Card Footer Policy + Dispute Action */}
-                  <div className="space-y-2 border-t border-[#EFE8DA] pt-2.5">
-                    {(needsPayment || order.status === 'CONFIRMED') && (
-                      <PolicyNotice
-                        publicConfig={publicConfig}
-                        locale={locale}
-                        fallbackPolicyText={order.cancellationPolicySnapshot}
-                      />
-                    )}
-                    {order.canDispute && !order.dispute && (
-                      <div className="flex justify-end">
+                  {/* Prominent Pickup Slot */}
+                  <PickupSlotBanner
+                    pickupStart={slotStart}
+                    pickupEnd={slotEnd}
+                    locale={locale}
+                    variant="detail"
+                  />
+
+                  {/* Itemized Breakdown with Dietary Badges */}
+                  <div className="space-y-1.5 rounded-2xl border border-[#EFE8DA] bg-[#FBF9F4] p-3">
+                    {order.items.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-start justify-between gap-2 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-extrabold text-[#18221D]">
+                            {item.quantity}× {item.title}
+                          </span>
+                          {item.dietaryType && (
+                            <DietaryBadge
+                              dietaryType={item.dietaryType}
+                              locale={locale}
+                              compact
+                            />
+                          )}
+                          {item.listingType && (
+                            <span className="rounded-full bg-[#EFE8DA] px-2 py-0.5 text-[10px] font-bold text-[#4F5B54]">
+                              {LISTING_TYPE_LABELS[item.listingType as ListingType] ??
+                                item.listingType}
+                            </span>
+                          )}
+                          {item.portionLabel && (
+                            <span className="text-[11px] text-[#5E6B63]">
+                              · {item.portionLabel}
+                            </span>
+                          )}
+                        </div>
+                        <span className="shrink-0 font-bold text-[#18221D] tabular-nums">
+                          {formatInr(item.lineTotalPaise)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Compact Paid Summary for Confirmed / Settled Active Orders */}
+                  {!needsPayment && (
+                    <div className="space-y-2 rounded-2xl border border-[#DCEADF] bg-[#F4FAF6] px-3.5 py-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <CheckCircle2 className="h-4 w-4 shrink-0 text-[#0B5D3B]" />
+                          <div>
+                            <span className="font-extrabold text-[#123828]">
+                              {t(locale, 'paidOnlineLabel')} ·{' '}
+                              {formatInr(money.amountChargedPaise)}
+                            </span>
+                            <div className="text-[11px] text-[#2F6E51]">
+                              {t(locale, 'prepaidOnlineSummary')}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            toggleExpanded(setExpandedBreakdownIds, order.id)
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-[#0B5D3B] shadow-2xs hover:bg-emerald-50"
+                        >
+                          <span>{t(locale, 'receiptAndBreakdown')}</span>
+                          {showBreakdown ? (
+                            <ChevronUp className="h-3 w-3" />
+                          ) : (
+                            <ChevronDown className="h-3 w-3" />
+                          )}
+                        </button>
+                      </div>
+
+                      {showBreakdown && (
+                        <div className="space-y-2 border-t border-[#DCEADF] pt-2">
+                          <PricingBreakdown
+                            foodSubtotalPaise={money.foodSubtotalPaise}
+                            platformFeePaise={money.platformFeePaise}
+                            platformFeeTaxPaise={money.platformFeeTaxPaise}
+                            totalPayablePaise={money.totalPayablePaise}
+                            locale={locale}
+                            mode={
+                              order.status === 'REFUND_REQUIRED'
+                                ? 'refunded'
+                                : 'paid'
+                            }
+                          />
+                          {order.dezzlrReceiptNumber && (
+                            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[#5E6B63]">
+                              <span>
+                                {t(locale, 'receiptPrefix')}:{' '}
+                                <strong className="font-mono text-[#18221D]">
+                                  {order.dezzlrReceiptNumber}
+                                </strong>
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* No-show / Refunding notices */}
+                  {order.status === 'NO_SHOW' && (
+                    <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+                      <div className="font-extrabold">
+                        {t(locale, 'noShowPendingTitle')}
+                      </div>
+                      {order.noShow?.deadlineAt && (
+                        <div className="mt-0.5 text-[11px] font-semibold">
+                          {t(locale, 'noShowDeadlineLabel')}:{' '}
+                          {formatIstDateTime(order.noShow.deadlineAt)}
+                        </div>
+                      )}
+                      <p className="mt-1 text-[11px] text-amber-900">
+                        {t(locale, 'noShowPendingNote')}
+                      </p>
+                    </div>
+                  )}
+
+                  {order.status === 'REFUND_REQUIRED' && (
+                    <div className="rounded-2xl border border-sky-200 bg-sky-50 p-3 text-xs font-semibold text-sky-900">
+                      {t(locale, 'refundProcessingMessage')}
+                    </div>
+                  )}
+
+                  {/* Existing Dispute Card */}
+                  {order.dispute && (
+                    <div className="rounded-2xl border border-[#DDD4C4] bg-[#FBF9F4] p-3 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-extrabold text-[#18221D]">
+                          {t(locale, 'disputeExistingTitle')}:{' '}
+                          {translateDisputeKind(
+                            locale,
+                            order.dispute.kind as CustomerOrder['disputeAllowedKinds'][number],
+                          )}
+                        </span>
+                        <span className="rounded-full bg-[#EFE8DA] px-2 py-0.5 text-[10px] font-bold text-[#3D4B43]">
+                          {t(
+                            locale,
+                            `disputeStatus_${order.dispute.status}` as Parameters<
+                              typeof t
+                            >[1],
+                          )}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[#5E6B63]">
+                        {order.dispute.description}
+                      </p>
+                      {order.dispute.adminNote && (
+                        <p className="mt-1 text-[11px] font-semibold text-[#0B5D3B]">
+                          {t(locale, 'disputeResolutionLabel')}:{' '}
+                          {order.dispute.adminNote}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Compact Policy Toggle for Confirmed Orders */}
+                  {order.status === 'CONFIRMED' && (
+                    <div className="space-y-2 border-t border-[#EFE8DA] pt-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-600">
+                        <button
+                          type="button"
+                          onClick={() => toggleExpanded(setExpandedPolicyIds, order.id)}
+                          className="inline-flex items-center gap-1 font-semibold text-[#0B5D3B] hover:underline"
+                        >
+                          <span>{t(locale, 'paymentPolicyLink')}</span>
+                          {showPolicy ? (
+                            <ChevronUp className="h-3 w-3" />
+                          ) : (
+                            <ChevronDown className="h-3 w-3" />
+                          )}
+                        </button>
+                        {order.canDispute && !order.dispute && (
+                          <button
+                            type="button"
+                            onClick={() => setDisputeOrder(order)}
+                            className="font-bold text-[#C85A32] hover:underline"
+                          >
+                            {t(locale, 'reportProblem')}
+                          </button>
+                        )}
+                      </div>
+                      {showPolicy && (
+                        <PolicyNotice
+                          publicConfig={publicConfig}
+                          locale={locale}
+                          fallbackPolicyText={order.cancellationPolicySnapshot}
+                        />
+                      )}
+                    </div>
+                  )}
+
+                  {order.status !== 'CONFIRMED' &&
+                    order.canDispute &&
+                    !order.dispute && (
+                      <div className="flex justify-end border-t border-[#EFE8DA] pt-2">
                         <button
                           type="button"
                           onClick={() => setDisputeOrder(order)}
@@ -1048,7 +1314,163 @@ export function OrdersPage() {
                         </button>
                       </div>
                     )}
-                  </div>
+                </div>
+              );
+
+              const ticketOrPayColumn = (
+                <div className="space-y-3">
+                  {/* Confirmed QR Ticket */}
+                  {isConfirmedTicket && order.qrToken && (
+                    <div className="rounded-2xl border border-[#CBE2D2] bg-[#EFF7F1] p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-extrabold uppercase tracking-wider text-[#0B5D3B]">
+                          {t(locale, 'pickupTicketTitle')}
+                        </span>
+                        {slotEnd && (
+                          <WindowCountdown pickupEnd={slotEnd} locale={locale} />
+                        )}
+                      </div>
+
+                      <div className="mt-1.5 text-[11px] font-semibold text-[#2F6E51]">
+                        {order.orderNumber} · {t(locale, 'validForThisOrderOnly')}
+                      </div>
+
+                      <div className="mt-3 flex flex-col items-center gap-3 sm:flex-row">
+                        <QrCanvas
+                          value={order.qrToken}
+                          size={isSingleDesktopSplit ? 172 : 152}
+                        />
+                        <div className="flex-1 space-y-2 text-center sm:text-left">
+                          {order.pickupCode && (
+                            <div>
+                              <div className="text-[11px] font-bold uppercase tracking-wider text-[#2F6E51]">
+                                Pickup Code
+                              </div>
+                              <div className="inline-block rounded-xl border border-[#CBE2D2] bg-white px-4 py-1.5 font-mono text-2xl font-extrabold tracking-widest text-[#0B5D3B]">
+                                {order.pickupCode}
+                              </div>
+                            </div>
+                          )}
+                          <p className="text-xs text-[#2F4538]">
+                            {order.addressLine1} ·{' '}
+                            {sanitizePickupInstructions(order.pickupInstructions)}
+                          </p>
+                          <div className="flex flex-wrap justify-center gap-2 sm:justify-start">
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyToken(order)}
+                              className="inline-flex items-center gap-1 rounded-xl border border-[#CBE2D2] bg-white px-3 py-1.5 text-xs font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
+                            >
+                              {copiedOrderId === order.id ? (
+                                <>
+                                  <ClipboardCheck className="h-3.5 w-3.5" />
+                                  {t(locale, 'qrTokenCopied')}
+                                </>
+                              ) : (
+                                <>
+                                  <Clipboard className="h-3.5 w-3.5" />
+                                  {t(locale, 'copyQrToken')}
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCancelTarget(order)}
+                              disabled={busyOrderId === order.id}
+                              className="rounded-xl border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50 disabled:opacity-50"
+                            >
+                              {t(locale, 'cancelOrder')}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Unpaid Hold -> Breakdown + Payment Actions + Policy */}
+                  {needsPayment && (
+                    <div className="space-y-3">
+                      <PricingBreakdown
+                        foodSubtotalPaise={money.foodSubtotalPaise}
+                        platformFeePaise={money.platformFeePaise}
+                        platformFeeTaxPaise={money.platformFeeTaxPaise}
+                        totalPayablePaise={money.totalPayablePaise}
+                        locale={locale}
+                        mode="due"
+                      />
+
+                      {pollingOrderId === order.id && (
+                        <div className="rounded-xl bg-[#FEF3D6] px-3 py-2 text-xs font-semibold text-[#8A5A00]">
+                          {t(locale, 'checkingPaymentStatus')}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap gap-2">
+                        <AsyncButton
+                          type="button"
+                          onClick={() => void startPayment(order)}
+                          busy={busyOrderId === order.id}
+                          busyLabel={t(locale, 'initiatingPayment')}
+                          className="flex-1 rounded-2xl bg-[#0B5D3B] px-4 py-2.5 text-xs font-extrabold text-white transition hover:bg-[#094C30] disabled:opacity-50"
+                        >
+                          {order.status === 'PAYMENT_PENDING'
+                            ? `${t(locale, 'retryPaymentButton')} · ${formatInr(
+                                money.totalPayablePaise,
+                              )}`
+                            : `${t(locale, 'payNowButton')} · ${formatInr(
+                                money.totalPayablePaise,
+                              )}`}
+                        </AsyncButton>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCancelError('');
+                            setCancelTarget(order);
+                          }}
+                          disabled={busyOrderId === order.id || simModal?.order.id === order.id}
+                          className="rounded-2xl border border-[#E6DFD1] bg-[#FBF9F4] px-4 py-2.5 text-xs font-bold text-[#4F5B54] hover:bg-[#EFE8DA] disabled:opacity-50"
+                        >
+                          {t(locale, 'cancelHold')}
+                        </button>
+                      </div>
+
+                      <CollapsibleSection
+                        title={locale === 'hi' ? 'रद्दीकरण और रिफंड नीति' : 'Cancellation & refund policy'}
+                        defaultOpen={false}
+                      >
+                        <PolicyNotice
+                          publicConfig={publicConfig}
+                          locale={locale}
+                          fallbackPolicyText={order.cancellationPolicySnapshot}
+                        />
+                      </CollapsibleSection>
+                    </div>
+                  )}
+                </div>
+              );
+
+              return (
+                <article
+                  key={order.id}
+                  className={
+                    isSingleDesktopSplit
+                      ? 'rounded-3xl border border-[#E6DFD1] bg-white p-5 shadow-xs lg:grid lg:grid-cols-12 lg:items-start lg:gap-6'
+                      : 'flex flex-col justify-between space-y-3 rounded-3xl border border-[#E6DFD1] bg-white p-5 shadow-xs'
+                  }
+                >
+                  {isSingleDesktopSplit ? (
+                    <>
+                      <div className="lg:col-span-7">{detailsColumn}</div>
+                      <div className="mt-4 lg:col-span-5 lg:mt-0">
+                        {ticketOrPayColumn}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      {detailsColumn}
+                      {(isConfirmedTicket || needsPayment) && ticketOrPayColumn}
+                    </>
+                  )}
                 </article>
               );
             })}
@@ -1058,7 +1480,11 @@ export function OrdersPage() {
 
       {/* Simulated Payment Modal (DEV + simulated_razorpay only) */}
       {simModal && isSimulatedCheckoutAllowed && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        >
           <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-xl">
             <h3 className="text-base font-extrabold text-[#18221D]">
               {t(locale, 'sandboxCheckoutTitle')}
@@ -1066,11 +1492,20 @@ export function OrdersPage() {
             <p className="mt-1 text-xs text-[#5E6B63]">
               {simModal.order.orderNumber} · {formatInr(simModal.init.payNowPaise)}
             </p>
+            {simError && (
+              <div
+                role="alert"
+                className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700"
+              >
+                {simError}
+              </div>
+            )}
             <label className="mt-4 block text-xs font-bold text-[#3D4B43]">
               {t(locale, 'sandboxOutcomeLabel')}
             </label>
             <select
               value={simOutcome}
+              disabled={busyOrderId === simModal.order.id}
               onChange={(e) =>
                 setSimOutcome(
                   e.target.value as
@@ -1080,7 +1515,7 @@ export function OrdersPage() {
                     | 'delayed_after_expiry',
                 )
               }
-              className="mt-1.5 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] p-2.5 text-xs font-semibold"
+              className="mt-1.5 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] p-2.5 text-base font-semibold text-[#18221D] sm:text-xs"
             >
               <option value="success">{t(locale, 'simOutcomeSuccess')}</option>
               <option value="failure">{t(locale, 'simOutcomeFailure')}</option>
@@ -1094,19 +1529,24 @@ export function OrdersPage() {
             <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setSimModal(null)}
-                className="rounded-xl px-4 py-2 text-xs font-bold text-[#5E6B63]"
+                disabled={busyOrderId === simModal.order.id}
+                onClick={() => {
+                  setSimModal(null);
+                  setSimError('');
+                }}
+                className="rounded-xl px-4 py-2 text-xs font-bold text-[#5E6B63] disabled:opacity-50"
               >
                 {t(locale, 'cancel')}
               </button>
-              <button
+              <AsyncButton
                 type="button"
                 onClick={() => void handleSimulatedConfirm()}
-                disabled={busyOrderId === simModal.order.id}
+                busy={busyOrderId === simModal.order.id}
+                busyLabel={t(locale, 'initiatingPayment')}
                 className="rounded-xl bg-[#0B5D3B] px-5 py-2 text-xs font-extrabold text-white hover:bg-[#094C30]"
               >
                 {t(locale, 'confirmSimulatedPayment')}
-              </button>
+              </AsyncButton>
             </div>
           </div>
         </div>
@@ -1120,7 +1560,9 @@ export function OrdersPage() {
           onClose={() => setDisputeOrder(null)}
           onSubmitted={async () => {
             setDisputeOrder(null);
-            setActionMessage(t(locale, 'disputeSubmitted'));
+            const msg = t(locale, 'disputeSubmitted');
+            setActionMessage(msg);
+            toast.success(msg);
             await loadOrders();
           }}
         />
@@ -1128,11 +1570,16 @@ export function OrdersPage() {
 
       {/* Inline Phone Verification Gate */}
       {phoneGateOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        >
           <div className="w-full max-w-md">
             <PhoneVerificationGate
               initialPhone={session.user.phone}
               locale={locale}
+              submitLabel={locale === 'hi' ? 'सत्यापित करें व भुगतान करें' : 'Verify & Pay'}
               onCancel={() => setPhoneGateOrder(null)}
               onVerified={async () => {
                 await refreshProfile();
@@ -1161,6 +1608,7 @@ export function OrdersPage() {
               : `Release unpaid hold ${cancelTarget.orderNumber}?`
             : 'Cancel this order?'
         }
+        error={cancelError}
         confirmLabel={t(locale, 'cancelOrder')}
         cancelLabel={t(locale, 'cancel')}
         tone="danger"
@@ -1168,7 +1616,10 @@ export function OrdersPage() {
         onConfirm={() => {
           if (cancelTarget) void handleCancelOrder(cancelTarget);
         }}
-        onCancel={() => setCancelTarget(null)}
+        onCancel={() => {
+          setCancelError('');
+          setCancelTarget(null);
+        }}
       />
     </div>
   );

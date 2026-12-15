@@ -13,8 +13,8 @@ import {
   User,
 } from 'lucide-react';
 import { formatInr, formatIstDate } from '@dezzlr/shared';
-import { ConfirmDialog } from '@dezzlr/shared-ui';
-import { Link, useNavigate } from 'react-router-dom';
+import { AsyncButton, CollapsibleSection, ConfirmDialog, useToast } from '@dezzlr/shared-ui';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { PasswordRecoveryModal } from '../components/PasswordRecoveryModal';
 import { useAuthCart } from '../context/AuthCartContext';
 import { ApiError, apiFetch, StoredSession } from '../lib/api';
@@ -23,6 +23,13 @@ import { t } from '../lib/translations';
 
 export function AuthPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const toast = useToast();
+  const rawRedirect = searchParams.get('redirect') ?? '';
+  const redirectTo =
+    rawRedirect.startsWith('/') && !rawRedirect.startsWith('//')
+      ? rawRedirect
+      : '';
   const {
     session,
     setSession,
@@ -50,6 +57,12 @@ export function AuthPage() {
   const [savingNotifs, setSavingNotifs] = useState(false);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [unfollowTarget, setUnfollowTarget] = useState<{
+    locationId: string;
+    businessName: string;
+  } | null>(null);
+  const [unfollowing, setUnfollowing] = useState(false);
+  const [unfollowError, setUnfollowError] = useState('');
 
   // Google Sign-In
   const googleBtnRef = useRef<HTMLDivElement | null>(null);
@@ -60,8 +73,27 @@ export function AuthPage() {
     try {
       await logout();
       setConfirmSignOut(false);
+      toast.info('Signed out.');
     } finally {
       setSigningOut(false);
+    }
+  };
+
+  const handleConfirmUnfollow = async () => {
+    if (!unfollowTarget || unfollowing) return;
+    setUnfollowing(true);
+    setUnfollowError('');
+    try {
+      await toggleFavorite(unfollowTarget.locationId);
+      toast.info(`Unfollowed ${unfollowTarget.businessName}.`);
+      setUnfollowTarget(null);
+    } catch (err) {
+      const msg =
+        err instanceof ApiError ? err.message : 'Unable to unfollow store right now.';
+      setUnfollowError(msg);
+      toast.error(msg);
+    } finally {
+      setUnfollowing(false);
     }
   };
 
@@ -78,13 +110,19 @@ export function AuthPage() {
         });
         setSession(res);
         await refreshProfile();
+        toast.success('Signed in with Google.');
+        if (redirectTo) {
+          navigate(redirectTo, { replace: true });
+        }
       } catch (err) {
-        setError(err instanceof ApiError ? err.message : 'Google Sign-In failed');
+        const msg = err instanceof ApiError ? err.message : 'Google Sign-In failed';
+        setError(msg);
+        toast.error(msg);
       } finally {
         setGoogleBusy(false);
       }
     },
-    [setSession, refreshProfile],
+    [setSession, refreshProfile, navigate, redirectTo, toast],
   );
 
   useEffect(() => {
@@ -92,18 +130,23 @@ export function AuthPage() {
     if (session || !gAuth?.enabled || gAuth.mode !== 'google' || !gAuth.clientId) {
       return undefined;
     }
+    const gsiWidth =
+      typeof window !== 'undefined'
+        ? Math.min(280, Math.max(220, window.innerWidth - 96))
+        : 280;
     return mountGoogleSignInButton(
       googleBtnRef.current,
       gAuth.clientId,
       (idToken) => {
         void handleGoogleIdToken(idToken);
       },
-      { width: 320, text: 'continue_with' },
+      { width: gsiWidth, text: 'continue_with' },
     );
   }, [session, publicConfig?.googleAuth, handleGoogleIdToken]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (authSubmitting) return;
     setAuthSubmitting(true);
     setError('');
     setNotice('');
@@ -117,6 +160,10 @@ export function AuthPage() {
         setPassword('');
         setSession(res);
         await refreshProfile();
+        toast.success('Welcome back!');
+        if (redirectTo) {
+          navigate(redirectTo, { replace: true });
+        }
       } else {
         const res = await apiFetch<StoredSession>('/auth/register/customer', {
           method: 'POST',
@@ -131,30 +178,36 @@ export function AuthPage() {
         setPassword('');
         setSession(res);
         await refreshProfile();
-        navigate('/account/security');
+        toast.success('Account created! Next, verify your email & phone.');
+        navigate(redirectTo || '/account/security', { replace: true });
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Authentication failed');
+      const msg = err instanceof ApiError ? err.message : 'Authentication failed';
+      setError(msg);
+      toast.error(msg);
     } finally {
       setAuthSubmitting(false);
     }
   };
 
   const handleToggleNotifications = async () => {
-    if (!session) return;
+    if (!session || savingNotifs) return;
     const next = !(session.user.notificationsEnabled ?? true);
     setSavingNotifs(true);
     setError('');
     setNotice('');
     try {
       await updateProfile({ notificationsEnabled: next });
-      setNotice(
-        next ? 'Notifications enabled for orders and followed stores.' : 'Notifications muted.',
-      );
+      const msg = next
+        ? 'Notifications enabled for orders and followed stores.'
+        : 'Notifications muted.';
+      setNotice(msg);
+      toast.success(msg);
     } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : 'Could not update notification preferences.',
-      );
+      const msg =
+        err instanceof ApiError ? err.message : 'Could not update notification preferences.';
+      setError(msg);
+      toast.error(msg);
     } finally {
       setSavingNotifs(false);
     }
@@ -163,7 +216,7 @@ export function AuthPage() {
   if (!session) {
     return (
       <div className="mx-auto grid max-w-4xl gap-6 p-4 md:grid-cols-12 md:p-0">
-        <div className="space-y-4 rounded-3xl bg-[#0B5D3B] p-6 text-white md:col-span-5 md:p-7">
+        <div className="order-2 space-y-4 rounded-3xl bg-[#0B5D3B] p-6 text-white md:order-1 md:col-span-5 md:p-7">
           <div className="inline-flex rounded-full bg-[#F3C64F] px-3 py-1 text-[11px] font-extrabold text-[#18221D]">
             Dezzlr · Fresh Surplus Food
           </div>
@@ -193,10 +246,11 @@ export function AuthPage() {
           </ul>
         </div>
 
-        <div className="rounded-3xl border border-[#E6DFD1] bg-white p-6 shadow-xs md:col-span-7 md:p-7">
+        <div className="order-1 rounded-3xl border border-[#E6DFD1] bg-white p-6 shadow-xs md:order-2 md:col-span-7 md:p-7">
           <div className="grid grid-cols-2 rounded-2xl bg-[#F6F1E7] p-1">
             <button
               type="button"
+              disabled={authSubmitting}
               onClick={() => {
                 setMode('login');
                 setError('');
@@ -211,6 +265,7 @@ export function AuthPage() {
             </button>
             <button
               type="button"
+              disabled={authSubmitting}
               onClick={() => {
                 setMode('register');
                 setError('');
@@ -248,10 +303,11 @@ export function AuthPage() {
                     type="text"
                     required
                     minLength={2}
+                    disabled={authSubmitting}
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
                     placeholder="e.g. Aarav Sharma"
-                    className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2.5 text-sm font-medium"
+                    className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2.5 text-base font-medium sm:text-sm"
                   />
                 </div>
                 <div>
@@ -260,10 +316,11 @@ export function AuthPage() {
                   </label>
                   <input
                     type="tel"
+                    disabled={authSubmitting}
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="+919800000000"
-                    className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2.5 text-sm font-medium"
+                    className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2.5 text-base font-medium sm:text-sm"
                   />
                 </div>
               </>
@@ -277,10 +334,11 @@ export function AuthPage() {
                 type="email"
                 autoComplete={mode === 'login' ? 'username' : 'email'}
                 required
+                disabled={authSubmitting}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
-                className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2.5 text-sm font-medium"
+                className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2.5 text-base font-medium sm:text-sm"
               />
             </div>
 
@@ -292,12 +350,13 @@ export function AuthPage() {
                 {mode === 'login' && (
                   <button
                     type="button"
+                    disabled={authSubmitting}
                     onClick={() => {
                       setError('');
                       setNotice('');
                       setForgotModalOpen(true);
                     }}
-                    className="text-xs font-bold text-[#0B5D3B] hover:underline"
+                    className="text-xs font-bold text-[#0B5D3B] hover:underline disabled:opacity-50"
                   >
                     {t(locale, 'forgotPasswordLink')}
                   </button>
@@ -308,24 +367,22 @@ export function AuthPage() {
                 autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                 required
                 minLength={8}
+                disabled={authSubmitting}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="At least 8 characters"
-                className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2.5 text-sm font-medium"
+                className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2.5 text-base font-medium sm:text-sm"
               />
             </div>
 
-            <button
+            <AsyncButton
               type="submit"
-              disabled={authSubmitting}
-              className="w-full rounded-2xl bg-[#0B5D3B] py-3 text-sm font-extrabold text-white transition hover:bg-[#094C30] disabled:opacity-50"
+              busy={authSubmitting}
+              busyLabel={mode === 'login' ? 'Signing in...' : 'Creating account...'}
+              className="w-full justify-center rounded-2xl bg-[#0B5D3B] py-3 text-sm font-extrabold text-white transition hover:bg-[#094C30]"
             >
-              {authSubmitting
-                ? 'Please wait...'
-                : mode === 'login'
-                  ? 'Sign In'
-                  : 'Create Customer Account'}
-            </button>
+              {mode === 'login' ? 'Sign In' : 'Create Customer Account'}
+            </AsyncButton>
           </form>
 
           {publicConfig?.googleAuth?.enabled && publicConfig.googleAuth.mode === 'google' && (
@@ -524,16 +581,17 @@ export function AuthPage() {
 
       {/* Followed Stores */}
       {favorites.length > 0 && (
-        <section className="space-y-3 rounded-3xl border border-[#E6DFD1] bg-white p-5">
-          <h2 className="flex items-center gap-2 text-sm font-extrabold text-[#18221D]">
-            <Store className="h-4 w-4 text-[#0B5D3B]" />
-            Followed Stores ({favorites.length})
-          </h2>
+        <CollapsibleSection
+          title={`Followed Stores (${favorites.length})`}
+          badge={favorites.length}
+          defaultOpen={favorites.length <= 3}
+          action={<Store className="h-4 w-4 text-[#0B5D3B]" />}
+        >
           <div className="divide-y divide-stone-100">
             {favorites.map((fav) => (
               <div
                 key={fav.locationId}
-                className="flex items-center justify-between gap-3 py-2.5 text-xs"
+                className="flex items-center justify-between gap-3 py-2.5 text-xs first:pt-0 last:pb-0"
               >
                 <Link
                   to={`/stores/${fav.locationId}`}
@@ -543,15 +601,21 @@ export function AuthPage() {
                 </Link>
                 <button
                   type="button"
-                  onClick={() => void toggleFavorite(fav.locationId)}
-                  className="text-xs font-semibold text-stone-500 hover:text-red-700"
+                  onClick={() => {
+                    setUnfollowError('');
+                    setUnfollowTarget({
+                      locationId: fav.locationId,
+                      businessName: fav.businessName,
+                    });
+                  }}
+                  className="rounded-lg px-2 py-1 text-xs font-semibold text-stone-500 hover:bg-red-50 hover:text-red-700"
                 >
                   Unfollow
                 </button>
               </div>
             ))}
           </div>
-        </section>
+        </CollapsibleSection>
       )}
 
       {/* Legal Policies & Account Deletion (Dedicated Pages) */}
@@ -604,6 +668,26 @@ export function AuthPage() {
         busy={signingOut}
         onConfirm={() => void handleConfirmSignOut()}
         onCancel={() => setConfirmSignOut(false)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(unfollowTarget)}
+        title="Unfollow store?"
+        message={
+          unfollowTarget
+            ? `Stop receiving surplus batch alerts from ${unfollowTarget.businessName}?`
+            : 'Stop following this store?'
+        }
+        error={unfollowError}
+        confirmLabel="Unfollow"
+        cancelLabel="Keep following"
+        tone="danger"
+        busy={unfollowing}
+        onConfirm={() => void handleConfirmUnfollow()}
+        onCancel={() => {
+          setUnfollowError('');
+          setUnfollowTarget(null);
+        }}
       />
     </div>
   );

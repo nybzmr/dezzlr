@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { RefreshCw, Scale } from 'lucide-react';
+import { RefreshCw, Scale, X } from 'lucide-react';
 import {
   DisputeResolution,
   formatDisputeKindLabel,
@@ -13,6 +13,7 @@ import {
   formatSellerDecisionLabel,
   formatSettlementOutcomeLabel,
 } from '@dezzlr/shared';
+import { AsyncButton, CollapsibleSection } from '@dezzlr/shared-ui';
 import { ApiError, apiFetch } from '../lib/api';
 
 interface AdminDisputeTimeline {
@@ -65,7 +66,7 @@ type DisputeFilter = 'ALL' | 'OPEN' | 'RESOLVED_CUSTOMER' | 'RESOLVED_MERCHANT';
 function disputeStatusClass(status: string): string {
   if (status === 'OPEN') return 'bg-red-100 text-red-900';
   if (status === 'RESOLVED_CUSTOMER') return 'bg-amber-100 text-amber-900';
-  return 'bg-emerald-100 text-emerald-900';
+  return 'bg-emerald-100 text-[#0B5D3B]';
 }
 
 function buildTimelineEvents(d: AdminDisputeItem): Array<{ label: string; time: string }> {
@@ -184,6 +185,7 @@ export function DisputesPage({
     resolution: DisputeResolution;
   } | null>(null);
   const [adminNote, setAdminNote] = useState('');
+  const [modalError, setModalError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const loadDisputes = useCallback(
@@ -214,10 +216,20 @@ export function DisputesPage({
     void loadDisputes(filter);
   }, [filter, loadDisputes]);
 
+  useEffect(() => {
+    if (!pendingAction) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) setPendingAction(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingAction, submitting]);
+
   const openConfirmModal = (
     dispute: AdminDisputeItem,
     resolution: DisputeResolution,
   ) => {
+    setModalError('');
     setPendingAction({ dispute, resolution });
     if (resolution === 'REFUND_FULL') {
       setAdminNote('Full refund approved after dispute review');
@@ -229,13 +241,14 @@ export function DisputesPage({
   };
 
   const confirmResolve = async () => {
-    if (!pendingAction) return;
+    if (!pendingAction || submitting) return;
     const cleanNote = adminNote.trim();
-    if (!cleanNote) {
-      onError('Please enter an admin resolution note.');
+    if (cleanNote.length < 3) {
+      setModalError('Please enter at least 3 characters in the admin resolution note.');
       return;
     }
     setSubmitting(true);
+    setModalError('');
     onError('');
     onMessage('');
     try {
@@ -255,13 +268,15 @@ export function DisputesPage({
         res.negativeAdjustmentPaise < 0
           ? ` Post-payout adjustment recorded: ${formatInr(res.negativeAdjustmentPaise)}.`
           : '';
+      setPendingAction(null);
       onMessage(
         `Dispute for ${res.orderNumber} resolved (${formatDisputeResolutionLabel(res.resolution)}).${adjSuffix}`,
       );
-      setPendingAction(null);
       await loadDisputes(filter);
     } catch (e) {
-      onError(e instanceof ApiError ? e.message : 'Failed to resolve dispute');
+      const text = e instanceof ApiError ? e.message : 'Failed to resolve dispute';
+      setModalError(text);
+      onError(text);
     } finally {
       setSubmitting(false);
     }
@@ -269,14 +284,14 @@ export function DisputesPage({
 
   return (
     <div className="space-y-4 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E4DDD0] bg-white p-4">
         <div>
-          <h2 className="flex items-center gap-2 text-base font-extrabold text-stone-900">
-            <Scale className="h-4 w-4 text-stone-800" />
+          <h1 className="flex items-center gap-2 text-base font-extrabold text-[#18221D]">
+            <Scale className="h-4 w-4 text-[#0B5D3B]" />
             Customer Disputes Queue
-          </h2>
+          </h1>
           <p className="text-stone-500">
-            Review customer reason, order timeline, and seller decision before refunding or releasing merchant payout holds.
+            Review customer reason, timeline, and merchant decision before refunding or releasing payout holds.
           </p>
         </div>
 
@@ -287,10 +302,10 @@ export function DisputesPage({
                 key={key}
                 type="button"
                 onClick={() => setFilter(key)}
-                className={`rounded-xl px-3 py-1.5 font-bold ${
+                className={`rounded-xl px-3 py-1.5 font-bold transition ${
                   filter === key
-                    ? 'bg-stone-900 text-white'
-                    : 'border border-stone-200 bg-white text-stone-600 hover:bg-stone-50'
+                    ? 'bg-[#0B5D3B] text-white'
+                    : 'border border-[#D8D0C2] bg-[#FAF7F2] text-stone-700 hover:bg-stone-100'
                 }`}
               >
                 {key === 'ALL' ? 'All' : formatDisputeStatusLabel(key)}
@@ -299,17 +314,24 @@ export function DisputesPage({
           )}
           <button
             type="button"
+            disabled={loading}
             onClick={() => void loadDisputes(filter)}
-            className="inline-flex items-center gap-1 rounded-xl border border-stone-200 px-3 py-1.5 font-semibold text-stone-700"
+            className="inline-flex items-center gap-1 rounded-xl border border-[#D8D0C2] bg-white px-3 py-1.5 font-bold text-[#18221D] hover:bg-stone-50 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
+            {loading ? 'Refreshing...' : 'Refresh'}
           </button>
         </div>
       </div>
 
-      {disputes.length === 0 ? (
-        <div className="rounded-2xl border border-stone-200 bg-white p-8 text-center text-stone-500">
+      {loading && disputes.length === 0 ? (
+        <div className="space-y-3">
+          {[1, 2].map((i) => (
+            <div key={i} className="h-40 animate-pulse rounded-2xl border border-[#E4DDD0] bg-white" />
+          ))}
+        </div>
+      ) : disputes.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-[#D8D0C2] bg-white p-8 text-center text-stone-500">
           No disputes match the current filter.
         </div>
       ) : (
@@ -322,12 +344,12 @@ export function DisputesPage({
             return (
               <div
                 key={d.id}
-                className="space-y-3 rounded-2xl border border-stone-200 bg-white p-5"
+                className="space-y-3 rounded-2xl border border-[#E4DDD0] bg-white p-5"
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-sm font-extrabold text-stone-900">
+                      <span className="font-mono text-sm font-extrabold text-[#18221D]">
                         {d.orderNumber}
                       </span>
                       <span
@@ -335,7 +357,7 @@ export function DisputesPage({
                       >
                         {formatDisputeStatusLabel(d.status)}
                       </span>
-                      <span className="rounded bg-stone-100 px-2 py-0.5 text-[10px] font-bold text-stone-800">
+                      <span className="rounded bg-[#FAF7F2] px-2 py-0.5 text-[10px] font-bold text-stone-800">
                         {formatDisputeKindLabel(d.kind)}
                       </span>
                       {d.payableStatus && (
@@ -351,7 +373,7 @@ export function DisputesPage({
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap gap-3 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-[11px]">
+                  <div className="flex flex-wrap gap-3 rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] px-3 py-2 text-[11px]">
                     <div>
                       Charged: <strong>{formatInr(d.amountChargedPaise)}</strong>
                     </div>
@@ -368,16 +390,16 @@ export function DisputesPage({
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                  <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3">
-                    <div className="font-bold text-stone-800">Customer Reason</div>
+                  <div className="rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-3">
+                    <div className="font-bold text-[#18221D]">Customer Reason</div>
                     <p className="mt-1 text-stone-700">{d.description}</p>
                     <div className="mt-1 text-[11px] text-stone-500">
                       Opened: {formatIstDateTime(d.createdAt)}
                     </div>
                   </div>
 
-                  <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3">
-                    <div className="font-bold text-stone-800">
+                  <div className="rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-3">
+                    <div className="font-bold text-[#18221D]">
                       Merchant Decision & Note
                     </div>
                     <div className="mt-1 text-stone-700">
@@ -385,7 +407,7 @@ export function DisputesPage({
                       <strong>
                         {d.sellerDecision
                           ? formatSellerDecisionLabel(d.sellerDecision)
-                          : 'None recorded (collected / other)'}
+                          : 'None recorded'}
                       </strong>
                       {d.settlementOutcome && (
                         <span className="ml-2 text-[11px] text-stone-500">
@@ -404,20 +426,23 @@ export function DisputesPage({
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-stone-200 p-3">
-                  <div className="mb-2 font-bold text-stone-800">Order Timeline</div>
+                <CollapsibleSection
+                  title="Order & Dispute Timeline"
+                  badge={`${timelineEvents.length} events`}
+                  defaultOpen={false}
+                >
                   <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-4">
                     {timelineEvents.map((ev) => (
                       <div
                         key={ev.label}
-                        className="rounded-lg bg-stone-50 px-2.5 py-1.5 text-[11px]"
+                        className="rounded-lg bg-[#FAF7F2] px-2.5 py-1.5 text-[11px]"
                       >
-                        <div className="font-semibold text-stone-800">{ev.label}</div>
+                        <div className="font-semibold text-[#18221D]">{ev.label}</div>
                         <div className="text-stone-500">{ev.time}</div>
                       </div>
                     ))}
                   </div>
-                </div>
+                </CollapsibleSection>
 
                 {d.status === 'OPEN' ? (
                   <div className="flex flex-wrap items-center justify-end gap-2 border-t border-stone-100 pt-3">
@@ -444,13 +469,13 @@ export function DisputesPage({
                     <button
                       type="button"
                       onClick={() => openConfirmModal(d, 'UPHELD')}
-                      className="rounded-xl bg-emerald-800 px-3.5 py-2 font-bold text-white hover:bg-emerald-900"
+                      className="rounded-xl bg-[#0B5D3B] px-3.5 py-2 font-bold text-white hover:bg-[#08452B]"
                     >
                       Uphold Merchant
                     </button>
                   </div>
                 ) : (
-                  <div className="rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-stone-700">
+                  <div className="rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] px-3 py-2 text-stone-700">
                     Resolved as{' '}
                     <strong>
                       {d.resolution
@@ -475,19 +500,46 @@ export function DisputesPage({
         );
         const charged = pendingAction.dispute.amountChargedPaise;
         return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-            <div className="w-full max-w-lg space-y-4 rounded-2xl border border-stone-200 bg-white p-6 shadow-xl">
-              <div>
-                <h3 className="text-base font-extrabold text-stone-900">
-                  Confirm: {movements.title}
-                </h3>
-                <p className="mt-0.5 text-stone-600">
-                  Order <strong>{pendingAction.dispute.orderNumber}</strong> ·{' '}
-                  {pendingAction.dispute.businessName}
-                </p>
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+            role="dialog"
+            aria-modal="true"
+            onClick={() => {
+              if (!submitting) setPendingAction(null);
+            }}
+          >
+            <div
+              className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border border-[#E4DDD0] bg-white p-6 shadow-xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-extrabold text-[#18221D]">
+                    Confirm: {movements.title}
+                  </h3>
+                  <p className="mt-0.5 text-stone-600">
+                    Order <strong>{pendingAction.dispute.orderNumber}</strong> ·{' '}
+                    {pendingAction.dispute.businessName}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => setPendingAction(null)}
+                  aria-label="Close modal"
+                  className="rounded-lg p-1 text-stone-400 hover:bg-stone-100 disabled:opacity-40"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
 
-              <div className="space-y-2 rounded-xl border border-stone-200 bg-stone-50 p-4">
+              {modalError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800">
+                  {modalError}
+                </div>
+              )}
+
+              <div className="space-y-2 rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-4">
                 <div className="text-[11px] font-bold uppercase tracking-wide text-stone-500">
                   Exact Rupee Movements (Charged: {formatInr(charged)})
                 </div>
@@ -503,7 +555,7 @@ export function DisputesPage({
                 </div>
                 <div className="flex justify-between">
                   <span>Merchant net share:</span>
-                  <strong className="text-emerald-800">
+                  <strong className="text-[#0B5D3B]">
                     {formatInr(movements.merchantSharePaise)}
                   </strong>
                 </div>
@@ -511,41 +563,41 @@ export function DisputesPage({
                   <span>Platform retained fee:</span>
                   <strong>{formatInr(movements.platformRetainedPaise)}</strong>
                 </div>
-                <div className="border-t border-stone-200 pt-2 text-[11px] text-stone-600">
+                <div className="border-t border-[#E4DDD0] pt-2 text-[11px] text-stone-600">
                   {movements.payableNote}
                 </div>
               </div>
 
-              <div>
-                <label className="block font-bold text-stone-700">
-                  Admin Resolution Note (sent to customer & merchant)
-                </label>
+              <label className="block font-bold text-[#18221D]">
+                Admin Resolution Note (sent to customer & merchant)
                 <textarea
                   rows={3}
                   maxLength={600}
+                  disabled={submitting}
                   value={adminNote}
                   onChange={(e) => setAdminNote(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-stone-300 p-2.5 text-xs"
+                  className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] p-2.5 text-xs font-normal disabled:opacity-60"
                 />
-              </div>
+              </label>
 
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
                   disabled={submitting}
                   onClick={() => setPendingAction(null)}
-                  className="rounded-xl border border-stone-300 px-4 py-2 font-semibold text-stone-700"
+                  className="rounded-xl border border-[#D8D0C2] px-4 py-2 font-semibold text-stone-700 disabled:opacity-50"
                 >
                   Cancel
                 </button>
-                <button
+                <AsyncButton
                   type="button"
-                  disabled={submitting}
+                  busy={submitting}
+                  busyLabel="Resolving..."
                   onClick={() => void confirmResolve()}
-                  className="rounded-xl bg-stone-900 px-4 py-2 font-bold text-white disabled:opacity-50"
+                  className="rounded-xl bg-[#0B5D3B] px-4 py-2 font-bold text-white hover:bg-[#08452B]"
                 >
-                  {submitting ? 'Resolving...' : 'Confirm Resolution'}
-                </button>
+                  Confirm Resolution
+                </AsyncButton>
               </div>
             </div>
           </div>

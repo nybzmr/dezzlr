@@ -23,7 +23,7 @@ import {
   formatOrderStatusLabel,
   ORDER_FILTER_OPTIONS,
 } from '@dezzlr/shared';
-import { ActionDialog } from '@dezzlr/shared-ui';
+import { ActionDialog, AsyncButton, useToast } from '@dezzlr/shared-ui';
 import { ApiError, apiFetch } from '../lib/api';
 import { useMerchantI18n } from '../lib/i18n';
 
@@ -125,16 +125,23 @@ function statusBadgeClass(displayStatus: string): string {
   }
 }
 
-export function ScannerOrdersPage() {
+export function ScannerOrdersPage({
+  onOrdersChanged,
+}: {
+  onOrdersChanged?: () => void;
+} = {}) {
   const { t } = useMerchantI18n();
+  const toast = useToast();
   const [orders, setOrders] = useState<MerchantOrder[]>([]);
   const [loadingOrders, setLoadingOrders] = useState(true);
+  const [ordersError, setOrdersError] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [showStatusGuide, setShowStatusGuide] = useState(false);
   const [tokenOrCode, setTokenOrCode] = useState('');
+  const [inspecting, setInspecting] = useState(false);
   const [inspected, setInspected] = useState<QrInspectResult | null>(null);
   const [activeLookupPayload, setActiveLookupPayload] = useState<{
     qrToken?: string;
@@ -152,6 +159,7 @@ export function ScannerOrdersPage() {
     unsafeFood: boolean;
   } | null>(null);
   const [cancellingOrder, setCancellingOrder] = useState(false);
+  const [cancelDialogErr, setCancelDialogErr] = useState('');
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -163,6 +171,7 @@ export function ScannerOrdersPage() {
     to?: string;
   }) => {
     setLoadingOrders(true);
+    setOrdersError('');
     try {
       const params = new URLSearchParams();
       const s = overrides?.status ?? statusFilter;
@@ -177,7 +186,7 @@ export function ScannerOrdersPage() {
       const data = await apiFetch<MerchantOrder[]>(`/merchant/orders${qs}`);
       setOrders(data);
     } catch (err) {
-      setScanError(
+      setOrdersError(
         err instanceof ApiError ? err.message : 'Unable to load store bookings right now.',
       );
     } finally {
@@ -194,7 +203,8 @@ export function ScannerOrdersPage() {
 
   const inspectQrCredential = async (rawValue: string) => {
     const trimmed = rawValue.trim();
-    if (!trimmed) return;
+    if (!trimmed || inspecting) return;
+    setInspecting(true);
     setScanError('');
     setCollectResult(null);
     setInspected(null);
@@ -210,12 +220,17 @@ export function ScannerOrdersPage() {
       setActiveLookupPayload(body);
       setCameraOn(false);
     } catch (err) {
-      setScanError(err instanceof ApiError ? err.message : 'Could not verify pickup code.');
+      const text = err instanceof ApiError ? err.message : 'Could not verify pickup code.';
+      setScanError(text);
+      toast.error(text);
+      setCameraOn(false);
+    } finally {
+      setInspecting(false);
     }
   };
 
   const confirmHandover = async () => {
-    if (!inspected || !activeLookupPayload) return;
+    if (!inspected || !activeLookupPayload || collecting) return;
     setScanError('');
     setCollecting(true);
     try {
@@ -230,18 +245,23 @@ export function ScannerOrdersPage() {
       setInspected(null);
       setActiveLookupPayload(null);
       setTokenOrCode('');
-      await loadOrders();
+      toast.success(`Collected ${res.orderNumber}`);
+      onOrdersChanged?.();
+      void loadOrders();
     } catch (err) {
-      setScanError(err instanceof ApiError ? err.message : 'Failed to confirm handover.');
+      const text = err instanceof ApiError ? err.message : 'Failed to confirm handover.';
+      setScanError(text);
+      toast.error(text);
     } finally {
       setCollecting(false);
     }
   };
 
   const submitMerchantCancel = async (reason: string) => {
-    if (!cancelDialogTarget) return;
+    if (!cancelDialogTarget || cancellingOrder) return;
     const { order, unsafeFood } = cancelDialogTarget;
     setCancellingOrder(true);
+    setCancelDialogErr('');
     setScanError('');
     setOrderActionMsg('');
     try {
@@ -253,19 +273,22 @@ export function ScannerOrdersPage() {
         method: 'POST',
         body: JSON.stringify({ reason: reason.trim(), unsafeFood }),
       });
-      setOrderActionMsg(
-        unsafeFood
-          ? `Order ${order.orderNumber} stopped for food safety & cancelled. Full customer refund initiated automatically.`
-          : res.refundQueued
-            ? `Order ${order.orderNumber} cancelled by partner. Full customer refund (${formatInr(
-                order.foodSubtotalPaise + (order.platformFeePaise ?? 0),
-              )}) initiated automatically.`
-            : `Order ${order.orderNumber} cancelled (no customer payment was charged).`,
-      );
+      const msgText = unsafeFood
+        ? `Order ${order.orderNumber} stopped for food safety & cancelled. Full customer refund initiated automatically.`
+        : res.refundQueued
+          ? `Order ${order.orderNumber} cancelled by partner. Full customer refund (${formatInr(
+              order.foodSubtotalPaise + (order.platformFeePaise ?? 0),
+            )}) initiated automatically.`
+          : `Order ${order.orderNumber} cancelled (no customer payment was charged).`;
+      setOrderActionMsg(msgText);
       setCancelDialogTarget(null);
-      await loadOrders();
+      toast.success(`Order ${order.orderNumber} cancelled.`);
+      onOrdersChanged?.();
+      void loadOrders();
     } catch (err) {
-      setScanError(err instanceof ApiError ? err.message : 'Order cancellation failed.');
+      const text = err instanceof ApiError ? err.message : 'Order cancellation failed.';
+      setCancelDialogErr(text);
+      toast.error(text);
     } finally {
       setCancellingOrder(false);
     }
@@ -327,23 +350,32 @@ export function ScannerOrdersPage() {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    const objectUrl = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
-      const canvas = document.createElement('canvas');
-      canvas.width = img.width;
-      canvas.height = img.height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.drawImage(img, 0, 0);
-      const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const decoded = jsQR(data.data, data.width, data.height);
-      if (decoded?.data) {
-        void inspectQrCredential(decoded.data);
-      } else {
-        setScanError('No readable QR code was detected in the uploaded image.');
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.width;
+        canvas.height = img.height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0);
+        const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const decoded = jsQR(data.data, data.width, data.height);
+        if (decoded?.data) {
+          void inspectQrCredential(decoded.data);
+        } else {
+          setScanError('No readable QR code was detected in the uploaded image.');
+        }
+      } finally {
+        URL.revokeObjectURL(objectUrl);
       }
     };
-    img.src = URL.createObjectURL(file);
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      setScanError('Could not read the uploaded image file.');
+    };
+    img.src = objectUrl;
   };
 
   return (
@@ -413,17 +445,21 @@ export function ScannerOrdersPage() {
               className="mt-4 flex gap-2"
             >
               <input
+                disabled={inspecting}
                 value={tokenOrCode}
                 onChange={(e) => setTokenOrCode(e.target.value)}
                 placeholder={t('qrPlaceholder')}
-                className="flex-1 rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2.5 font-mono text-xs"
+                className="flex-1 rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2.5 font-mono text-xs disabled:opacity-60"
               />
-              <button
+              <AsyncButton
                 type="submit"
+                busy={inspecting}
+                busyLabel="Checking..."
+                disabled={!tokenOrCode.trim()}
                 className="rounded-xl bg-[#0B5D3B] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#08452B]"
               >
                 {t('inspectQr')}
-              </button>
+              </AsyncButton>
             </form>
 
             {inspected && (
@@ -492,21 +528,23 @@ export function ScannerOrdersPage() {
                 </div>
 
                 <div className="flex flex-wrap gap-2">
+                  <AsyncButton
+                    type="button"
+                    busy={collecting}
+                    busyLabel={t('recordingHandover')}
+                    onClick={() => void confirmHandover()}
+                    className="flex-1 rounded-xl bg-[#0B5D3B] px-5 py-3 text-sm font-extrabold text-white hover:bg-[#08452B]"
+                  >
+                    {t('prepaidHandOverBtn')}
+                  </AsyncButton>
                   <button
                     type="button"
                     disabled={collecting}
-                    onClick={() => void confirmHandover()}
-                    className="flex-1 rounded-xl bg-[#0B5D3B] px-5 py-3 text-sm font-extrabold text-white hover:bg-[#08452B] disabled:opacity-50"
-                  >
-                    {collecting ? t('recordingHandover') : t('prepaidHandOverBtn')}
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => {
                       setInspected(null);
                       setActiveLookupPayload(null);
                     }}
-                    className="rounded-xl border border-[#D8D0C2] bg-white px-4 py-3 text-xs font-semibold text-stone-700"
+                    className="rounded-xl border border-[#D8D0C2] bg-white px-4 py-3 text-xs font-semibold text-stone-700 disabled:opacity-50"
                   >
                     {t('cancel')}
                   </button>
@@ -584,11 +622,12 @@ export function ScannerOrdersPage() {
                 )}
                 <button
                   type="button"
+                  disabled={loadingOrders}
                   onClick={() => void loadOrders()}
-                  className="inline-flex items-center gap-1 rounded-xl border border-[#D8D0C2] bg-white px-3 py-1.5 text-xs font-semibold"
+                  className="inline-flex items-center gap-1 rounded-xl border border-[#D8D0C2] bg-white px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${loadingOrders ? 'animate-spin' : ''}`} />
-                  {t('refresh')}
+                  {loadingOrders ? 'Refreshing...' : t('refresh')}
                 </button>
               </div>
             </div>
@@ -656,6 +695,19 @@ export function ScannerOrdersPage() {
               </div>
             </div>
 
+            {ordersError && (
+              <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs font-semibold text-red-800">
+                <span>{ordersError}</span>
+                <button
+                  type="button"
+                  onClick={() => void loadOrders()}
+                  className="rounded-lg bg-white px-2.5 py-1 font-bold text-red-800 hover:bg-red-100"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
             {loadingOrders ? (
               <div className="mt-4 h-48 animate-pulse rounded-xl bg-[#FAF7F2]" />
             ) : orders.length === 0 ? (
@@ -663,93 +715,169 @@ export function ScannerOrdersPage() {
                 No store bookings matched your search or filters.
               </div>
             ) : (
-              <div className="mt-4 overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-[#E4DDD0] text-stone-500">
-                    <tr>
-                      <th className="py-2 pr-3">{t('colOrder')}</th>
-                      <th className="py-2 pr-3">{t('colCustomer')}</th>
-                      <th className="py-2 pr-3">{t('colItems')}</th>
-                      <th className="py-2 pr-3">Pickup Slot</th>
-                      <th className="py-2 pr-3">{t('colFoodPrice')}</th>
-                      <th className="py-2 pr-3">{t('colStatus')}</th>
-                      <th className="py-2">{t('colActions')}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-stone-100">
-                    {orders.map((o) => {
-                      const shownStatus = o.displayStatus ?? o.status;
-                      return (
-                        <tr key={o.id}>
-                          <td className="py-2.5 pr-3">
-                            <div className="font-mono font-semibold text-[#18221D]">
+              <>
+                {/* Mobile Bookings Cards */}
+                <div className="mt-4 space-y-2.5 md:hidden">
+                  {orders.map((o) => {
+                    const shownStatus = o.displayStatus ?? o.status;
+                    return (
+                      <div
+                        key={o.id}
+                        className="space-y-2 rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-3 text-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="font-mono font-bold text-[#18221D]">
                               {o.orderNumber}
                             </div>
-                            <div className="text-[10px] text-stone-500">
-                              {formatIstDateTime(o.createdAt)}
+                            <div className="text-[11px] text-stone-500">
+                              {firstNameOnly(o.customerName)} · {formatIstDateTime(o.createdAt)}
                             </div>
-                          </td>
-                          <td className="py-2.5 pr-3">{firstNameOnly(o.customerName)}</td>
-                          <td className="py-2.5 pr-3">
-                            {o.items.map((i) => `${i.quantity}× ${i.title}`).join(', ')}
-                          </td>
-                          <td className="py-2.5 pr-3 text-stone-600">
+                          </div>
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${statusBadgeClass(
+                              shownStatus,
+                            )}`}
+                          >
+                            {formatOrderStatusLabel(shownStatus)}
+                          </span>
+                        </div>
+                        <div className="font-semibold text-[#18221D]">
+                          {o.items.map((i) => `${i.quantity}× ${i.title}`).join(', ')}
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-stone-600">
+                          <span>
                             {o.pickupSlotStart && o.pickupSlotEnd
                               ? `${formatIstDate(o.pickupSlotStart)}, ${formatIstTimeRange(
                                   o.pickupSlotStart,
                                   o.pickupSlotEnd,
                                 )}`
                               : '—'}
-                          </td>
-                          <td className="py-2.5 pr-3 font-bold text-[#0B5D3B]">
+                          </span>
+                          <span className="font-extrabold text-[#0B5D3B]">
                             {formatInr(o.foodSubtotalPaise)}
-                          </td>
-                          <td className="py-2.5 pr-3">
-                            <div className="flex flex-col items-start gap-1">
-                              <span
-                                className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${statusBadgeClass(
-                                  shownStatus,
-                                )}`}
-                              >
-                                {formatOrderStatusLabel(shownStatus)}
-                              </span>
-                              {o.refundBadge && shownStatus !== 'REFUNDED' && shownStatus !== 'REFUND_REQUIRED' && (
-                                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-[#0B5D3B]">
-                                  {o.refundBadge === 'Refunded' ? 'Auto-refunded' : 'Refunding'}
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="py-2.5">
-                            {o.status === 'CONFIRMED' && (
-                              <div className="flex gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setCancelDialogTarget({ order: o, unsafeFood: false })
-                                  }
-                                  className="rounded-lg border border-[#D8D0C2] px-2.5 py-1 text-[11px] font-semibold text-stone-700 hover:bg-stone-50"
-                                >
-                                  {t('cancel')}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setCancelDialogTarget({ order: o, unsafeFood: true })
-                                  }
-                                  className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-semibold text-red-700"
-                                >
-                                  <ShieldAlert className="h-3 w-3" /> {t('unsafeStop')}
-                                </button>
+                          </span>
+                        </div>
+                        {o.status === 'CONFIRMED' && (
+                          <div className="flex gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCancelDialogErr('');
+                                setCancelDialogTarget({ order: o, unsafeFood: false });
+                              }}
+                              className="flex-1 rounded-lg border border-[#D8D0C2] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-stone-700"
+                            >
+                              {t('cancel')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCancelDialogErr('');
+                                setCancelDialogTarget({ order: o, unsafeFood: true });
+                              }}
+                              className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-semibold text-red-700"
+                            >
+                              <ShieldAlert className="h-3 w-3" /> {t('unsafeStop')}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop Table */}
+                <div className="mt-4 hidden overflow-x-auto md:block">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-[#E4DDD0] text-stone-500">
+                      <tr>
+                        <th className="py-2 pr-2">{t('colOrder')}</th>
+                        <th className="py-2 pr-2">{t('colCustomer')}</th>
+                        <th className="py-2 pr-2">{t('colItems')}</th>
+                        <th className="py-2 pr-2">Pickup Slot</th>
+                        <th className="py-2 pr-2">{t('colFoodPrice')}</th>
+                        <th className="py-2 pr-2">{t('colStatus')}</th>
+                        <th className="py-2">{t('colActions')}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone-100">
+                      {orders.map((o) => {
+                        const shownStatus = o.displayStatus ?? o.status;
+                        return (
+                          <tr key={o.id}>
+                            <td className="py-2.5 pr-2">
+                              <div className="font-mono font-semibold text-[#18221D]">
+                                {o.orderNumber}
                               </div>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                              <div className="text-[10px] text-stone-500">
+                                {formatIstDateTime(o.createdAt)}
+                              </div>
+                            </td>
+                            <td className="py-2.5 pr-2">{firstNameOnly(o.customerName)}</td>
+                            <td className="max-w-[160px] py-2.5 pr-2">
+                              {o.items.map((i) => `${i.quantity}× ${i.title}`).join(', ')}
+                            </td>
+                            <td className="py-2.5 pr-2 text-stone-600">
+                              {o.pickupSlotStart && o.pickupSlotEnd
+                                ? `${formatIstDate(o.pickupSlotStart)}, ${formatIstTimeRange(
+                                    o.pickupSlotStart,
+                                    o.pickupSlotEnd,
+                                  )}`
+                                : '—'}
+                            </td>
+                            <td className="py-2.5 pr-2 font-bold whitespace-nowrap text-[#0B5D3B]">
+                              {formatInr(o.foodSubtotalPaise)}
+                            </td>
+                            <td className="py-2.5 pr-2">
+                              <div className="flex flex-col items-start gap-1">
+                                <span
+                                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${statusBadgeClass(
+                                    shownStatus,
+                                  )}`}
+                                >
+                                  {formatOrderStatusLabel(shownStatus)}
+                                </span>
+                                {o.refundBadge && shownStatus !== 'REFUNDED' && shownStatus !== 'REFUND_REQUIRED' && (
+                                  <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-[#0B5D3B]">
+                                    {o.refundBadge === 'Refunded' ? 'Auto-refunded' : 'Refunding'}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-2.5">
+                              {o.status === 'CONFIRMED' && (
+                                <div className="flex flex-wrap gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCancelDialogErr('');
+                                      setCancelDialogTarget({ order: o, unsafeFood: false });
+                                    }}
+                                    className="rounded-lg border border-[#D8D0C2] px-2 py-1 text-[11px] font-semibold whitespace-nowrap text-stone-700 hover:bg-stone-50"
+                                  >
+                                    {t('cancel')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCancelDialogErr('');
+                                      setCancelDialogTarget({ order: o, unsafeFood: true });
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold whitespace-nowrap text-red-700"
+                                  >
+                                    <ShieldAlert className="h-3 w-3" /> {t('unsafeStop')}
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </div>
         </div>
@@ -780,8 +908,12 @@ export function ScannerOrdersPage() {
         confirmLabel={cancelDialogTarget?.unsafeFood ? 'Stop & Refund Customer' : 'Cancel & Refund'}
         tone="danger"
         busy={cancellingOrder}
+        error={cancelDialogErr || undefined}
         onConfirm={(reason) => void submitMerchantCancel(reason)}
-        onCancel={() => setCancelDialogTarget(null)}
+        onCancel={() => {
+          setCancelDialogErr('');
+          setCancelDialogTarget(null);
+        }}
       />
     </div>
   );

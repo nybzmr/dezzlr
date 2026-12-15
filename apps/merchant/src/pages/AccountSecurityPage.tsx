@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { BellRing, CheckCircle2, KeyRound, XCircle } from 'lucide-react';
+import { AsyncButton, useToast } from '@dezzlr/shared-ui';
 import { MerchantAccountSecurityCard } from '../components/MerchantAccountSecurityCard';
 import { triggerOrderAlert } from '../lib/alerts';
 import { useMerchantI18n } from '../lib/i18n';
@@ -10,23 +11,35 @@ export function AccountSecurityPage({
   onVerified: () => Promise<void>;
 }) {
   const { t } = useMerchantI18n();
+  const toast = useToast();
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+  const [testingAlert, setTestingAlert] = useState(false);
   const [notifPerm, setNotifPerm] = useState<string>(() =>
     typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
   );
 
   const handleTestAlert = async () => {
+    if (testingAlert) return;
+    setTestingAlert(true);
     setErr('');
-    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
-      const perm = await Notification.requestPermission().catch(() => 'denied');
-      setNotifPerm(perm);
+    try {
+      if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+        const perm = await Notification.requestPermission().catch(() => 'denied');
+        setNotifPerm(perm);
+      }
+      await triggerOrderAlert({
+        title: 'Dezzlr Order Alert Test',
+        body: 'Live order audio chime and browser alert check passed.',
+      });
+      setMsg(t('testAlertFiredMsg'));
+      toast.success(t('testAlertFiredMsg'));
+    } catch {
+      setErr('Unable to play test alert in this browser.');
+      toast.error('Unable to play test alert in this browser.');
+    } finally {
+      setTestingAlert(false);
     }
-    await triggerOrderAlert({
-      title: 'Dezzlr Order Alert Test',
-      body: 'Live order audio chime and browser alert check passed.',
-    });
-    setMsg(t('testAlertFiredMsg'));
   };
 
   return (
@@ -81,14 +94,16 @@ export function AccountSecurityPage({
             </div>
           </div>
         </div>
-        <button
+        <AsyncButton
           type="button"
+          busy={testingAlert}
+          busyLabel="Playing Alert..."
+          icon={<BellRing className="h-3.5 w-3.5" />}
           onClick={() => void handleTestAlert()}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-[#0B5D3B] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#08452B]"
+          className="rounded-xl bg-[#0B5D3B] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#08452B]"
         >
-          <BellRing className="h-3.5 w-3.5" />
           {t('testAlertBtn')}
-        </button>
+        </AsyncButton>
       </div>
 
       <MerchantAccountSecurityCard

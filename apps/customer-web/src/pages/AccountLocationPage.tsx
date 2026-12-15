@@ -3,11 +3,13 @@ import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
+  Edit3,
   LocateFixed,
   MapPin,
   Save,
 } from 'lucide-react';
 import { LAKHIMPUR_LOCALITIES } from '@dezzlr/shared';
+import { AsyncButton, CollapsibleSection, useToast } from '@dezzlr/shared-ui';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuthCart } from '../context/AuthCartContext';
 import { ApiError } from '../lib/api';
@@ -21,6 +23,7 @@ function estimateDistanceKm(lat1: number, lng1: number, lat2: number, lng2: numb
 
 export function AccountLocationPage() {
   const navigate = useNavigate();
+  const toast = useToast();
   const { session, coords, setCoords, updateProfile } = useAuthCart();
 
   // Pending GPS detection awaiting explicit customer confirmation (never overwrites automatically)
@@ -41,6 +44,7 @@ export function AccountLocationPage() {
   const [manualLng, setManualLng] = useState(coords.lng);
 
   const [saving, setSaving] = useState(false);
+  const [manualOpen, setManualOpen] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -96,6 +100,8 @@ export function AccountLocationPage() {
     localityId?: string | null;
     labelHi?: string;
   }) => {
+    if (saving) return;
+    const prevCoords = coords;
     setSaving(true);
     setError('');
     setNotice('');
@@ -121,21 +127,29 @@ export function AccountLocationPage() {
       }
 
       setDetectedGps(null);
-      setNotice(`Location updated to ${next.label}, ${next.city}.`);
+      setManualOpen(false);
+      const msg = `Location updated to ${next.label}, ${next.city}.`;
+      setNotice(msg);
+      toast.success(msg);
     } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : 'Unable to save selected location.',
-      );
+      // Rollback optimistic location selection on API error
+      setCoords(prevCoords);
+      const msg =
+        err instanceof ApiError ? err.message : 'Unable to save selected location.';
+      setError(msg);
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
   };
 
   const handleConfirmGps = async () => {
-    if (!detectedGps) return;
+    if (!detectedGps || saving) return;
     const addr = detectedGps.suggestedAddress.trim();
     if (addr.length < 3) {
-      setError('Enter a clear locality or street label before confirming.');
+      const msg = 'Enter a clear locality or street label before confirming.';
+      setError(msg);
+      toast.error(msg);
       return;
     }
     await persistLocationSelection({
@@ -149,10 +163,14 @@ export function AccountLocationPage() {
 
   const handleSaveManualAddress = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     const addr = manualAddress.trim();
     const city = manualCity.trim();
     if (addr.length < 3 || city.length < 2) {
-      setError('Enter both your street address or locality and city.');
+      const msg = 'Enter both your street address or locality and city.';
+      setError(msg);
+      toast.error(msg);
+      setManualOpen(true);
       return;
     }
 
@@ -202,19 +220,29 @@ export function AccountLocationPage() {
       </div>
 
       {/* Currently Saved Location */}
-      <div className="flex items-start gap-3 rounded-3xl border border-[#D8E7DC] bg-[#EBF5EE] p-4">
-        <MapPin className="mt-0.5 h-5 w-5 shrink-0 text-[#0B5D3B]" />
-        <div className="text-xs">
-          <div className="font-extrabold uppercase tracking-wide text-[#0B5D3B]">
-            Currently Active Location
-          </div>
-          <div className="mt-0.5 text-sm font-extrabold text-[#18221D]">
-            {coords.address || coords.labelEn}, {coords.city}
-          </div>
-          <div className="mt-0.5 text-[11px] text-[#355644]">
-            Coordinates: {coords.lat.toFixed(4)}, {coords.lng.toFixed(4)}
+      <div className="flex flex-wrap items-start justify-between gap-3 rounded-3xl border border-[#D8E7DC] bg-[#EBF5EE] p-4">
+        <div className="flex items-start gap-3">
+          <MapPin className="mt-0.5 h-5 w-5 shrink-0 text-[#0B5D3B]" />
+          <div className="text-xs">
+            <div className="font-extrabold uppercase tracking-wide text-[#0B5D3B]">
+              Currently Active Location
+            </div>
+            <div className="mt-0.5 text-sm font-extrabold text-[#18221D]">
+              {coords.address || coords.labelEn}, {coords.city}
+            </div>
+            <div className="mt-0.5 text-[11px] text-[#355644]">
+              Coordinates: {coords.lat.toFixed(4)}, {coords.lng.toFixed(4)}
+            </div>
           </div>
         </div>
+        <button
+          type="button"
+          onClick={() => setManualOpen((prev) => !prev)}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBE2D2] bg-white px-3 py-1.5 text-xs font-extrabold text-[#0B5D3B] hover:bg-[#FAF7F2]"
+        >
+          <Edit3 className="h-3.5 w-3.5" />
+          {manualOpen ? 'Close Form' : 'Edit Address'}
+        </button>
       </div>
 
       {error && (
@@ -241,15 +269,16 @@ export function AccountLocationPage() {
               Detect your device position and confirm before updating your saved address.
             </p>
           </div>
-          <button
+          <AsyncButton
             type="button"
-            disabled={detectingGps}
+            busy={detectingGps}
+            busyLabel="Detecting GPS..."
             onClick={handleRequestGps}
-            className="inline-flex items-center gap-2 rounded-2xl bg-[#0B5D3B] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#08452B] disabled:opacity-50"
+            className="inline-flex items-center gap-2 rounded-2xl bg-[#0B5D3B] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#08452B]"
           >
             <LocateFixed className="h-4 w-4" />
-            {detectingGps ? 'Detecting GPS...' : 'Detect My Location'}
-          </button>
+            Detect My Location
+          </AsyncButton>
         </div>
 
         {detectedGps && (
@@ -262,36 +291,40 @@ export function AccountLocationPage() {
                 Street / Locality Label
                 <input
                   value={detectedGps.suggestedAddress}
+                  disabled={saving}
                   onChange={(e) =>
                     setDetectedGps({ ...detectedGps, suggestedAddress: e.target.value })
                   }
-                  className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-white px-3 py-2 text-xs font-medium"
+                  className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-white px-3 py-2 text-base font-medium sm:text-xs"
                 />
               </label>
               <label className="font-bold text-[#18221D]">
                 City
                 <input
                   value={detectedGps.suggestedCity}
+                  disabled={saving}
                   onChange={(e) =>
                     setDetectedGps({ ...detectedGps, suggestedCity: e.target.value })
                   }
-                  className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-white px-3 py-2 text-xs font-medium"
+                  className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-white px-3 py-2 text-base font-medium sm:text-xs"
                 />
               </label>
             </div>
             <div className="flex gap-2">
+              <AsyncButton
+                type="button"
+                busy={saving}
+                busyLabel="Saving..."
+                onClick={() => void handleConfirmGps()}
+                className="rounded-xl bg-[#0B5D3B] px-4 py-2 font-bold text-white hover:bg-[#08452B]"
+              >
+                Confirm Detected Location
+              </AsyncButton>
               <button
                 type="button"
                 disabled={saving}
-                onClick={() => void handleConfirmGps()}
-                className="rounded-xl bg-[#0B5D3B] px-4 py-2 font-bold text-white"
-              >
-                {saving ? 'Saving...' : 'Confirm Detected Location'}
-              </button>
-              <button
-                type="button"
                 onClick={() => setDetectedGps(null)}
-                className="rounded-xl border border-[#DDD4C4] bg-white px-4 py-2 font-bold text-stone-700"
+                className="rounded-xl border border-[#DDD4C4] bg-white px-4 py-2 font-bold text-stone-700 disabled:opacity-50"
               >
                 Dismiss
               </button>
@@ -300,86 +333,97 @@ export function AccountLocationPage() {
         )}
       </section>
 
-      {/* Option 2: Manual Address Entry */}
-      <form
-        onSubmit={handleSaveManualAddress}
-        className="space-y-4 rounded-3xl border border-[#E6DFD1] bg-white p-5 sm:p-6"
+      {/* Option 2: Manual Address Entry (revealed on demand or Edit Address) */}
+      <CollapsibleSection
+        open={manualOpen}
+        onOpenChange={setManualOpen}
+        title="Enter Address or Locality Manually"
+        subtitle="Type your street, landmark, neighborhood, or choose a quick area suggestion"
       >
-        <div>
-          <h2 className="text-base font-extrabold text-[#18221D]">
-            Enter Address or Locality Manually
-          </h2>
-          <p className="text-xs text-stone-500">
-            Type your street, landmark, neighborhood, or full address directly.
-          </p>
-        </div>
+        <form
+          noValidate
+          onSubmit={handleSaveManualAddress}
+          className="space-y-4"
+        >
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <label className="block text-xs font-bold text-[#18221D] sm:col-span-2">
+              Address or Neighborhood
+              <input
+                type="text"
+                required
+                minLength={3}
+                maxLength={240}
+                disabled={saving}
+                value={manualAddress}
+                onChange={(e) => setManualAddress(e.target.value)}
+                placeholder="e.g. House 42, Hospital Road, Near Sadar Chowk"
+                className="mt-1.5 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3.5 py-2.5 text-base font-medium sm:text-sm"
+              />
+            </label>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <label className="block text-xs font-bold text-[#18221D] sm:col-span-2">
-            Address or Neighborhood
-            <input
-              type="text"
-              required
-              minLength={3}
-              maxLength={240}
-              value={manualAddress}
-              onChange={(e) => setManualAddress(e.target.value)}
-              placeholder="e.g. House 42, Hospital Road, Near Sadar Chowk"
-              className="mt-1.5 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3.5 py-2.5 text-sm font-medium"
-            />
-          </label>
-
-          <label className="block text-xs font-bold text-[#18221D]">
-            City / Town
-            <input
-              type="text"
-              required
-              minLength={2}
-              maxLength={80}
-              value={manualCity}
-              onChange={(e) => setManualCity(e.target.value)}
-              placeholder="e.g. Lakhimpur"
-              className="mt-1.5 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3.5 py-2.5 text-sm font-medium"
-            />
-          </label>
-        </div>
-
-        {LAKHIMPUR_LOCALITIES.length > 0 && (
-          <div>
-            <div className="text-[11px] font-bold text-stone-500">
-              Quick Area Suggestions (optional):
-            </div>
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
-              {LAKHIMPUR_LOCALITIES.map((loc) => (
-                <button
-                  key={loc.id}
-                  type="button"
-                  onClick={() => {
-                    setManualAddress(loc.labelEn);
-                    setManualCity(loc.city);
-                    setManualLat(loc.lat);
-                    setManualLng(loc.lng);
-                  }}
-                  className="rounded-full border border-[#DDD4C4] bg-[#FAF7F2] px-3 py-1 text-[11px] font-semibold text-[#18221D] hover:border-[#0B5D3B]"
-                >
-                  {loc.labelEn}
-                </button>
-              ))}
-            </div>
+            <label className="block text-xs font-bold text-[#18221D]">
+              City / Town
+              <input
+                type="text"
+                required
+                minLength={2}
+                maxLength={80}
+                disabled={saving}
+                value={manualCity}
+                onChange={(e) => setManualCity(e.target.value)}
+                placeholder="e.g. Lakhimpur"
+                className="mt-1.5 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3.5 py-2.5 text-base font-medium sm:text-sm"
+              />
+            </label>
           </div>
-        )}
 
-        <div className="flex justify-end border-t border-[#EFEAE0] pt-4">
-          <button
-            type="submit"
-            disabled={saving}
-            className="inline-flex items-center gap-2 rounded-2xl bg-[#0B5D3B] px-5 py-2.5 text-xs font-extrabold text-white hover:bg-[#08452B] disabled:opacity-50"
-          >
-            <Save className="h-4 w-4" />
-            {saving ? 'Saving...' : 'Save Location'}
-          </button>
-        </div>
-      </form>
+          {LAKHIMPUR_LOCALITIES.length > 0 && (
+            <div>
+              <div className="text-[11px] font-bold text-stone-500">
+                Quick Area Suggestions (optional):
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {LAKHIMPUR_LOCALITIES.map((loc) => (
+                  <button
+                    key={loc.id}
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      setManualAddress(loc.labelEn);
+                      setManualCity(loc.city);
+                      setManualLat(loc.lat);
+                      setManualLng(loc.lng);
+                    }}
+                    className="rounded-full border border-[#DDD4C4] bg-[#FAF7F2] px-3 py-1 text-[11px] font-semibold text-[#18221D] hover:border-[#0B5D3B] disabled:opacity-50"
+                  >
+                    {loc.labelEn}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 border-t border-[#EFEAE0] pt-4">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => setManualOpen(false)}
+              className="rounded-2xl border border-[#DDD4C4] px-4 py-2.5 text-xs font-bold text-stone-700 hover:bg-stone-50 disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <AsyncButton
+              type="submit"
+              busy={saving}
+              busyLabel="Saving..."
+              className="inline-flex items-center gap-2 rounded-2xl bg-[#0B5D3B] px-5 py-2.5 text-xs font-extrabold text-white hover:bg-[#08452B]"
+            >
+              <Save className="h-4 w-4" />
+              Save Location
+            </AsyncButton>
+          </div>
+        </form>
+      </CollapsibleSection>
     </div>
   );
 }

@@ -18,6 +18,7 @@ import {
   formatIstDate,
   formatListingCategoryLabel,
 } from '@dezzlr/shared';
+import { ButtonSpinner, useToast } from '@dezzlr/shared-ui';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { DietaryBadge } from '../components/DietaryBadge';
 import { PickupSlotBanner } from '../components/PickupSlotBanner';
@@ -27,6 +28,7 @@ import { ApiError, apiFetch, StorefrontDetailResponse } from '../lib/api';
 export function StoreDetailPage() {
   const { locationId } = useParams<{ locationId: string }>();
   const navigate = useNavigate();
+  const toast = useToast();
   const { session, locale, coords, isFavorited, toggleFavorite } = useAuthCart();
 
   const [storefront, setStorefront] = useState<StorefrontDetailResponse | null>(null);
@@ -34,6 +36,8 @@ export function StoreDetailPage() {
   const [error, setError] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
   const [dietFilter, setDietFilter] = useState('');
+  const [togglingFollow, setTogglingFollow] = useState(false);
+  const [showAllReviews, setShowAllReviews] = useState(false);
 
   const loadStorefront = useCallback(async () => {
     if (!locationId) return;
@@ -75,12 +79,25 @@ export function StoreDetailPage() {
   }, [storefront, categoryFilter, dietFilter]);
 
   const handleToggleFollow = async () => {
-    if (!locationId) return;
+    if (!locationId || togglingFollow) return;
     if (!session) {
-      navigate('/account');
+      navigate(`/account?redirect=/stores/${locationId}`);
       return;
     }
-    await toggleFavorite(locationId);
+    const wasFav = isFavorited(locationId);
+    setTogglingFollow(true);
+    try {
+      await toggleFavorite(locationId);
+      toast.success(
+        wasFav
+          ? `Turned off drop alerts for ${storefront?.store.businessName ?? 'this store'}.`
+          : `Following ${storefront?.store.businessName ?? 'store'} for new drops.`,
+      );
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : 'Unable to update store alerts.');
+    } finally {
+      setTogglingFollow(false);
+    }
   };
 
   if (loading) {
@@ -103,12 +120,21 @@ export function StoreDetailPage() {
         <h1 className="mt-2 text-base font-extrabold text-[#18221D]">
           {error || 'Storefront unavailable'}
         </h1>
-        <Link
-          to="/"
-          className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-[#0B5D3B] px-5 py-2.5 text-xs font-bold text-white"
-        >
-          <ArrowLeft className="h-4 w-4" /> Back to Stores
-        </Link>
+        <div className="mt-4 flex flex-wrap justify-center gap-2">
+          <button
+            type="button"
+            onClick={() => void loadStorefront()}
+            className="rounded-full border border-[#D8D0C2] bg-[#FAF7F2] px-5 py-2.5 text-xs font-bold text-[#18221D]"
+          >
+            Retry
+          </button>
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#0B5D3B] px-5 py-2.5 text-xs font-bold text-white"
+          >
+            <ArrowLeft className="h-4 w-4" /> Back to Stores
+          </Link>
+        </div>
       </div>
     );
   }
@@ -153,15 +179,22 @@ export function StoreDetailPage() {
           />
           <button
             type="button"
+            disabled={togglingFollow}
             onClick={() => void handleToggleFollow()}
-            className={`absolute top-4 right-4 inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-bold shadow-md transition ${
+            className={`absolute top-4 right-4 inline-flex min-h-10 items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-bold shadow-md transition disabled:opacity-75 ${
               fav
                 ? 'bg-[#F3C64F] text-[#18221D]'
                 : 'bg-white/95 text-[#18221D] hover:bg-white'
             }`}
           >
-            {fav ? <BellRing className="h-3.5 w-3.5" /> : <Bell className="h-3.5 w-3.5" />}
-            {fav ? 'Following store' : 'Follow updates'}
+            {togglingFollow ? (
+              <ButtonSpinner className="h-3.5 w-3.5" />
+            ) : fav ? (
+              <BellRing className="h-3.5 w-3.5" />
+            ) : (
+              <Bell className="h-3.5 w-3.5" />
+            )}
+            {togglingFollow ? 'Updating...' : fav ? 'Following store' : 'Follow updates'}
           </button>
 
           {store.logoUrl ? (
@@ -267,13 +300,13 @@ export function StoreDetailPage() {
             Available Items ({visibleListings.length})
           </h2>
 
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex gap-1.5 overflow-x-auto pb-1">
             {categoriesAvailable.length > 1 && (
               <>
                 <button
                   type="button"
                   onClick={() => setCategoryFilter('')}
-                  className={`rounded-full px-3 py-1.5 text-xs font-bold ${
+                  className={`shrink-0 rounded-full px-3.5 py-2 text-xs font-bold ${
                     categoryFilter === ''
                       ? 'bg-[#0B5D3B] text-white'
                       : 'border border-[#D8D0C2] bg-white text-stone-700'
@@ -286,7 +319,7 @@ export function StoreDetailPage() {
                     key={c}
                     type="button"
                     onClick={() => setCategoryFilter(c)}
-                    className={`rounded-full px-3 py-1.5 text-xs font-bold ${
+                    className={`shrink-0 rounded-full px-3.5 py-2 text-xs font-bold ${
                       categoryFilter === c
                         ? 'bg-[#0B5D3B] text-white'
                         : 'border border-[#D8D0C2] bg-white text-stone-700'
@@ -303,7 +336,7 @@ export function StoreDetailPage() {
                 key={dt}
                 type="button"
                 onClick={() => setDietFilter((curr) => (curr === dt ? '' : dt))}
-                className={`rounded-full px-3 py-1.5 text-xs font-bold ${
+                className={`shrink-0 rounded-full px-3.5 py-2 text-xs font-bold ${
                   dietFilter === dt
                     ? 'bg-[#18221D] text-white'
                     : 'border border-[#D8D0C2] bg-white text-stone-700'
@@ -317,7 +350,19 @@ export function StoreDetailPage() {
 
         {visibleListings.length === 0 ? (
           <div className="rounded-3xl border border-dashed border-[#D8D0C2] bg-white p-8 text-center text-xs text-stone-600">
-            No available items match this filter at {location.name} right now.
+            <p>No available items match this filter at {location.name} right now.</p>
+            {(categoryFilter || dietFilter) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCategoryFilter('');
+                  setDietFilter('');
+                }}
+                className="mt-3 rounded-full bg-[#0B5D3B] px-4 py-2 text-xs font-bold text-white"
+              >
+                Show All Items
+              </button>
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -400,11 +445,22 @@ export function StoreDetailPage() {
       {/* Customer Reviews */}
       {reviews.length > 0 && (
         <section className="rounded-3xl border border-[#E6DFD1] bg-white p-5">
-          <h2 className="text-base font-extrabold text-[#18221D]">
-            Customer Reviews ({reviews.length})
-          </h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-base font-extrabold text-[#18221D]">
+              Customer Reviews ({reviews.length})
+            </h2>
+            {reviews.length > 4 && (
+              <button
+                type="button"
+                onClick={() => setShowAllReviews((v) => !v)}
+                className="text-xs font-bold text-[#0B5D3B] hover:underline"
+              >
+                {showAllReviews ? 'Show fewer' : `Show all ${reviews.length} reviews`}
+              </button>
+            )}
+          </div>
           <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-            {reviews.map((rv) => (
+            {(showAllReviews ? reviews : reviews.slice(0, 4)).map((rv) => (
               <div
                 key={rv.id}
                 className="rounded-2xl border border-[#EFEAE0] bg-[#FAF7F0] p-3.5 text-xs"

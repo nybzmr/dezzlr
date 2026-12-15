@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatStaffRoleLabel } from '@dezzlr/shared';
-import { ConfirmDialog } from '@dezzlr/shared-ui';
+import { AsyncButton, ConfirmDialog, ToastProvider } from '@dezzlr/shared-ui';
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate } from 'react-router-dom';
 import { triggerOrderAlert } from './lib/alerts';
 import {
@@ -57,10 +57,13 @@ function MerchantShellInner() {
     getMerchantSession(),
   );
   const [profile, setProfile] = useState<any>(null);
+  const [profileError, setProfileError] = useState('');
+  const [retryingProfile, setRetryingProfile] = useState(false);
 
   const [confirmedCount, setConfirmedCount] = useState(0);
   const [pendingNoShowCount, setPendingNoShowCount] = useState(0);
   const [newOrderToast, setNewOrderToast] = useState<string | null>(null);
+  const [emailBannerDismissed, setEmailBannerDismissed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
@@ -86,8 +89,11 @@ function MerchantShellInner() {
     return () => bindMerchantSessionListener(() => {});
   }, []);
 
+  const userId = session?.user?.id ?? null;
+
   const loadProfile = useCallback(async () => {
-    if (!session) return;
+    if (!userId) return;
+    setProfileError('');
     try {
       const [p, me] = await Promise.all([
         apiFetch('/merchant/me'),
@@ -123,14 +129,15 @@ function MerchantShellInner() {
           });
         }
       }
-    } catch {
-      setProfile(null);
+    } catch (error: any) {
+      setProfileError(error?.message || 'Unable to load store details. Please retry.');
     }
-  }, [session]);
+  }, [userId]);
 
   useEffect(() => {
-    if (!session) {
+    if (!userId) {
       setProfile(null);
+      setProfileError('');
       setConfirmedCount(0);
       setPendingNoShowCount(0);
       knownConfirmedIdsRef.current = null;
@@ -138,7 +145,16 @@ function MerchantShellInner() {
       return;
     }
     void loadProfile();
-  }, [session, loadProfile]);
+  }, [userId, loadProfile]);
+
+  useEffect(() => {
+    if (!mobileDrawerOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMobileDrawerOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileDrawerOpen]);
 
   const currentStaffRole: string | null =
     session && profile?.staff
@@ -150,6 +166,24 @@ function MerchantShellInner() {
     session &&
       (session.user.role === 'MERCHANT_OWNER' || currentStaffRole === 'MANAGER'),
   );
+
+  const refreshOrderBadges = useCallback(async () => {
+    if (!userId) return;
+    try {
+      const [list, noShowRes] = await Promise.all([
+        apiFetch<ConfirmedOrderSummary[]>('/merchant/orders?status=CONFIRMED'),
+        canManageFinance
+          ? apiFetch<{ orders: unknown[] }>('/merchant/no-shows?state=pending').catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      setConfirmedCount(list.length);
+      document.title = `(${list.length}) Dezzlr Partner`;
+      knownConfirmedIdsRef.current = new Set(list.map((o) => o.id));
+      if (noShowRes) setPendingNoShowCount(noShowRes.orders.length);
+    } catch {
+      // Ignore transient errors
+    }
+  }, [userId, canManageFinance]);
 
   // Poll CONFIRMED orders every 20 seconds for live audio + browser alerts
   useEffect(() => {
@@ -366,10 +400,38 @@ function MerchantShellInner() {
     </div>
   );
 
+  const renderStoreFallback = () => {
+    if (profileError) {
+      return (
+        <div className="rounded-2xl border border-red-200 bg-white p-6 text-xs text-red-900">
+          <div className="font-extrabold">Could not load store profile</div>
+          <p className="mt-1 text-red-700">{profileError}</p>
+          <AsyncButton
+            type="button"
+            busy={retryingProfile}
+            busyLabel="Retrying..."
+            onClick={async () => {
+              setRetryingProfile(true);
+              try {
+                await loadProfile();
+              } finally {
+                setRetryingProfile(false);
+              }
+            }}
+            className="mt-3 rounded-xl bg-[#0B5D3B] px-3.5 py-2 font-bold text-white hover:bg-[#08452B]"
+          >
+            Retry Loading Store
+          </AsyncButton>
+        </div>
+      );
+    }
+    return <div className="h-32 animate-pulse rounded-2xl bg-white" />;
+  };
+
   return (
     <div className="min-h-screen bg-[#F6F1E7] lg:flex">
       {/* Desktop Left Sidebar */}
-      <aside className="hidden w-64 shrink-0 flex-col justify-between border-r border-[#08452B] bg-[#0B5D3B] text-white lg:flex">
+      <aside className="hidden w-64 shrink-0 flex-col justify-between border-r border-[#08452B] bg-[#0B5D3B] text-white lg:sticky lg:top-0 lg:flex lg:h-screen lg:overflow-y-auto">
         <div className="space-y-6 p-4">
           <div className="flex items-center gap-2.5 rounded-2xl bg-[#08452B] p-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#F3C64F] text-[#0B5D3B]">
@@ -410,7 +472,12 @@ function MerchantShellInner() {
 
       {/* Mobile Slide-Over Navigation Drawer */}
       {mobileDrawerOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
+        <div
+          className="fixed inset-0 z-50 flex lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Partner navigation"
+        >
           <div
             className="fixed inset-0 bg-black/50"
             onClick={() => setMobileDrawerOpen(false)}
@@ -468,7 +535,7 @@ function MerchantShellInner() {
 
       <div className="min-w-0 flex-1">
         {/* Top Live Operations Bar */}
-        <header className="border-b border-emerald-900/15 bg-[#08452B] px-4 py-2.5 text-xs text-emerald-100">
+        <header className="sticky top-0 z-30 border-b border-emerald-900/15 bg-[#08452B] px-4 py-2.5 text-xs text-emerald-100">
           <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 lg:px-4">
             <div className="flex items-center gap-2.5 font-semibold">
               <button
@@ -527,7 +594,7 @@ function MerchantShellInner() {
             </div>
           )}
 
-          {!session.user.emailVerified && (
+          {!session.user.emailVerified && !emailBannerDismissed && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
               <div className="flex items-center gap-2">
                 <Mail className="h-4 w-4 shrink-0 text-amber-700" />
@@ -535,25 +602,46 @@ function MerchantShellInner() {
                   Verify your account email (<strong>{session.user.email}</strong>) to protect your login and enable Email OTP password recovery.
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => navigate('/security')}
-                className="rounded-xl bg-[#0B5D3B] px-3.5 py-1.5 font-bold text-white hover:bg-[#08452B]"
-              >
-                Verify Email
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => navigate('/security')}
+                  className="rounded-xl bg-[#0B5D3B] px-3.5 py-1.5 font-bold text-white hover:bg-[#08452B]"
+                >
+                  Verify Email
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEmailBannerDismissed(true)}
+                  aria-label="Dismiss email verification reminder"
+                  className="rounded-lg px-2 py-1 font-semibold text-amber-800 hover:bg-amber-100"
+                >
+                  ×
+                </button>
+              </div>
             </div>
           )}
 
           {verificationStatus !== 'VERIFIED' && (
-            <div className="flex items-center gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
-              <AlertCircle className="h-5 w-5 shrink-0 text-amber-600" />
-              <div>
-                <strong>
-                  {t('verificationStatusPrefix')} {verificationStatus}.
-                </strong>{' '}
-                {t('verificationStatusBody')}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
+              <div className="flex items-center gap-3">
+                <AlertCircle className="h-5 w-5 shrink-0 text-amber-600" />
+                <div>
+                  <strong>
+                    {t('verificationStatusPrefix')} {verificationStatus}.
+                  </strong>{' '}
+                  {t('verificationStatusBody')}
+                </div>
               </div>
+              {session.user.role === 'MERCHANT_OWNER' && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/store/kyc')}
+                  className="rounded-xl border border-amber-400 bg-white px-3.5 py-1.5 font-bold text-amber-950 hover:bg-amber-100"
+                >
+                  View KYC & Compliance
+                </button>
+              )}
             </div>
           )}
 
@@ -594,7 +682,16 @@ function MerchantShellInner() {
                 />
               }
             />
-            <Route path="/scan" element={<ScannerOrdersPage />} />
+            <Route
+              path="/scan"
+              element={
+                <ScannerOrdersPage
+                  onOrdersChanged={() => {
+                    void refreshOrderBadges();
+                  }}
+                />
+              }
+            />
             <Route
               path="/no-shows"
               element={
@@ -626,6 +723,7 @@ function MerchantShellInner() {
               }
             />
             <Route path="/store" element={<Navigate to="/store/profile" replace />} />
+            <Route path="/store/settings" element={<Navigate to="/store/profile" replace />} />
             <Route
               path="/store/profile"
               element={
@@ -639,7 +737,7 @@ function MerchantShellInner() {
                 ) : profile ? (
                   <StoreProfilePage profile={profile} onReload={loadProfile} />
                 ) : (
-                  <div className="h-32 animate-pulse rounded-2xl bg-white" />
+                  renderStoreFallback()
                 )
               }
             />
@@ -656,7 +754,7 @@ function MerchantShellInner() {
                 ) : profile ? (
                   <KycVerificationPage profile={profile} onReload={loadProfile} />
                 ) : (
-                  <div className="h-32 animate-pulse rounded-2xl bg-white" />
+                  renderStoreFallback()
                 )
               }
             />
@@ -673,7 +771,7 @@ function MerchantShellInner() {
                 ) : profile ? (
                   <StaffManagementPage profile={profile} onReload={loadProfile} />
                 ) : (
-                  <div className="h-32 animate-pulse rounded-2xl bg-white" />
+                  renderStoreFallback()
                 )
               }
             />
@@ -681,6 +779,7 @@ function MerchantShellInner() {
               path="/security"
               element={<AccountSecurityPage onVerified={loadProfile} />}
             />
+            <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </main>
       </div>
@@ -702,10 +801,12 @@ function MerchantShellInner() {
 
 export function App() {
   return (
-    <MerchantLocaleProvider>
-      <BrowserRouter>
-        <MerchantShellInner />
-      </BrowserRouter>
-    </MerchantLocaleProvider>
+    <ToastProvider>
+      <MerchantLocaleProvider>
+        <BrowserRouter>
+          <MerchantShellInner />
+        </BrowserRouter>
+      </MerchantLocaleProvider>
+    </ToastProvider>
   );
 }

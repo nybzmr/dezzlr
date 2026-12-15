@@ -10,6 +10,7 @@ import {
   ShoppingBag,
   Star,
   Store,
+  X,
 } from 'lucide-react';
 import {
   calculateOrderTotals,
@@ -25,7 +26,7 @@ import {
   ListingType,
   ReservationFeeConfig,
 } from '@dezzlr/shared';
-import { ConfirmDialog } from '@dezzlr/shared-ui';
+import { CollapsibleSection, ConfirmDialog, useToast } from '@dezzlr/shared-ui';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { DietaryBadge } from '../components/DietaryBadge';
 import { PickupSlotBanner } from '../components/PickupSlotBanner';
@@ -92,14 +93,19 @@ interface ProductDetailPayload {
 export function ProductDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const toast = useToast();
   const { coords, locale, publicConfig, addToCart, replaceCart } = useAuthCart();
 
   const [detail, setDetail] = useState<ProductDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [qty, setQty] = useState(1);
-  const [conflictStoreName, setConflictStoreName] = useState<string | null>(null);
-  const [addedBanner, setAddedBanner] = useState(false);
+  const [conflictState, setConflictState] = useState<{
+    storeName: string;
+    goToCheckout: boolean;
+  } | null>(null);
+  const [addedCount, setAddedCount] = useState<number | null>(null);
+  const [showAllReviews, setShowAllReviews] = useState(false);
 
   const loadProduct = useCallback(async () => {
     if (!id) return;
@@ -138,12 +144,21 @@ export function ProductDetailPage() {
         <h1 className="mt-2 text-base font-extrabold text-[#18221D]">
           {error || 'Item unavailable'}
         </h1>
-        <Link
-          to="/"
-          className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-[#0B5D3B] px-5 py-2.5 text-xs font-bold text-white"
-        >
-          <ArrowLeft className="h-4 w-4" /> Browse Nearby Stores
-        </Link>
+        <div className="mt-4 flex flex-wrap justify-center gap-2">
+          <button
+            type="button"
+            onClick={() => void loadProduct()}
+            className="rounded-full border border-[#D8D0C2] bg-[#FAF7F2] px-5 py-2.5 text-xs font-bold text-[#18221D]"
+          >
+            Retry
+          </button>
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#0B5D3B] px-5 py-2.5 text-xs font-bold text-white"
+          >
+            <ArrowLeft className="h-4 w-4" /> Browse Nearby Stores
+          </Link>
+        </div>
       </div>
     );
   }
@@ -192,21 +207,28 @@ export function ProductDetailPage() {
     const { store, item } = buildCartArgs();
     const res = addToCart(store, item, qty);
     if (res.conflictStore) {
-      setConflictStoreName(res.conflictStore);
+      setConflictState({ storeName: res.conflictStore, goToCheckout });
       return;
     }
     if (goToCheckout) {
       navigate('/checkout');
     } else {
-      setAddedBanner(true);
+      setAddedCount(qty);
+      toast.success(`Added ${qty} × ${detail.title} to your basket.`);
     }
   };
 
   const confirmReplaceBasket = () => {
     const { store, item } = buildCartArgs();
     replaceCart(store, item, qty);
-    setConflictStoreName(null);
-    navigate('/checkout');
+    const shouldGoCheckout = Boolean(conflictState?.goToCheckout);
+    setConflictState(null);
+    if (shouldGoCheckout) {
+      navigate('/checkout');
+    } else {
+      setAddedCount(qty);
+      toast.success(`Basket updated with ${qty} × ${detail.title}.`);
+    }
   };
 
   const typeLabel =
@@ -230,25 +252,33 @@ export function ProductDetailPage() {
         </Link>
       </div>
 
-      {addedBanner && (
+      {addedCount !== null && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-950">
           <span className="inline-flex items-center gap-2">
             <CheckCircle2 className="h-4 w-4 text-[#0B5D3B]" />
-            Added {qty} × {detail.title} to your basket.
+            Added {addedCount} × {detail.title} to your basket.
           </span>
           <div className="flex items-center gap-2">
             <Link
               to={`/stores/${detail.locationId}`}
-              className="rounded-full border border-[#0B5D3B]/30 bg-white px-3 py-1 text-[#0B5D3B]"
+              className="rounded-full border border-[#0B5D3B]/30 bg-white px-3 py-1.5 text-[#0B5D3B]"
             >
-              Add More Items
+              Add More
             </Link>
             <Link
               to="/checkout"
-              className="rounded-full bg-[#0B5D3B] px-3.5 py-1 text-white"
+              className="rounded-full bg-[#0B5D3B] px-3.5 py-1.5 text-white"
             >
-              Go to Checkout
+              Checkout
             </Link>
+            <button
+              type="button"
+              onClick={() => setAddedCount(null)}
+              aria-label="Dismiss notification"
+              className="rounded-full p-1 text-emerald-800 hover:bg-emerald-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
       )}
@@ -359,62 +389,68 @@ export function ProductDetailPage() {
               {detail.description}
             </p>
 
-            {/* Food Safety & Allergens */}
-            <div className="grid grid-cols-1 gap-3 rounded-2xl border border-[#EFEAE0] bg-[#FAF7F0] p-4 text-xs sm:grid-cols-2">
-              <div>
-                <div className="font-bold text-[#18221D]">Allergens</div>
-                <div className="mt-1 flex flex-wrap gap-1.5">
-                  {detail.allergens.map((a) => (
-                    <span
-                      key={a}
-                      className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 font-semibold text-amber-950"
-                    >
-                      {formatAllergenLabel(a)}
-                    </span>
-                  ))}
+            {/* Collapsible Food Safety, Allergens & Instructions */}
+            <CollapsibleSection
+              title="Allergens, Safety & Collection Instructions"
+              subtitle={`Allergens: ${detail.allergens.map((a) => formatAllergenLabel(a)).join(', ')}`}
+              defaultOpen={false}
+            >
+              <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+                <div>
+                  <div className="font-bold text-[#18221D]">Allergens</div>
+                  <div className="mt-1 flex flex-wrap gap-1.5">
+                    {detail.allergens.map((a) => (
+                      <span
+                        key={a}
+                        className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 font-semibold text-amber-950"
+                      >
+                        {formatAllergenLabel(a)}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="font-bold text-[#18221D]">Dietary Tags</div>
+                  <div className="mt-1 flex flex-wrap gap-1.5">
+                    {detail.dietaryTags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-semibold text-[#0B5D3B]"
+                      >
+                        {formatDietaryTagLabel(tag)}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="font-bold text-[#18221D]">Prepared</div>
+                  <div className="mt-0.5 text-stone-600">
+                    {formatIstDateTime(detail.preparedAt)}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="font-bold text-[#18221D]">Best Before</div>
+                  <div className="mt-0.5 text-stone-600">
+                    {formatIstDateTime(detail.bestBefore)}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="font-bold text-[#18221D]">Storage Advice</div>
+                  <div className="mt-0.5 text-stone-600">{detail.storageInstructions}</div>
+                </div>
+
+                <div>
+                  <div className="font-bold text-[#18221D]">Collection Instructions</div>
+                  <div className="mt-0.5 text-stone-600">
+                    {detail.collectionInstructions || detail.location.pickupInstructions}
+                  </div>
                 </div>
               </div>
-
-              <div>
-                <div className="font-bold text-[#18221D]">Dietary Tags</div>
-                <div className="mt-1 flex flex-wrap gap-1.5">
-                  {detail.dietaryTags.map((tag) => (
-                    <span
-                      key={tag}
-                      className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-semibold text-[#0B5D3B]"
-                    >
-                      {formatDietaryTagLabel(tag)}
-                    </span>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <div className="font-bold text-[#18221D]">Prepared</div>
-                <div className="mt-0.5 text-stone-600">
-                  {formatIstDateTime(detail.preparedAt)}
-                </div>
-              </div>
-
-              <div>
-                <div className="font-bold text-[#18221D]">Best Before</div>
-                <div className="mt-0.5 text-stone-600">
-                  {formatIstDateTime(detail.bestBefore)}
-                </div>
-              </div>
-
-              <div>
-                <div className="font-bold text-[#18221D]">Storage Advice</div>
-                <div className="mt-0.5 text-stone-600">{detail.storageInstructions}</div>
-              </div>
-
-              <div>
-                <div className="font-bold text-[#18221D]">Collection Instructions</div>
-                <div className="mt-0.5 text-stone-600">
-                  {detail.collectionInstructions || detail.location.pickupInstructions}
-                </div>
-              </div>
-            </div>
+            </CollapsibleSection>
 
             {/* Order Quantity & Basket Action */}
             {!isOrderable ? (
@@ -469,14 +505,14 @@ export function ProductDetailPage() {
                   <button
                     type="button"
                     onClick={() => handleAddToBasket(false)}
-                    className="inline-flex flex-1 items-center justify-center gap-2 rounded-2xl border border-[#0B5D3B] bg-white py-3 text-xs font-extrabold text-[#0B5D3B] hover:bg-emerald-50"
+                    className="inline-flex min-h-12 flex-1 items-center justify-center gap-2 rounded-2xl border border-[#0B5D3B] bg-white py-3 text-xs font-extrabold text-[#0B5D3B] hover:bg-emerald-50"
                   >
                     <ShoppingBag className="h-4 w-4" /> Add to Basket
                   </button>
                   <button
                     type="button"
                     onClick={() => handleAddToBasket(true)}
-                    className="inline-flex flex-1 items-center justify-center gap-2 rounded-2xl bg-[#0B5D3B] py-3 text-xs font-extrabold text-white hover:bg-[#08452B]"
+                    className="inline-flex min-h-12 flex-1 items-center justify-center gap-2 rounded-2xl bg-[#0B5D3B] py-3 text-xs font-extrabold text-white hover:bg-[#08452B]"
                   >
                     Reserve & Checkout
                   </button>
@@ -487,11 +523,22 @@ export function ProductDetailPage() {
 
           {detail.reviews.length > 0 && (
             <div className="rounded-3xl border border-[#E6DFD1] bg-white p-5">
-              <h2 className="text-sm font-extrabold text-[#18221D]">
-                Store Reviews ({detail.reviews.length})
-              </h2>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-extrabold text-[#18221D]">
+                  Store Reviews ({detail.reviews.length})
+                </h2>
+                {detail.reviews.length > 4 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllReviews((v) => !v)}
+                    className="text-xs font-bold text-[#0B5D3B] hover:underline"
+                  >
+                    {showAllReviews ? 'Show fewer' : `Show all ${detail.reviews.length} reviews`}
+                  </button>
+                )}
+              </div>
               <div className="mt-3 space-y-2.5">
-                {detail.reviews.slice(0, 4).map((rv) => (
+                {(showAllReviews ? detail.reviews : detail.reviews.slice(0, 4)).map((rv) => (
                   <div
                     key={rv.id}
                     className="rounded-2xl border border-[#EFEAE0] bg-[#FAF7F0] p-3 text-xs"
@@ -515,18 +562,18 @@ export function ProductDetailPage() {
       </div>
 
       <ConfirmDialog
-        open={Boolean(conflictStoreName)}
+        open={Boolean(conflictState)}
         title="Start a fresh basket?"
         message={
-          conflictStoreName
-            ? `Your basket currently holds items from ${conflictStoreName}. Orders can only be collected from one store counter at a time. Replace your basket with this item?`
+          conflictState
+            ? `Your basket currently holds items from ${conflictState.storeName}. Orders can only be collected from one store counter at a time. Replace your basket with this item?`
             : ''
         }
         confirmLabel="Replace Basket"
         cancelLabel="Keep Existing Basket"
         tone="primary"
         onConfirm={confirmReplaceBasket}
-        onCancel={() => setConflictStoreName(null)}
+        onCancel={() => setConflictState(null)}
       />
     </div>
   );

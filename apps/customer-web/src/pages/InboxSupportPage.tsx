@@ -11,6 +11,7 @@ import {
   Mail,
   MessageSquare,
   Phone,
+  RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -21,6 +22,7 @@ import {
   TICKET_CATEGORIES,
   TicketCategory,
 } from '@dezzlr/shared';
+import { AsyncButton, CollapsibleSection, useToast } from '@dezzlr/shared-ui';
 import { useAuthCart } from '../context/AuthCartContext';
 import { ApiError, apiFetch, CustomerOrder } from '../lib/api';
 
@@ -55,6 +57,7 @@ const CATEGORY_LABELS: Record<TicketCategory, string> = {
 
 export function InboxSupportPage() {
   const { session, publicConfig, refreshUnreadCount } = useAuthCart();
+  const toast = useToast();
 
   const [notifications, setNotifications] = useState<InboxNotification[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
@@ -68,6 +71,9 @@ export function InboxSupportPage() {
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [ticketFormOpen, setTicketFormOpen] = useState(false);
+  const [markingReadIds, setMarkingReadIds] = useState<Set<string>>(new Set());
+  const [markingAllRead, setMarkingAllRead] = useState(false);
   const [openFaq, setOpenFaq] = useState<number>(0);
 
   const faqs = [
@@ -119,19 +125,42 @@ export function InboxSupportPage() {
   }, [loadData]);
 
   const markNotificationRead = async (id: string) => {
+    if (markingReadIds.has(id)) return;
+    setMarkingReadIds((prev) => new Set(prev).add(id));
     try {
       await apiFetch(`/notifications/${id}/read`, { method: 'PATCH', body: '{}' });
       setNotifications((prev) =>
         prev.map((n) => (n.id === id ? { ...n, isRead: true } : n)),
       );
       await refreshUnreadCount();
-    } catch {
-      // Ignore transient mark-read failure
+    } catch (err) {
+      toast.error(
+        err instanceof ApiError ? err.message : 'Could not mark notification as read.',
+      );
+    } finally {
+      setMarkingReadIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
   const handleSubmitTicket = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    const trimmedSubject = subject.trim();
+    const trimmedDesc = description.trim();
+    if (trimmedSubject.length < 4 || trimmedDesc.length < 10) {
+      const msg =
+        trimmedSubject.length < 4
+          ? 'Please enter a subject of at least 4 characters.'
+          : 'Please describe the issue in at least 10 characters.';
+      setError(msg);
+      toast.error(msg);
+      setTicketFormOpen(true);
+      return;
+    }
     setSubmitting(true);
     setError('');
     setSuccessMessage('');
@@ -141,17 +170,22 @@ export function InboxSupportPage() {
         body: JSON.stringify({
           ...(orderId ? { orderId } : {}),
           category,
-          subject: subject.trim(),
-          description: description.trim(),
+          subject: trimmedSubject,
+          description: trimmedDesc,
         }),
       });
       setOrderId('');
       setSubject('');
       setDescription('');
-      setSuccessMessage('Support ticket submitted! We will update you here shortly.');
+      setTicketFormOpen(false);
+      const msg = 'Support ticket submitted! We will update you here shortly.';
+      setSuccessMessage(msg);
+      toast.success(msg);
       await loadData();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not submit ticket');
+      const msg = err instanceof ApiError ? err.message : 'Could not submit ticket';
+      setError(msg);
+      toast.error(msg);
     } finally {
       setSubmitting(false);
     }
@@ -163,12 +197,19 @@ export function InboxSupportPage() {
   const unreadCount = notifications.filter((n) => !n.isRead).length;
 
   const markAllNotificationsRead = async () => {
+    if (markingAllRead) return;
+    setMarkingAllRead(true);
     try {
       await apiFetch('/notifications/read-all', { method: 'PATCH', body: '{}' });
       setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
       await refreshUnreadCount();
-    } catch {
-      // Ignore transient mark-all-read failure
+      toast.success('All updates marked as read.');
+    } catch (err) {
+      toast.error(
+        err instanceof ApiError ? err.message : 'Could not mark all notifications as read.',
+      );
+    } finally {
+      setMarkingAllRead(false);
     }
   };
 
@@ -250,21 +291,20 @@ export function InboxSupportPage() {
       )}
 
       <div className="grid gap-6 px-4 md:px-0 lg:grid-cols-12">
-        {/* Left Column: Quick Answers + Contact + New Ticket */}
-        <div className="space-y-5 lg:col-span-5">
+        {/* Support Tools, FAQs & Ticket Form (shown after Inbox updates on mobile) */}
+        <div className="order-2 space-y-5 lg:order-1 lg:col-span-5">
           {/* FAQs */}
-          <div className="rounded-3xl border border-[#E6DFD1] bg-white p-5 shadow-xs">
-            <div className="mb-3 flex items-center gap-2">
-              <HelpCircle className="h-4 w-4 text-[#0B5D3B]" />
-              <h2 className="text-sm font-extrabold uppercase tracking-wider text-[#0B5D3B]">
-                Frequently Asked Questions
-              </h2>
-            </div>
+          <CollapsibleSection
+            title="Frequently Asked Questions"
+            badge={faqs.length}
+            defaultOpen={false}
+            action={<HelpCircle className="h-4 w-4 text-[#0B5D3B]" />}
+          >
             <div className="divide-y divide-[#EFE8DA]">
               {faqs.map((item, idx) => {
                 const isOpen = openFaq === idx;
                 return (
-                  <div key={item.q} className="py-2.5">
+                  <div key={item.q} className="py-2.5 first:pt-0 last:pb-0">
                     <button
                       type="button"
                       onClick={() => setOpenFaq(isOpen ? -1 : idx)}
@@ -286,7 +326,7 @@ export function InboxSupportPage() {
                 );
               })}
             </div>
-          </div>
+          </CollapsibleSection>
 
           {/* Grievance Officer */}
           <div className="rounded-3xl border border-[#CBE2D2] bg-[#EFF7F1] p-5">
@@ -315,92 +355,99 @@ export function InboxSupportPage() {
 
           {/* Submit Support Ticket */}
           {session ? (
-            <form
-              onSubmit={(e) => void handleSubmitTicket(e)}
-              className="space-y-3.5 rounded-3xl border border-[#E6DFD1] bg-white p-5 shadow-xs"
+            <CollapsibleSection
+              open={ticketFormOpen}
+              onOpenChange={setTicketFormOpen}
+              title="Open a Support Ticket"
+              subtitle="Ask about an order, refund, or account issue"
+              action={<MessageSquare className="h-4 w-4 text-[#0B5D3B]" />}
             >
-              <div className="flex items-center gap-2">
-                <MessageSquare className="h-4 w-4 text-[#0B5D3B]" />
-                <h2 className="text-base font-extrabold text-[#18221D]">
-                  Open a Support Ticket
-                </h2>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
-                  Related Order (optional)
-                </label>
-                <select
-                  value={orderId}
-                  onChange={(e) => setOrderId(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2 text-xs font-semibold text-[#18221D]"
-                >
-                  <option value="">General question (no specific order)</option>
-                  {recentOrders.map((ord) => (
-                    <option key={ord.id} value={ord.id}>
-                      {ord.orderNumber} · {ord.businessName} ({ord.status})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
-                  Category
-                </label>
-                <select
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value as TicketCategory)}
-                  className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2 text-xs font-semibold text-[#18221D]"
-                >
-                  {TICKET_CATEGORIES.map((cat) => (
-                    <option key={cat} value={cat}>
-                      {CATEGORY_LABELS[cat]}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
-                  Subject
-                </label>
-                <input
-                  type="text"
-                  required
-                  minLength={4}
-                  maxLength={160}
-                  value={subject}
-                  onChange={(e) => setSubject(e.target.value)}
-                  placeholder="Short summary (at least 4 characters)"
-                  className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2 text-xs font-semibold text-[#18221D]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
-                  Details
-                </label>
-                <textarea
-                  rows={4}
-                  required
-                  minLength={10}
-                  maxLength={2000}
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Tell us what happened (minimum 10 characters)..."
-                  className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2 text-xs text-[#18221D]"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={submitting}
-                className="w-full rounded-2xl bg-[#0B5D3B] px-5 py-3 text-xs font-extrabold text-white transition hover:bg-[#094C30] disabled:opacity-50"
+              <form
+                noValidate
+                onSubmit={(e) => void handleSubmitTicket(e)}
+                className="space-y-3.5"
               >
-                {submitting ? 'Submitting ticket...' : 'Send Support Request'}
-              </button>
-            </form>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
+                    Related Order (optional)
+                  </label>
+                  <select
+                    value={orderId}
+                    disabled={submitting}
+                    onChange={(e) => setOrderId(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2 text-base font-semibold text-[#18221D] sm:text-xs"
+                  >
+                    <option value="">General question (no specific order)</option>
+                    {recentOrders.map((ord) => (
+                      <option key={ord.id} value={ord.id}>
+                        {ord.orderNumber} · {ord.businessName} ({ord.status})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
+                    Category
+                  </label>
+                  <select
+                    value={category}
+                    disabled={submitting}
+                    onChange={(e) => setCategory(e.target.value as TicketCategory)}
+                    className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2 text-base font-semibold text-[#18221D] sm:text-xs"
+                  >
+                    {TICKET_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {CATEGORY_LABELS[cat]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
+                    Subject
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    minLength={4}
+                    maxLength={160}
+                    disabled={submitting}
+                    value={subject}
+                    onChange={(e) => setSubject(e.target.value)}
+                    placeholder="Short summary (at least 4 characters)"
+                    className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2 text-base font-semibold text-[#18221D] sm:text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
+                    Details
+                  </label>
+                  <textarea
+                    rows={4}
+                    required
+                    minLength={10}
+                    maxLength={2000}
+                    disabled={submitting}
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Tell us what happened (minimum 10 characters)..."
+                    className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2 text-base text-[#18221D] sm:text-xs"
+                  />
+                </div>
+
+                <AsyncButton
+                  type="submit"
+                  busy={submitting}
+                  busyLabel="Submitting ticket..."
+                  className="w-full justify-center rounded-2xl bg-[#0B5D3B] px-5 py-3 text-xs font-extrabold text-white transition hover:bg-[#094C30]"
+                >
+                  Send Support Request
+                </AsyncButton>
+              </form>
+            </CollapsibleSection>
           ) : (
             <div className="rounded-3xl border border-[#E6DFD1] bg-white p-6 text-center shadow-xs">
               <p className="text-xs font-semibold text-[#5E6B63]">
@@ -416,8 +463,8 @@ export function InboxSupportPage() {
           )}
         </div>
 
-        {/* Right Column: Notifications + Tickets History */}
-        <div className="space-y-5 lg:col-span-7">
+        {/* Notifications + Tickets History (first on mobile, right column on desktop) */}
+        <div className="order-1 space-y-5 lg:order-2 lg:col-span-7">
           {session && (
             <>
               {/* Notifications */}
@@ -453,21 +500,24 @@ export function InboxSupportPage() {
                       Unread ({unreadCount})
                     </button>
                     {unreadCount > 0 && (
-                      <button
+                      <AsyncButton
                         type="button"
+                        busy={markingAllRead}
+                        busyLabel="Updating..."
                         onClick={() => void markAllNotificationsRead()}
                         className="rounded-full border border-[#CBE2D2] bg-white px-2.5 py-1 text-[11px] font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
                       >
                         Mark all read
-                      </button>
+                      </AsyncButton>
                     )}
                     <button
                       type="button"
                       onClick={() => void loadData()}
                       disabled={loading}
-                      className="rounded-full bg-[#FBF9F4] px-3 py-1 text-[11px] font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
+                      className="inline-flex items-center gap-1 rounded-full bg-[#FBF9F4] px-3 py-1 text-[11px] font-bold text-[#0B5D3B] hover:bg-[#E3F2EA] disabled:opacity-50"
                     >
-                      Refresh
+                      <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+                      <span>{loading ? 'Refreshing...' : 'Refresh'}</span>
                     </button>
                   </div>
                 </div>
@@ -506,13 +556,15 @@ export function InboxSupportPage() {
                           </div>
                         </div>
                         {!notif.isRead && (
-                          <button
+                          <AsyncButton
                             type="button"
+                            busy={markingReadIds.has(notif.id)}
+                            busyLabel="..."
                             onClick={() => void markNotificationRead(notif.id)}
                             className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[#CBE2D2] bg-white px-2.5 py-1 text-[11px] font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
                           >
                             <Check className="h-3 w-3" /> Read
-                          </button>
+                          </AsyncButton>
                         )}
                       </div>
                     ))}

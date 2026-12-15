@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ExternalLink,
@@ -13,6 +13,11 @@ import {
   formatIstDate,
   formatVerificationStatusLabel,
 } from '@dezzlr/shared';
+import {
+  AsyncButton,
+  CollapsibleSection,
+  useToast,
+} from '@dezzlr/shared-ui';
 import {
   ApiError,
   apiFetch,
@@ -55,6 +60,10 @@ export function KycVerificationPage({
   onReload: () => Promise<void>;
 }) {
   const m = profile.merchant;
+  const isVerified = m.verificationStatus === 'VERIFIED';
+  const toast = useToast();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
   const [docType, setDocType] = useState('FSSAI_LICENSE');
   const [docNum, setDocNum] = useState('');
   const [docFile, setDocFile] = useState<File | null>(null);
@@ -64,11 +73,28 @@ export function KycVerificationPage({
   const [contactPhone, setContactPhone] = useState(m.contactPhone ?? '');
   const [savingDetails, setSavingDetails] = useState(false);
   const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [viewingDocIds, setViewingDocIds] = useState<Set<string>>(() => new Set());
+  const [uploadPanelOpen, setUploadPanelOpen] = useState(
+    () => !isVerified || profile.documents.length === 0,
+  );
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
+  useEffect(() => {
+    setFssaiValidUntil(m.fssaiValidUntil ? String(m.fssaiValidUntil).slice(0, 10) : '');
+    setContactPhone(m.contactPhone ?? '');
+  }, [m.fssaiValidUntil, m.contactPhone]);
+
   const updateFssaiContact = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingDetails) return;
+
+    const cleanPhone = contactPhone.trim();
+    if (!fssaiValidUntil && !cleanPhone) {
+      setErr('Enter an FSSAI expiry date or owner contact phone before saving.');
+      return;
+    }
+
     setSavingDetails(true);
     setErr('');
     setMsg('');
@@ -77,13 +103,16 @@ export function KycVerificationPage({
         method: 'PATCH',
         body: JSON.stringify({
           ...(fssaiValidUntil ? { fssaiValidUntil } : {}),
-          ...(contactPhone.trim() ? { contactPhone: contactPhone.trim() } : {}),
+          ...(cleanPhone ? { contactPhone: cleanPhone } : {}),
         }),
       });
-      setMsg('FSSAI validity and private store phone updated.');
       await onReload();
+      setMsg('Compliance validity and private store phone updated.');
+      toast.success('Compliance details updated.');
     } catch (error) {
-      setErr(error instanceof ApiError ? error.message : 'Unable to save details.');
+      const text = error instanceof ApiError ? error.message : 'Unable to save details.';
+      setErr(text);
+      toast.error(text);
     } finally {
       setSavingDetails(false);
     }
@@ -91,6 +120,11 @@ export function KycVerificationPage({
 
   const uploadPrivateDoc = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (uploadingDoc) return;
+    if (!docNum.trim()) {
+      setErr('Enter the official document or licence number.');
+      return;
+    }
     if (!docFile) {
       setErr('Choose a PDF, JPEG, PNG, or WebP document file first.');
       return;
@@ -107,23 +141,38 @@ export function KycVerificationPage({
       await apiUploadFormData('/merchant/documents/upload', formData);
       setDocNum('');
       setDocFile(null);
-      setMsg('Verification document uploaded privately for compliance review.');
+      if (fileInputRef.current) fileInputRef.current.value = '';
       await onReload();
+      setMsg('Verification document uploaded privately for compliance review.');
+      toast.success('Verification document uploaded.');
     } catch (error) {
-      setErr(error instanceof ApiError ? error.message : 'Document upload failed.');
+      const text = error instanceof ApiError ? error.message : 'Document upload failed.';
+      setErr(text);
+      toast.error(text);
     } finally {
       setUploadingDoc(false);
     }
   };
 
   const viewPrivateDoc = async (docId: string) => {
+    if (viewingDocIds.has(docId)) return;
+    setViewingDocIds((prev) => new Set(prev).add(docId));
     setErr('');
     try {
       const blob = await fetchProtectedBlob(`/merchant/documents/${docId}/file`);
       const url = URL.createObjectURL(blob);
       window.open(url, '_blank', 'noopener,noreferrer');
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (error) {
-      setErr(error instanceof ApiError ? error.message : 'Unable to open document.');
+      const text = error instanceof ApiError ? error.message : 'Unable to open document.';
+      setErr(text);
+      toast.error(text);
+    } finally {
+      setViewingDocIds((prev) => {
+        const next = new Set(prev);
+        next.delete(docId);
+        return next;
+      });
     }
   };
 
@@ -135,13 +184,13 @@ export function KycVerificationPage({
         : 'bg-amber-100 text-amber-900';
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div>
         <h1 className="text-xl font-extrabold tracking-tight text-[#18221D]">
           KYC & FSSAI Verification
         </h1>
         <p className="text-xs text-stone-600">
-          Compliance records are kept private and reviewed by Dezzlr Trust & Safety before stores go live. Never shared publicly on your storefront.
+          Compliance records stay private for Dezzlr Trust & Safety review and are never shown on your storefront.
         </p>
       </div>
 
@@ -212,107 +261,11 @@ export function KycVerificationPage({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Upload Private Verification Documents */}
-        <div className="space-y-4 rounded-2xl border border-[#E4DDD0] bg-white p-5 lg:col-span-6">
-          <div>
-            <h2 className="text-base font-extrabold text-[#18221D]">
-              Upload Verification Document
-            </h2>
-            <p className="text-xs text-stone-500">
-              Accepted formats: PDF, JPEG, PNG, or WebP up to 5 MB. Stored securely outside public access.
-            </p>
-          </div>
-
-          <form onSubmit={uploadPrivateDoc} className="space-y-3 text-xs">
-            <label className="block font-bold text-[#18221D]">
-              Document Type
-              <select
-                value={docType}
-                onChange={(e) => setDocType(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2.5 font-semibold"
-              >
-                {DOCUMENT_TYPES.map((d) => (
-                  <option key={d} value={d}>
-                    {formatDocTypeLabel(d)}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="block font-bold text-[#18221D]">
-              Document / Licence Number
-              <input
-                required
-                value={docNum}
-                onChange={(e) => setDocNum(e.target.value)}
-                placeholder="Enter official registration or ID number"
-                className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2.5"
-              />
-            </label>
-
-            <label className="block font-bold text-[#18221D]">
-              Select File
-              <input
-                type="file"
-                required
-                accept=".pdf,image/jpeg,image/png,image/webp"
-                onChange={(e) => setDocFile(e.target.files?.[0] ?? null)}
-                className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] p-2"
-              />
-            </label>
-
-            <button
-              type="submit"
-              disabled={uploadingDoc}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0B5D3B] px-4 py-2.5 font-bold text-white hover:bg-[#08452B] disabled:opacity-50"
-            >
-              <Upload className="h-4 w-4" />
-              {uploadingDoc ? 'Uploading...' : 'Submit Private Document'}
-            </button>
-          </form>
-
-          <form
-            onSubmit={updateFssaiContact}
-            className="space-y-3 border-t border-stone-100 pt-4 text-xs"
-          >
-            <div className="font-extrabold text-[#18221D]">
-              Update Licence Validity & Private Contact
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="font-bold text-[#18221D]">
-                FSSAI Valid Until
-                <input
-                  type="date"
-                  value={fssaiValidUntil}
-                  onChange={(e) => setFssaiValidUntil(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
-                />
-              </label>
-              <label className="font-bold text-[#18221D]">
-                Owner / Store Phone
-                <input
-                  value={contactPhone}
-                  onChange={(e) => setContactPhone(e.target.value)}
-                  placeholder="+91..."
-                  className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
-                />
-              </label>
-            </div>
-            <button
-              type="submit"
-              disabled={savingDetails}
-              className="rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-4 py-2 font-bold text-[#18221D] hover:bg-stone-200 disabled:opacity-50"
-            >
-              {savingDetails ? 'Saving...' : 'Update Compliance Details'}
-            </button>
-          </form>
-        </div>
-
-        {/* Submitted Documents & Review History */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        {/* Submitted Documents (Primary reference) */}
         <div className="rounded-2xl border border-[#E4DDD0] bg-white p-5 lg:col-span-6">
           <h2 className="text-base font-extrabold text-[#18221D]">
-            Submitted Documents
+            Submitted Documents ({profile.documents.length})
           </h2>
           <p className="text-xs text-stone-500">
             Uploaded files stay protected with authenticated access only.
@@ -320,46 +273,154 @@ export function KycVerificationPage({
 
           {profile.documents.length === 0 ? (
             <div className="mt-4 rounded-xl border border-dashed border-[#D8D0C2] bg-[#FAF7F2] p-8 text-center text-xs text-stone-500">
-              No verification documents uploaded yet. Upload your FSSAI certificate and business ID on the left.
+              No verification documents uploaded yet. Upload your FSSAI certificate and business ID to verify your store.
             </div>
           ) : (
             <div className="mt-4 divide-y divide-stone-100">
-              {profile.documents.map((doc) => (
-                <div
-                  key={doc.id}
-                  className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs"
-                >
-                  <div>
-                    <div className="font-bold text-[#18221D]">
-                      {formatDocTypeLabel(doc.docType)}
+              {profile.documents.map((doc) => {
+                const opening = viewingDocIds.has(doc.id);
+                return (
+                  <div
+                    key={doc.id}
+                    className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-[#18221D]">
+                        {formatDocTypeLabel(doc.docType)}
+                      </div>
+                      <div className="mt-0.5 truncate text-[11px] text-stone-500">
+                        Number: <span className="font-mono">{doc.documentNumber}</span>
+                        {doc.fileName ? ` · ${doc.fileName}` : ''}
+                      </div>
                     </div>
-                    <div className="mt-0.5 text-[11px] text-stone-500">
-                      Number: <span className="font-mono">{doc.documentNumber}</span>
-                      {doc.fileName ? ` · ${doc.fileName}` : ''}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${statusTone(
-                        doc.status,
-                      )}`}
-                    >
-                      {formatVerificationStatusLabel(doc.status)}
-                    </span>
-                    {doc.hasPrivateFile && (
-                      <button
-                        type="button"
-                        onClick={() => void viewPrivateDoc(doc.id)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[#D8D0C2] bg-[#FAF7F2] px-2.5 py-1 text-[11px] font-bold text-[#0B5D3B] hover:bg-emerald-50"
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${statusTone(
+                          doc.status,
+                        )}`}
                       >
-                        <ExternalLink className="h-3 w-3" /> View File
-                      </button>
-                    )}
+                        {formatVerificationStatusLabel(doc.status)}
+                      </span>
+                      {doc.hasPrivateFile && (
+                        <AsyncButton
+                          type="button"
+                          busy={opening}
+                          busyLabel="Opening..."
+                          icon={<ExternalLink className="h-3 w-3" />}
+                          onClick={() => void viewPrivateDoc(doc.id)}
+                          className="rounded-lg border border-[#D8D0C2] bg-[#FAF7F2] px-2.5 py-1 text-[11px] font-bold text-[#0B5D3B] hover:bg-emerald-50"
+                        >
+                          View File
+                        </AsyncButton>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
+        </div>
+
+        {/* Contextual Upload & Compliance Forms */}
+        <div className="space-y-4 lg:col-span-6">
+          <CollapsibleSection
+            title="Upload Verification Document"
+            subtitle="Accepted: PDF, JPEG, PNG, or WebP up to 5 MB."
+            open={uploadPanelOpen}
+            onToggle={setUploadPanelOpen}
+          >
+            <form onSubmit={uploadPrivateDoc} className="space-y-3 text-xs">
+              <label className="block font-bold text-[#18221D]">
+                Document Type
+                <select
+                  disabled={uploadingDoc}
+                  value={docType}
+                  onChange={(e) => setDocType(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2.5 font-semibold disabled:opacity-60"
+                >
+                  {DOCUMENT_TYPES.map((d) => (
+                    <option key={d} value={d}>
+                      {formatDocTypeLabel(d)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block font-bold text-[#18221D]">
+                Document / Licence Number
+                <input
+                  required
+                  disabled={uploadingDoc}
+                  value={docNum}
+                  onChange={(e) => setDocNum(e.target.value)}
+                  placeholder="Enter official registration or ID number"
+                  className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2.5 disabled:opacity-60"
+                />
+              </label>
+
+              <label className="block font-bold text-[#18221D]">
+                Select File
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  required
+                  disabled={uploadingDoc}
+                  accept=".pdf,image/jpeg,image/png,image/webp"
+                  onChange={(e) => setDocFile(e.target.files?.[0] ?? null)}
+                  className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] p-2 disabled:opacity-60"
+                />
+              </label>
+
+              <AsyncButton
+                type="submit"
+                busy={uploadingDoc}
+                busyLabel="Uploading Document..."
+                icon={<Upload className="h-4 w-4" />}
+                className="rounded-xl bg-[#0B5D3B] px-4 py-2.5 font-bold text-white hover:bg-[#08452B]"
+              >
+                Submit Private Document
+              </AsyncButton>
+            </form>
+          </CollapsibleSection>
+
+          <CollapsibleSection
+            title="Update Licence Validity & Private Phone"
+            subtitle="Keep your FSSAI renewal date and compliance contact current."
+            defaultOpen={!m.fssaiValidUntil}
+          >
+            <form onSubmit={updateFssaiContact} className="space-y-3 text-xs">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="font-bold text-[#18221D]">
+                  FSSAI Valid Until
+                  <input
+                    type="date"
+                    disabled={savingDetails}
+                    value={fssaiValidUntil}
+                    onChange={(e) => setFssaiValidUntil(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 disabled:opacity-60"
+                  />
+                </label>
+                <label className="font-bold text-[#18221D]">
+                  Owner / Store Phone
+                  <input
+                    disabled={savingDetails}
+                    value={contactPhone}
+                    onChange={(e) => setContactPhone(e.target.value)}
+                    placeholder="+91..."
+                    className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 disabled:opacity-60"
+                  />
+                </label>
+              </div>
+              <AsyncButton
+                type="submit"
+                busy={savingDetails}
+                busyLabel="Saving..."
+                className="rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-4 py-2 font-bold text-[#18221D] hover:bg-stone-200"
+              >
+                Update Compliance Details
+              </AsyncButton>
+            </form>
+          </CollapsibleSection>
         </div>
       </div>
     </div>

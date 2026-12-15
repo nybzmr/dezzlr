@@ -1,24 +1,41 @@
-import { useEffect, useState } from 'react';
-import { Award, CloudRainWind, IndianRupee, Leaf, ShoppingBag, Sparkles } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Award, CloudRainWind, IndianRupee, Leaf, RefreshCw, ShoppingBag, Sparkles } from 'lucide-react';
 import { formatInr, formatIstDate } from '@dezzlr/shared';
+import { AsyncButton, CollapsibleSection } from '@dezzlr/shared-ui';
 import { Link } from 'react-router-dom';
 import { useAuthCart } from '../context/AuthCartContext';
-import { apiFetch, CustomerImpactSummary } from '../lib/api';
+import { ApiError, apiFetch, CustomerImpactSummary } from '../lib/api';
 import { t } from '../lib/translations';
 
 export function ImpactPage() {
   const { session, locale } = useAuthCart();
   const [impact, setImpact] = useState<CustomerImpactSummary | null>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
 
-  useEffect(() => {
+  const loadImpact = useCallback(async () => {
     if (!session) return;
     setLoading(true);
-    apiFetch<CustomerImpactSummary>('/orders/impact')
-      .then(setImpact)
-      .catch(() => setImpact(null))
-      .finally(() => setLoading(false));
-  }, [session]);
+    setError('');
+    try {
+      const data = await apiFetch<CustomerImpactSummary>('/orders/impact');
+      setImpact(data);
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : locale === 'hi'
+            ? 'आपके प्रभाव का विवरण लोड नहीं हो सका। कृपया पुनः प्रयास करें।'
+            : 'Could not load your impact stats. Please try again.',
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [session, locale]);
+
+  useEffect(() => {
+    void loadImpact();
+  }, [loadImpact]);
 
   return (
     <div className="space-y-5">
@@ -38,8 +55,22 @@ export function ImpactPage() {
                 : 'Every bakery pastry, cake, bread, or meal collected cuts waste and saves money.'}
             </p>
           </div>
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white/10 text-[#F3C64F]">
-            <Leaf className="h-6 w-6" />
+          <div className="flex items-center gap-2">
+            {session && (
+              <AsyncButton
+                type="button"
+                busy={loading}
+                busyLabel={locale === 'hi' ? 'ताज़ा...' : 'Refreshing'}
+                onClick={() => void loadImpact()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-xs font-bold text-white hover:bg-white/20"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>{locale === 'hi' ? 'ताज़ा करें' : 'Refresh'}</span>
+              </AsyncButton>
+            )}
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white/10 text-[#F3C64F]">
+              <Leaf className="h-6 w-6" />
+            </div>
           </div>
         </div>
       </div>
@@ -76,8 +107,39 @@ export function ImpactPage() {
               />
             ))}
           </div>
+        ) : error && !impact ? (
+          <div
+            role="alert"
+            className="rounded-3xl border border-[#C85A32]/30 bg-[#FFF5F0] p-6 text-center shadow-xs"
+          >
+            <p className="text-xs font-bold text-[#9C3B19]">{error}</p>
+            <AsyncButton
+              type="button"
+              busy={loading}
+              busyLabel={locale === 'hi' ? 'पुनः प्रयास...' : 'Retrying...'}
+              onClick={() => void loadImpact()}
+              className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-[#0B5D3B] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#094C30]"
+            >
+              {locale === 'hi' ? 'पुनः प्रयास करें' : 'Retry'}
+            </AsyncButton>
+          </div>
         ) : (
           <>
+            {error && (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#C85A32]/30 bg-[#FFF5F0] px-4 py-3 text-xs font-semibold text-[#9C3B19]"
+              >
+                <span>{error}</span>
+                <button
+                  type="button"
+                  onClick={() => void loadImpact()}
+                  className="font-extrabold text-[#0B5D3B] underline"
+                >
+                  {locale === 'hi' ? 'पुनः प्रयास करें' : 'Retry'}
+                </button>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
               <div className="rounded-2xl border border-[#E6DFD1] bg-white p-4 shadow-xs">
                 <div className="flex items-center justify-between text-xs font-bold text-[#5E6B63]">
@@ -157,26 +219,27 @@ export function ImpactPage() {
               </div>
             )}
 
-            <div className="rounded-3xl border border-[#E6DFD1] bg-white p-5 shadow-xs">
-              <div className="flex items-center justify-between">
-                <h2 className="text-base font-extrabold text-[#18221D]">
-                  {locale === 'hi' ? 'हाल के पूर्ण ऑर्डर' : 'Recent Rescued Orders'}
-                </h2>
+            <CollapsibleSection
+              title={locale === 'hi' ? 'हाल के पूर्ण ऑर्डर' : 'Recent Rescued Orders'}
+              badge={impact?.recentRescues.length ?? 0}
+              defaultOpen={(impact?.recentRescues.length ?? 0) <= 4}
+              action={
                 <Link
                   to="/"
                   className="text-xs font-bold text-[#0B5D3B] hover:underline"
                 >
                   {t(locale, 'seeTonightsItems')} →
                 </Link>
-              </div>
+              }
+            >
               {!impact || impact.recentRescues.length === 0 ? (
-                <div className="mt-4 rounded-2xl border border-dashed border-[#D8D0C1] bg-[#FAF7F0] p-6 text-center text-xs text-[#5E6B63]">
+                <div className="rounded-2xl border border-dashed border-[#D8D0C1] bg-[#FAF7F0] p-6 text-center text-xs text-[#5E6B63]">
                   {locale === 'hi'
                     ? 'आपका पहला पिकअप पूरा होने पर यहां बचत का विवरण दिखेगा।'
                     : 'Complete your first pickup from Tonight to see your savings and rescued items here.'}
                 </div>
               ) : (
-                <div className="mt-3 divide-y divide-[#EFEAE0]">
+                <div className="divide-y divide-[#EFEAE0]">
                   {impact.recentRescues.map((r) => (
                     <div
                       key={r.orderId}
@@ -203,7 +266,7 @@ export function ImpactPage() {
                   ))}
                 </div>
               )}
-            </div>
+            </CollapsibleSection>
           </>
         )}
       </div>
