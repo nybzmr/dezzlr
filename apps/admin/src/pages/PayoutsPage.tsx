@@ -96,11 +96,15 @@ interface AdminPayableLine {
   kind: string;
   amountPaise: number;
   status: string;
+  holdHours?: number;
   eligibleAt: string;
   orderStatus: string;
   settlementOutcome: string | null;
   disputeStatus: string;
+  accountConfigured?: boolean;
   accountVerified: boolean;
+  payoutMethod?: 'UPI' | 'BANK' | null;
+  destinationMasked?: string;
   batchId: string | null;
   utr: string | null;
   paidAt: string | null;
@@ -350,8 +354,59 @@ export function PayoutsPage({
 
   return (
     <div className="space-y-5 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-extrabold tracking-tight text-[#18221D]">
+            Finance → Payouts
+          </h1>
+          <p className="text-xs text-stone-600">
+            Track order payables from hold release to batch export and manual bank/UPI transfer with UTR confirmation.
+          </p>
+        </div>
+      </div>
+
+      {/* Operations Action Summary */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-2xl border border-[#E4DDD0] bg-white p-4">
+          <div className="text-[11px] font-semibold text-stone-500">On Hold (Pending Release)</div>
+          <div className="mt-1 text-xl font-extrabold text-[#18221D]">
+            {formatInr(linesData?.totals.pendingHoldPaise ?? 0)}
+          </div>
+          <div className="mt-1 text-[11px] text-stone-500">
+            {linesData?.totals.countsByStatus?.PENDING_HOLD ?? 0} order line(s) awaiting hold expiry
+          </div>
+        </div>
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
+          <div className="text-[11px] font-semibold text-[#0B5D3B]">Ready to Batch (Verified Accounts)</div>
+          <div className="mt-1 text-xl font-extrabold text-[#0B5D3B]">
+            {formatInr(preview?.totalPaise ?? 0)}
+          </div>
+          <div className="mt-1 text-[11px] text-emerald-900">
+            {preview?.merchantCount ?? 0} merchant(s) · {preview?.payableCount ?? 0} payable(s)
+          </div>
+        </div>
+        <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
+          <div className="text-[11px] font-semibold text-amber-900">Awaiting Transfer / UTR</div>
+          <div className="mt-1 text-xl font-extrabold text-[#18221D]">
+            {batches.filter((b) => b.status !== 'PAID').length} open batch(es)
+          </div>
+          <div className="mt-1 text-[11px] text-amber-900">
+            {formatInr(linesData?.totals.batchedPaise ?? 0)} batched awaiting manual UTR
+          </div>
+        </div>
+        <div className="rounded-2xl border border-[#E4DDD0] bg-white p-4">
+          <div className="text-[11px] font-semibold text-stone-500">Excluded / Needs Account Review</div>
+          <div className="mt-1 text-xl font-extrabold text-[#18221D]">
+            {preview?.skipped.length ?? 0} merchant(s)
+          </div>
+          <div className="mt-1 text-[11px] text-stone-500">
+            Verify destination accounts under Marketplace → Merchants
+          </div>
+        </div>
+      </div>
+
       {/* Eligible Payables Preview & Batch Creation */}
-      <div className="rounded-2xl border border-stone-200 bg-white p-5">
+      <div className="rounded-2xl border border-[#E4DDD0] bg-white p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="flex items-center gap-2 text-base font-extrabold text-stone-900">
@@ -583,68 +638,79 @@ export function PayoutsPage({
                     </span>
                   </div>
                   <div className="mt-1 text-[11px] text-stone-500">
-                    Release date: {formatIstDateTime(line.eligibleAt)}
+                    Hold: {line.holdHours ?? 24}h · Release date: {formatIstDateTime(line.eligibleAt)}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-stone-600">
+                    Destination:{' '}
+                    <span className="font-mono">
+                      {line.destinationMasked ?? 'Not configured'}
+                    </span>
                   </div>
                 </div>
               ))}
             </div>
 
-            <div className="mt-3 hidden max-h-96 overflow-auto rounded-xl border border-stone-200 md:block">
+            <div className="mt-3 hidden max-h-96 overflow-auto rounded-xl border border-[#E4DDD0] md:block">
               <table className="w-full text-left text-xs">
-                <thead className="sticky top-0 border-b border-stone-200 bg-stone-50 text-stone-500">
+                <thead className="sticky top-0 border-b border-[#E4DDD0] bg-[#FAF7F2] text-stone-500">
                   <tr>
-                    <th className="px-3 py-2">Order</th>
-                    <th className="px-3 py-2">Partner</th>
-                    <th className="px-3 py-2">Type</th>
-                    <th className="px-3 py-2">Status</th>
-                    <th className="px-3 py-2">Release date</th>
-                    <th className="px-3 py-2">Batch / UTR</th>
-                    <th className="px-3 py-2 text-right">Amount</th>
+                    <th className="px-3 py-2.5">Order</th>
+                    <th className="px-3 py-2.5">Merchant</th>
+                    <th className="px-3 py-2.5">Destination</th>
+                    <th className="px-3 py-2.5">Status</th>
+                    <th className="px-3 py-2.5">Hold</th>
+                    <th className="px-3 py-2.5">Eligible Date</th>
+                    <th className="px-3 py-2.5">Batch / UTR</th>
+                    <th className="px-3 py-2.5 text-right">Amount</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-stone-100">
                   {linesData.lines.map((line) => (
-                    <tr key={line.payableId} className="hover:bg-stone-50/60">
-                      <td className="px-3 py-2">
-                        <div className="font-mono font-bold text-stone-900">
+                    <tr key={line.payableId} className="hover:bg-[#FAF7F2]/60">
+                      <td className="px-3 py-2.5">
+                        <div className="font-mono font-bold text-[#18221D]">
                           {line.orderNumber}
                         </div>
                         <div className="text-[10px] text-stone-500">
+                          {formatPayableKindLabel(line.kind)} ·{' '}
                           {formatSettlementOutcomeLabel(line.settlementOutcome, '') ||
                             formatIstDateTime(line.createdAt)}
                         </div>
                       </td>
-                      <td className="px-3 py-2">
-                        <div className="font-semibold text-stone-900">
+                      <td className="px-3 py-2.5">
+                        <div className="font-semibold text-[#18221D]">
                           {line.merchantName}
                         </div>
-                        {!line.accountVerified && line.status === 'ELIGIBLE' && (
+                        {!line.accountVerified && (
                           <div className="text-[10px] font-semibold text-amber-800">
-                            Payout account unverified
+                            {line.accountConfigured ? 'Destination unverified' : 'Destination missing'}
                           </div>
                         )}
                       </td>
-                      <td className="px-3 py-2 text-stone-700">
-                        {formatPayableKindLabel(line.kind)}
+                      <td className="px-3 py-2.5 font-mono text-[11px] text-stone-700">
+                        {line.destinationMasked ?? 'Not configured'}
                       </td>
-                      <td className="px-3 py-2">
+                      <td className="px-3 py-2.5">
                         <span
                           className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${payableStatusBadgeClass(line.status)}`}
                         >
                           {formatPayableStatusLabel(line.status)}
                         </span>
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2 text-stone-700">
+                      <td className="whitespace-nowrap px-3 py-2.5 text-stone-600">
+                        {line.holdHours ?? 24}h
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-stone-700">
                         {formatIstDateTime(line.eligibleAt)}
                       </td>
-                      <td className="px-3 py-2 font-mono text-[11px] text-stone-600">
+                      <td className="px-3 py-2.5 font-mono text-[11px] text-stone-600">
                         {line.utr
                           ? `UTR: ${line.utr}`
                           : line.batchId
                             ? `Batch ${line.batchId.slice(0, 8)}`
                             : '—'}
                       </td>
-                      <td className="px-3 py-2 text-right font-extrabold text-stone-900">
+                      <td className="px-3 py-2.5 text-right font-extrabold text-[#18221D]">
                         {formatSignedInr(line.amountPaise)}
                       </td>
                     </tr>

@@ -49,6 +49,7 @@ export interface ActiveLocation {
   city: string;
   lat: number;
   lng: number;
+  address?: string | null;
 }
 
 interface AuthCartContextValue {
@@ -63,6 +64,9 @@ interface AuthCartContextValue {
     dietPreference?: UserDietPreference;
     preferredCity?: string | null;
     preferredLocalityId?: string | null;
+    preferredAddress?: string | null;
+    preferredLat?: number | null;
+    preferredLng?: number | null;
     notificationsEnabled?: boolean;
   }) => Promise<StoredUserProfile | null>;
   locale: SupportedLocale;
@@ -134,6 +138,24 @@ export function AuthCartProvider({ children }: { children: React.ReactNode }) {
 
   const syncUserToLocalState = useCallback((user: StoredUserProfile) => {
     if (user.preferredLocale) setLocaleState(user.preferredLocale);
+    if (
+      user.preferredAddress &&
+      user.preferredLat !== undefined &&
+      user.preferredLat !== null &&
+      user.preferredLng !== undefined &&
+      user.preferredLng !== null
+    ) {
+      setCoords({
+        id: user.preferredLocalityId || 'custom',
+        labelEn: user.preferredAddress,
+        labelHi: user.preferredAddress,
+        city: user.preferredCity || DEFAULT_LAUNCH_CITY.city,
+        lat: Number(user.preferredLat),
+        lng: Number(user.preferredLng),
+        address: user.preferredAddress,
+      });
+      return;
+    }
     const matched = findLocalityById(user.preferredLocalityId);
     if (matched) {
       setCoords({
@@ -143,6 +165,7 @@ export function AuthCartProvider({ children }: { children: React.ReactNode }) {
         city: matched.city,
         lat: matched.lat,
         lng: matched.lng,
+        address: null,
       });
     }
   }, []);
@@ -255,6 +278,9 @@ export function AuthCartProvider({ children }: { children: React.ReactNode }) {
     dietPreference?: UserDietPreference;
     preferredCity?: string | null;
     preferredLocalityId?: string | null;
+    preferredAddress?: string | null;
+    preferredLat?: number | null;
+    preferredLng?: number | null;
     notificationsEnabled?: boolean;
   }): Promise<StoredUserProfile | null> => {
     const updated = await apiFetch<StoredUserProfile>('/auth/me', {

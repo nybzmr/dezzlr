@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
-  BadgeCheck,
   BarChart3,
   Bell,
   Clock,
@@ -10,16 +9,17 @@ import {
   Landmark,
   LogOut,
   Mail,
+  Menu,
   Package,
   QrCode,
-  Settings,
+  ShieldCheck,
   Store,
+  Users,
   X,
 } from 'lucide-react';
 import { formatStaffRoleLabel } from '@dezzlr/shared';
 import { ConfirmDialog } from '@dezzlr/shared-ui';
-import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom';
-import { MerchantAccountSecurityCard } from './components/MerchantAccountSecurityCard';
+import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate } from 'react-router-dom';
 import { triggerOrderAlert } from './lib/alerts';
 import {
   apiFetch,
@@ -31,13 +31,17 @@ import {
   setMerchantSession,
 } from './lib/api';
 import { MerchantLocaleProvider, useMerchantI18n } from './lib/i18n';
+import { AccountSecurityPage } from './pages/AccountSecurityPage';
 import { AuthMerchantPage } from './pages/AuthMerchantPage';
+import { KycVerificationPage } from './pages/KycVerificationPage';
+import { ListingEditorPage } from './pages/ListingEditorPage';
 import { ListingsPage } from './pages/ListingsPage';
 import { NoShowsPage } from './pages/NoShowsPage';
 import { OverviewAnalyticsPage } from './pages/OverviewAnalyticsPage';
 import { PayoutsPage } from './pages/PayoutsPage';
 import { ScannerOrdersPage } from './pages/ScannerOrdersPage';
-import { StoreSettingsPage } from './pages/StoreSettingsPage';
+import { StaffManagementPage } from './pages/StaffManagementPage';
+import { StoreProfilePage } from './pages/StoreProfilePage';
 
 interface ConfirmedOrderSummary {
   id: string;
@@ -45,8 +49,9 @@ interface ConfirmedOrderSummary {
   items?: Array<{ title: string; quantity: number }>;
 }
 
-function MerchantShell() {
-  const { locale, toggleLocale, t } = useMerchantI18n();
+function MerchantShellInner() {
+  const { toggleLocale, t } = useMerchantI18n();
+  const navigate = useNavigate();
   const [bootstrapping, setBootstrapping] = useState(true);
   const [session, setSession] = useState<MerchantSession | null>(() =>
     getMerchantSession(),
@@ -56,7 +61,7 @@ function MerchantShell() {
   const [confirmedCount, setConfirmedCount] = useState(0);
   const [pendingNoShowCount, setPendingNoShowCount] = useState(0);
   const [newOrderToast, setNewOrderToast] = useState<string | null>(null);
-  const [securityModalOpen, setSecurityModalOpen] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
 
@@ -69,6 +74,7 @@ function MerchantShell() {
       setConfirmSignOut(false);
     }
   };
+
   const [notifPerm, setNotifPerm] = useState<string>(() =>
     typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
   );
@@ -126,7 +132,7 @@ function MerchantShell() {
       setConfirmedCount(0);
       setPendingNoShowCount(0);
       knownConfirmedIdsRef.current = null;
-      document.title = 'Dezzlr Merchant';
+      document.title = 'Dezzlr Partner';
       return;
     }
     void loadProfile();
@@ -143,7 +149,7 @@ function MerchantShell() {
       (session.user.role === 'MERCHANT_OWNER' || currentStaffRole === 'MANAGER'),
   );
 
-  // Poll CONFIRMED orders every 20 seconds for live audio + browser alerts & title count
+  // Poll CONFIRMED orders every 20 seconds for live audio + browser alerts
   useEffect(() => {
     if (!session) return;
     let active = true;
@@ -155,7 +161,7 @@ function MerchantShell() {
         );
         if (!active) return;
         setConfirmedCount(list.length);
-        document.title = `(${list.length}) Dezzlr Merchant`;
+        document.title = `(${list.length}) Dezzlr Partner`;
 
         const currentIds = new Set(list.map((o) => o.id));
         if (knownConfirmedIdsRef.current === null) {
@@ -176,8 +182,8 @@ function MerchantShell() {
               : `${first.orderNumber} +${newOrders.length - 1}`;
           setNewOrderToast(summary);
           await triggerOrderAlert({
-            title: `New prepaid order: ${summary}`,
-            body: `${list.length} order(s) ready for pickup.`,
+            title: `New confirmed order: ${summary}`,
+            body: `${list.length} order(s) awaiting pickup.`,
           });
         }
       } catch {
@@ -196,7 +202,6 @@ function MerchantShell() {
     };
   }, [session]);
 
-  // Poll pending no-show count for nav badge when owner or MANAGER
   useEffect(() => {
     if (!session || !canManageFinance) {
       setPendingNoShowCount(0);
@@ -228,8 +233,8 @@ function MerchantShell() {
 
   if (bootstrapping) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-stone-50 text-xs font-semibold text-stone-500">
-        Restoring merchant session...
+      <div className="flex min-h-screen items-center justify-center bg-[#F6F1E7] text-xs font-semibold text-stone-600">
+        Restoring partner session...
       </div>
     );
   }
@@ -250,18 +255,11 @@ function MerchantShell() {
     session.user.merchantVerificationStatus ??
     'PENDING';
 
-  const linkClass = ({ isActive }: { isActive: boolean }) =>
-    `inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
-      isActive
-        ? 'bg-emerald-800 text-white'
-        : 'text-stone-600 hover:bg-stone-100'
-    }`;
-
   const sideLinkClass = ({ isActive }: { isActive: boolean }) =>
-    `flex w-full items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-xs font-bold transition ${
+    `flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-bold transition ${
       isActive
         ? 'bg-[#F6F1E7] text-[#0B5D3B] shadow-xs'
-        : 'text-emerald-100 hover:bg-white/10 hover:text-white'
+        : 'text-emerald-100/90 hover:bg-white/10 hover:text-white'
     }`;
 
   const requestBrowserNotifications = async () => {
@@ -270,212 +268,249 @@ function MerchantShell() {
     setNotifPerm(perm);
   };
 
-  return (
-    <BrowserRouter>
-      <div className="min-h-screen bg-[#F6F1E7] lg:flex">
-        {/* Landscape Left Sidebar Navigation Rail */}
-        <aside className="hidden w-64 shrink-0 flex-col justify-between border-r border-[#08452B] bg-[#0B5D3B] text-white lg:flex">
-          <div className="space-y-6 p-4">
-            <div className="flex items-center gap-2.5 rounded-2xl bg-[#08452B] p-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#F3C64F] text-[#0B5D3B]">
-                <Store className="h-5 w-5" />
-              </div>
-              <div className="min-w-0">
-                <div className="truncate text-sm font-extrabold">
-                  {profile?.merchant?.businessName ?? 'Dezzlr Merchant'}
-                </div>
-                <div className="truncate text-[11px] text-emerald-100/80">
-                  {session.user.fullName} ·{' '}
-                  {formatStaffRoleLabel(currentStaffRole ?? session.user.role)}
-                </div>
-              </div>
-            </div>
-
-            <nav className="space-y-1">
-              <NavLink to="/" end className={sideLinkClass}>
-                <span className="inline-flex items-center gap-2">
-                  <BarChart3 className="h-4 w-4" /> {t('navOverview')}
-                </span>
-              </NavLink>
-              <NavLink to="/scan" className={sideLinkClass}>
-                <span className="inline-flex items-center gap-2">
-                  <QrCode className="h-4 w-4" /> {t('navScan')}
-                </span>
-                {confirmedCount > 0 && (
-                  <span className="rounded-full bg-[#F3C64F] px-2 py-0.5 text-[10px] font-extrabold text-[#18221D]">
-                    {confirmedCount}
-                  </span>
-                )}
-              </NavLink>
-              <NavLink to="/listings" className={sideLinkClass}>
-                <span className="inline-flex items-center gap-2">
-                  <Package className="h-4 w-4" /> {t('navListings')}
-                </span>
-              </NavLink>
-              {canManageFinance && (
-                <>
-                  <NavLink to="/no-shows" className={sideLinkClass}>
-                    <span className="inline-flex items-center gap-2">
-                      <AlertTriangle className="h-4 w-4" /> {t('navNoShows')}
-                    </span>
-                    {pendingNoShowCount > 0 && (
-                      <span className="rounded-full bg-red-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
-                        {pendingNoShowCount}
-                      </span>
-                    )}
-                  </NavLink>
-                  <NavLink to="/payouts" className={sideLinkClass}>
-                    <span className="inline-flex items-center gap-2">
-                      <Landmark className="h-4 w-4" /> {t('navPayouts')}
-                    </span>
-                  </NavLink>
-                </>
-              )}
-              {session.user.role === 'MERCHANT_OWNER' && (
-                <NavLink to="/store" className={sideLinkClass}>
-                  <span className="inline-flex items-center gap-2">
-                    <Settings className="h-4 w-4" /> {t('navStore')}
-                  </span>
-                </NavLink>
-              )}
-            </nav>
-          </div>
-
-          <div className="space-y-2 border-t border-white/10 p-4 text-xs">
-            <button
-              type="button"
-              onClick={() => setSecurityModalOpen(true)}
-              className="flex w-full items-center justify-between rounded-xl border border-white/15 px-3 py-2 font-semibold text-emerald-50 hover:bg-white/10"
-            >
-              <span className="inline-flex items-center gap-2">
-                <KeyRound className="h-3.5 w-3.5" /> Account Security
+  const renderSidebarNav = (onNavigate?: () => void) => (
+    <div className="space-y-5">
+      <div>
+        <div className="px-3 pb-1.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-200/70">
+          {t('navGroupOperations')}
+        </div>
+        <nav className="space-y-1">
+          <NavLink to="/" end onClick={onNavigate} className={sideLinkClass}>
+            <span className="inline-flex items-center gap-2">
+              <BarChart3 className="h-4 w-4" /> {t('navOverview')}
+            </span>
+          </NavLink>
+          <NavLink to="/scan" onClick={onNavigate} className={sideLinkClass}>
+            <span className="inline-flex items-center gap-2">
+              <QrCode className="h-4 w-4" /> {t('navScan')}
+            </span>
+            {confirmedCount > 0 && (
+              <span className="rounded-full bg-[#F3C64F] px-2 py-0.5 text-[10px] font-extrabold text-[#18221D]">
+                {confirmedCount}
               </span>
-              {!session.user.emailVerified && (
-                <span className="rounded-full bg-[#F3C64F] px-1.5 py-0.5 text-[10px] font-extrabold text-[#18221D]">
-                  Verify
+            )}
+          </NavLink>
+          <NavLink to="/listings" onClick={onNavigate} className={sideLinkClass}>
+            <span className="inline-flex items-center gap-2">
+              <Package className="h-4 w-4" /> {t('navListings')}
+            </span>
+          </NavLink>
+          {canManageFinance && (
+            <NavLink to="/no-shows" onClick={onNavigate} className={sideLinkClass}>
+              <span className="inline-flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4" /> {t('navNoShows')}
+              </span>
+              {pendingNoShowCount > 0 && (
+                <span className="rounded-full bg-red-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
+                  {pendingNoShowCount}
                 </span>
               )}
-            </button>
-            <button
-              type="button"
-              onClick={toggleLocale}
-              className="flex w-full items-center justify-between rounded-xl bg-white/10 px-3 py-2 font-bold text-[#F3C64F] hover:bg-white/20"
-            >
-              <span>Language</span>
-              <span>{t('langToggle')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirmSignOut(true)}
-              className="flex w-full items-center gap-2 rounded-xl border border-white/15 px-3 py-2 font-semibold text-emerald-50 hover:bg-white/10"
-            >
-              <LogOut className="h-3.5 w-3.5" /> {t('logout')}
-            </button>
-          </div>
-        </aside>
+            </NavLink>
+          )}
+        </nav>
+      </div>
 
-        <div className="min-w-0 flex-1">
-          {/* Persistent Pickup Hours Alert Banner */}
-          <div className="border-b border-emerald-900/20 bg-emerald-950 px-4 py-2 text-xs text-emerald-100">
-            <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 lg:px-4">
-              <div className="flex items-center gap-2 font-semibold">
-                <Clock className="h-3.5 w-3.5 text-amber-300" />
-                <span>{t('keepTabOpenBanner')}</span>
-                <span className="rounded-full bg-emerald-800 px-2 py-0.5 text-[11px] font-bold text-amber-200">
-                  {t('readyOrdersPill')}: {confirmedCount}
+      {canManageFinance && (
+        <div>
+          <div className="px-3 pb-1.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-200/70">
+            {t('navGroupFinance')}
+          </div>
+          <nav className="space-y-1">
+            <NavLink to="/payouts" onClick={onNavigate} className={sideLinkClass}>
+              <span className="inline-flex items-center gap-2">
+                <Landmark className="h-4 w-4" /> {t('navPayouts')}
+              </span>
+            </NavLink>
+          </nav>
+        </div>
+      )}
+
+      <div>
+        <div className="px-3 pb-1.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-200/70">
+          {t('navGroupStore')}
+        </div>
+        <nav className="space-y-1">
+          {session.user.role === 'MERCHANT_OWNER' && (
+            <>
+              <NavLink to="/store/profile" onClick={onNavigate} className={sideLinkClass}>
+                <span className="inline-flex items-center gap-2">
+                  <Store className="h-4 w-4" /> {t('navStoreProfile')}
                 </span>
+              </NavLink>
+              <NavLink to="/store/kyc" onClick={onNavigate} className={sideLinkClass}>
+                <span className="inline-flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4" /> {t('navKyc')}
+                </span>
+              </NavLink>
+              <NavLink to="/store/staff" onClick={onNavigate} className={sideLinkClass}>
+                <span className="inline-flex items-center gap-2">
+                  <Users className="h-4 w-4" /> {t('navStaff')}
+                </span>
+              </NavLink>
+            </>
+          )}
+          <NavLink to="/security" onClick={onNavigate} className={sideLinkClass}>
+            <span className="inline-flex items-center gap-2">
+              <KeyRound className="h-4 w-4" /> {t('navSecurity')}
+            </span>
+            {!session.user.emailVerified && (
+              <span className="rounded-full bg-[#F3C64F] px-1.5 py-0.5 text-[10px] font-extrabold text-[#18221D]">
+                Verify
+              </span>
+            )}
+          </NavLink>
+        </nav>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-[#F6F1E7] lg:flex">
+      {/* Desktop Left Sidebar */}
+      <aside className="hidden w-64 shrink-0 flex-col justify-between border-r border-[#08452B] bg-[#0B5D3B] text-white lg:flex">
+        <div className="space-y-6 p-4">
+          <div className="flex items-center gap-2.5 rounded-2xl bg-[#08452B] p-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#F3C64F] text-[#0B5D3B]">
+              <Store className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="truncate text-sm font-extrabold">
+                {profile?.merchant?.businessName ?? 'Dezzlr Partner'}
               </div>
-              <div className="flex items-center gap-2">
-                {notifPerm === 'default' && (
-                  <button
-                    type="button"
-                    onClick={() => void requestBrowserNotifications()}
-                    className="inline-flex items-center gap-1 rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-extrabold text-emerald-950"
-                  >
-                    <Bell className="h-3 w-3" /> {t('enableNotificationsBtn')}
-                  </button>
-                )}
-                {notifPerm === 'granted' && (
-                  <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-800 px-2 py-0.5 text-[11px] font-semibold text-emerald-200">
-                    <Bell className="h-3 w-3" /> {t('notificationsEnabledBadge')}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={toggleLocale}
-                  className="rounded-lg bg-emerald-800 px-2.5 py-1 text-[11px] font-bold text-amber-300 lg:hidden"
-                >
-                  {t('langToggle')}
-                </button>
+              <div className="truncate text-[11px] text-emerald-100/80">
+                {session.user.fullName} ·{' '}
+                {formatStaffRoleLabel(currentStaffRole ?? session.user.role)}
               </div>
             </div>
           </div>
 
-          {/* Narrow / Portrait Fallback Header */}
-          <header className="border-b border-stone-200 bg-white lg:hidden">
-            <div className="mx-auto flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-900 text-amber-300">
-                  <Store className="h-5 w-5" />
-                </div>
-                <div>
-                  <div className="text-sm font-extrabold text-stone-900">
-                    {profile?.merchant?.businessName ?? 'Dezzlr Merchant'}
-                  </div>
-                  <div className="text-[11px] text-stone-500">
-                    {session.user.fullName} ·{' '}
-                    {formatStaffRoleLabel(currentStaffRole ?? session.user.role)} ·{' '}
-                    {t('portalSubtitle')}
-                  </div>
-                </div>
-              </div>
+          {renderSidebarNav()}
+        </div>
 
-              <nav className="flex flex-wrap items-center gap-1">
-                <NavLink to="/" end className={linkClass}>
-                  <BarChart3 className="h-4 w-4" /> {t('navOverview')}
-                </NavLink>
-                <NavLink to="/listings" className={linkClass}>
-                  <Package className="h-4 w-4" /> {t('navListings')}
-                </NavLink>
-                <NavLink to="/scan" className={linkClass}>
-                  <QrCode className="h-4 w-4" /> {t('navScan')}
-                </NavLink>
-                {canManageFinance && (
-                  <>
-                    <NavLink to="/no-shows" className={linkClass}>
-                      <AlertTriangle className="h-4 w-4" /> {t('navNoShows')}
-                      {pendingNoShowCount > 0 && (
-                        <span className="ml-1 inline-flex min-w-5 items-center justify-center rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-extrabold text-white">
-                          {pendingNoShowCount}
-                        </span>
-                      )}
-                    </NavLink>
-                    <NavLink to="/payouts" className={linkClass}>
-                      <Landmark className="h-4 w-4" /> {t('navPayouts')}
-                    </NavLink>
-                  </>
-                )}
-                {session.user.role === 'MERCHANT_OWNER' && (
-                  <NavLink to="/store" className={linkClass}>
-                    <Settings className="h-4 w-4" /> {t('navStore')}
-                  </NavLink>
-                )}
+        <div className="space-y-2 border-t border-white/10 p-4 text-xs">
+          <button
+            type="button"
+            onClick={toggleLocale}
+            className="flex w-full items-center justify-between rounded-xl bg-white/10 px-3 py-2 font-bold text-[#F3C64F] hover:bg-white/20"
+          >
+            <span>Language</span>
+            <span>{t('langToggle')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirmSignOut(true)}
+            className="flex w-full items-center gap-2 rounded-xl border border-white/15 px-3 py-2 font-semibold text-emerald-50 hover:bg-white/10"
+          >
+            <LogOut className="h-3.5 w-3.5" /> {t('logout')}
+          </button>
+        </div>
+      </aside>
+
+      {/* Mobile Slide-Over Navigation Drawer */}
+      {mobileDrawerOpen && (
+        <div className="fixed inset-0 z-50 flex lg:hidden">
+          <div
+            className="fixed inset-0 bg-black/50"
+            onClick={() => setMobileDrawerOpen(false)}
+          />
+          <aside className="relative z-10 flex w-72 max-w-[85vw] flex-col justify-between bg-[#0B5D3B] p-4 text-white shadow-xl">
+            <div className="space-y-5 overflow-y-auto">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#F3C64F] text-[#0B5D3B]">
+                    <Store className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-extrabold">
+                      {profile?.merchant?.businessName ?? 'Dezzlr Partner'}
+                    </div>
+                    <div className="truncate text-[11px] text-emerald-100/80">
+                      {formatStaffRoleLabel(currentStaffRole ?? session.user.role)}
+                    </div>
+                  </div>
+                </div>
                 <button
                   type="button"
-                  onClick={() => setConfirmSignOut(true)}
-                  className="ml-2 inline-flex items-center gap-1 rounded-xl border border-stone-200 px-3 py-2 text-xs font-semibold text-stone-600 hover:bg-stone-100"
+                  onClick={() => setMobileDrawerOpen(false)}
+                  className="rounded-lg p-1.5 text-emerald-100 hover:bg-white/10"
+                  aria-label="Close navigation menu"
                 >
-                  <LogOut className="h-3.5 w-3.5" /> {t('logout')}
+                  <X className="h-5 w-5" />
                 </button>
-              </nav>
+              </div>
+              {renderSidebarNav(() => setMobileDrawerOpen(false))}
             </div>
-          </header>
+            <div className="space-y-2 border-t border-white/10 pt-3 text-xs">
+              <button
+                type="button"
+                onClick={toggleLocale}
+                className="flex w-full items-center justify-between rounded-xl bg-white/10 px-3 py-2 font-bold text-[#F3C64F]"
+              >
+                <span>Language</span>
+                <span>{t('langToggle')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileDrawerOpen(false);
+                  setConfirmSignOut(true);
+                }}
+                className="flex w-full items-center gap-2 rounded-xl border border-white/15 px-3 py-2 font-semibold text-emerald-50"
+              >
+                <LogOut className="h-3.5 w-3.5" /> {t('logout')}
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
 
-          <main className="mx-auto max-w-[1440px] space-y-5 p-4 lg:px-8 lg:py-6">
+      <div className="min-w-0 flex-1">
+        {/* Top Live Operations Bar */}
+        <header className="border-b border-emerald-900/15 bg-[#08452B] px-4 py-2.5 text-xs text-emerald-100">
+          <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 lg:px-4">
+            <div className="flex items-center gap-2.5 font-semibold">
+              <button
+                type="button"
+                onClick={() => setMobileDrawerOpen(true)}
+                className="inline-flex items-center justify-center rounded-lg bg-white/10 p-1.5 text-white lg:hidden"
+                aria-label="Open menu"
+              >
+                <Menu className="h-4 w-4" />
+              </button>
+              <Clock className="hidden h-3.5 w-3.5 text-[#F3C64F] sm:block" />
+              <span className="hidden sm:inline">{t('keepTabOpenBanner')}</span>
+              <span className="font-extrabold text-white lg:hidden">
+                {profile?.merchant?.businessName ?? 'Dezzlr Partner'}
+              </span>
+              <span className="rounded-full bg-[#0B5D3B] px-2.5 py-0.5 text-[11px] font-bold text-[#F3C64F]">
+                {t('readyOrdersPill')}: {confirmedCount}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {notifPerm === 'default' && (
+                <button
+                  type="button"
+                  onClick={() => void requestBrowserNotifications()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#F3C64F] px-2.5 py-1 text-[11px] font-extrabold text-[#18221D]"
+                >
+                  <Bell className="h-3 w-3" /> {t('enableNotificationsBtn')}
+                </button>
+              )}
+              {notifPerm === 'granted' && (
+                <span className="inline-flex items-center gap-1 rounded-lg bg-[#0B5D3B] px-2 py-0.5 text-[11px] font-semibold text-emerald-100">
+                  <Bell className="h-3 w-3" /> {t('notificationsEnabledBadge')}
+                </span>
+              )}
+            </div>
+          </div>
+        </header>
+
+        <main className="mx-auto max-w-[1440px] space-y-5 p-4 lg:px-8 lg:py-6">
           {newOrderToast && (
             <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-400 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-950 shadow-xs">
               <div className="flex items-center gap-2">
-                <Bell className="h-4 w-4 text-emerald-700" />
+                <Bell className="h-4 w-4 text-[#0B5D3B]" />
                 <span>
                   {t('newOrderToastPrefix')} <strong>{newOrderToast}</strong>
                 </span>
@@ -495,13 +530,13 @@ function MerchantShell() {
               <div className="flex items-center gap-2">
                 <Mail className="h-4 w-4 shrink-0 text-amber-700" />
                 <span>
-                  Verify your account email (<strong>{session.user.email}</strong>) via OTP to secure your account and enable Email OTP password changes.
+                  Verify your account email (<strong>{session.user.email}</strong>) to protect your login and enable Email OTP password recovery.
                 </span>
               </div>
               <button
                 type="button"
-                onClick={() => setSecurityModalOpen(true)}
-                className="rounded-xl bg-emerald-800 px-3.5 py-1.5 font-bold text-white hover:bg-emerald-700"
+                onClick={() => navigate('/security')}
+                className="rounded-xl bg-[#0B5D3B] px-3.5 py-1.5 font-bold text-white hover:bg-[#08452B]"
               >
                 Verify Email
               </button>
@@ -521,11 +556,37 @@ function MerchantShell() {
           )}
 
           <Routes>
-            <Route path="/" element={<OverviewAnalyticsPage />} />
+            <Route
+              path="/"
+              element={
+                <OverviewAnalyticsPage
+                  confirmedCount={confirmedCount}
+                  canManageFinance={canManageFinance}
+                />
+              }
+            />
             <Route
               path="/listings"
               element={
                 <ListingsPage
+                  locations={profile?.locations ?? []}
+                  verificationStatus={verificationStatus}
+                />
+              }
+            />
+            <Route
+              path="/listings/new"
+              element={
+                <ListingEditorPage
+                  locations={profile?.locations ?? []}
+                  verificationStatus={verificationStatus}
+                />
+              }
+            />
+            <Route
+              path="/listings/:id"
+              element={
+                <ListingEditorPage
                   locations={profile?.locations ?? []}
                   verificationStatus={verificationStatus}
                 />
@@ -538,8 +599,8 @@ function MerchantShell() {
                 canManageFinance ? (
                   <NoShowsPage onPendingCountChange={setPendingNoShowCount} />
                 ) : (
-                  <div className="rounded-2xl border border-stone-200 bg-white p-6 text-xs text-stone-700">
-                    <div className="font-extrabold text-stone-900">
+                  <div className="rounded-2xl border border-[#E4DDD0] bg-white p-6 text-xs text-stone-700">
+                    <div className="font-extrabold text-[#18221D]">
                       {t('accessRestrictedTitle')}
                     </div>
                     <p className="mt-1">{t('accessRestrictedBody')}</p>
@@ -553,8 +614,8 @@ function MerchantShell() {
                 canManageFinance ? (
                   <PayoutsPage isOwner={session.user.role === 'MERCHANT_OWNER'} />
                 ) : (
-                  <div className="rounded-2xl border border-stone-200 bg-white p-6 text-xs text-stone-700">
-                    <div className="font-extrabold text-stone-900">
+                  <div className="rounded-2xl border border-[#E4DDD0] bg-white p-6 text-xs text-stone-700">
+                    <div className="font-extrabold text-[#18221D]">
                       {t('accessRestrictedTitle')}
                     </div>
                     <p className="mt-1">{t('accessRestrictedBody')}</p>
@@ -562,56 +623,65 @@ function MerchantShell() {
                 )
               }
             />
+            <Route path="/store" element={<Navigate to="/store/profile" replace />} />
             <Route
-              path="/store"
+              path="/store/profile"
               element={
-                profile ? (
-                  <StoreSettingsPage profile={profile} onReload={loadProfile} />
+                session.user.role !== 'MERCHANT_OWNER' ? (
+                  <div className="rounded-2xl border border-[#E4DDD0] bg-white p-6 text-xs text-stone-700">
+                    <div className="font-extrabold text-[#18221D]">
+                      {t('accessRestrictedTitle')}
+                    </div>
+                    <p className="mt-1">{t('accessRestrictedBody')}</p>
+                  </div>
+                ) : profile ? (
+                  <StoreProfilePage profile={profile} onReload={loadProfile} />
                 ) : (
                   <div className="h-32 animate-pulse rounded-2xl bg-white" />
                 )
               }
             />
+            <Route
+              path="/store/kyc"
+              element={
+                session.user.role !== 'MERCHANT_OWNER' ? (
+                  <div className="rounded-2xl border border-[#E4DDD0] bg-white p-6 text-xs text-stone-700">
+                    <div className="font-extrabold text-[#18221D]">
+                      {t('accessRestrictedTitle')}
+                    </div>
+                    <p className="mt-1">{t('accessRestrictedBody')}</p>
+                  </div>
+                ) : profile ? (
+                  <KycVerificationPage profile={profile} onReload={loadProfile} />
+                ) : (
+                  <div className="h-32 animate-pulse rounded-2xl bg-white" />
+                )
+              }
+            />
+            <Route
+              path="/store/staff"
+              element={
+                session.user.role !== 'MERCHANT_OWNER' ? (
+                  <div className="rounded-2xl border border-[#E4DDD0] bg-white p-6 text-xs text-stone-700">
+                    <div className="font-extrabold text-[#18221D]">
+                      {t('accessRestrictedTitle')}
+                    </div>
+                    <p className="mt-1">{t('accessRestrictedBody')}</p>
+                  </div>
+                ) : profile ? (
+                  <StaffManagementPage profile={profile} onReload={loadProfile} />
+                ) : (
+                  <div className="h-32 animate-pulse rounded-2xl bg-white" />
+                )
+              }
+            />
+            <Route
+              path="/security"
+              element={<AccountSecurityPage onVerified={loadProfile} />}
+            />
           </Routes>
         </main>
-        </div>
       </div>
-
-      {securityModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-2xl space-y-3 rounded-3xl bg-stone-50 p-4 shadow-xl">
-            <div className="flex items-center justify-between px-1">
-              <div className="flex flex-wrap items-center gap-1.5 text-sm font-extrabold text-stone-900">
-                <span>Merchant Account Security ·</span>
-                {session.user.emailVerified ? (
-                  <BadgeCheck
-                    className="h-4 w-4 shrink-0 text-emerald-700"
-                    aria-label="Verified email"
-                  />
-                ) : (
-                  <AlertCircle
-                    className="h-4 w-4 shrink-0 text-amber-700"
-                    aria-label="Unverified email"
-                  />
-                )}
-                <span>{session.user.email}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSecurityModalOpen(false)}
-                className="rounded-full p-1 text-stone-500 hover:bg-stone-200"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <MerchantAccountSecurityCard
-              onVerified={() => {
-                void loadProfile();
-              }}
-            />
-          </div>
-        </div>
-      )}
 
       <ConfirmDialog
         open={confirmSignOut}
@@ -624,14 +694,16 @@ function MerchantShell() {
         onConfirm={() => void handleConfirmSignOut()}
         onCancel={() => setConfirmSignOut(false)}
       />
-    </BrowserRouter>
+    </div>
   );
 }
 
 export function App() {
   return (
     <MerchantLocaleProvider>
-      <MerchantShell />
+      <BrowserRouter>
+        <MerchantShellInner />
+      </BrowserRouter>
     </MerchantLocaleProvider>
   );
 }

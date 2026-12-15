@@ -76,11 +76,11 @@ FROM (
   SELECT
     LOWER(
       CONCAT(
-        SUBSTR(MD5(fl.id), 1, 8), '-',
-        SUBSTR(MD5(fl.id), 9, 4), '-',
-        '4', SUBSTR(MD5(fl.id), 14, 3), '-',
-        '8', SUBSTR(MD5(fl.id), 18, 3), '-',
-        SUBSTR(MD5(fl.id), 21, 12)
+        SUBSTR(SHA2(fl.id, 256), 1, 8), '-',
+        SUBSTR(SHA2(fl.id, 256), 9, 4), '-',
+        '4', SUBSTR(SHA2(fl.id, 256), 14, 3), '-',
+        '8', SUBSTR(SHA2(fl.id, 256), 18, 3), '-',
+        SUBSTR(SHA2(fl.id, 256), 21, 12)
       )
     ) AS product_uuid,
     fl.merchant_id,

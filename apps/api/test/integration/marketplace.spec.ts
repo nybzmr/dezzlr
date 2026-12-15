@@ -72,10 +72,12 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
         'background_jobs',
         'food_listings',
         'food_safety_incidents',
+        'media_assets',
         'merchant_documents',
         'merchant_locations',
         'merchant_payables',
         'merchant_payout_accounts',
+        'merchant_profile_requests',
         'merchant_settlements',
         'merchant_staff',
         'merchants',
@@ -86,6 +88,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
         'orders',
         'payment_attempts',
         'payment_webhook_events',
+        'products',
         'email_verification_otps',
         'password_reset_otps',
         'password_reset_tokens',
@@ -395,6 +398,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       discountedPricePaise: 15000,
       totalQty: 5,
       allergens: ['GLUTEN', 'DAIRY'],
+      dietaryTags: ['VEG'],
     });
 
     // Customer discovers in Lakhimpur (using default coords & radius) + allergen exclusion
@@ -5226,5 +5230,148 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .set('Authorization', `Bearer ${customer.token}`)
       .expect(200);
     expect(custOrderFinal.body.items[0].title).toBe('Signature Artisian Croissant Box');
+  });
+
+  test('20. Storefront discovery, media SHA-256 dedup, profile request approval, staff/slot updates & customer address persistence', async () => {
+    const suffix = Date.now();
+    const merchant = await registerVerifiedMerchant(`sf-merch-${suffix}`);
+    const customer = await registerCustomer(`sf-cust-${suffix}`);
+
+    // 1. Configure predefined 1-hour pickup slots (including 20:45 -> 8:45 pm – 9:45 pm IST)
+    const locPatch = await request(app.getHttpServer())
+      .patch(`${prefix}/merchant/locations/${merchant.locationId}`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .send({ pickupSlots: ['19:00', '20:45'] })
+      .expect(200);
+    expect(locPatch.body.pickupSlots).toEqual(['19:00', '20:45']);
+
+    // 2. Upload valid 1x1 PNG twice -> second upload deduplicates by SHA-256
+    const pngBytes = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+      'hex',
+    );
+    const upload1 = await request(app.getHttpServer())
+      .post(`${prefix}/merchant/media/upload`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .field('purpose', 'STORE_COVER')
+      .attach('file', pngBytes, 'storefront-cover.png')
+      .expect(201);
+    expect(upload1.body.deduplicated).toBe(false);
+    expect(upload1.body.url).toMatch(/^\/api\/v1\/media\//);
+
+    const upload2 = await request(app.getHttpServer())
+      .post(`${prefix}/merchant/media/upload`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .field('purpose', 'PRODUCT_IMAGE')
+      .attach('file', pngBytes, 'same-image.png')
+      .expect(201);
+    expect(upload2.body.deduplicated).toBe(true);
+    expect(upload2.body.url).toBe(upload1.body.url);
+
+    // Public media route serves uploaded bytes cleanly
+    await request(app.getHttpServer()).get(upload1.body.url).expect(200);
+
+    // 3. Submit storefront profile change for verified merchant -> stays PENDING until admin approves
+    const renamedStore = `Sadar Bakehouse Updated ${suffix}`;
+    const prSubmit = await request(app.getHttpServer())
+      .post(`${prefix}/merchant/profile-requests`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .send({
+        businessName: renamedStore,
+        publicDescription: 'Artisan bakery offering daily surplus evening pastries.',
+        coverImageUrl: upload1.body.url,
+        openingHoursText: '8:00 am – 10:00 pm IST',
+      })
+      .expect(201);
+    expect(prSubmit.body.requiresApproval).toBe(true);
+    expect(prSubmit.body.status).toBe('PENDING');
+
+    // Publish a live listing so store appears in storefront discovery
+    const now = Date.now();
+    const listingRes = await request(app.getHttpServer())
+      .post(`${prefix}/merchant/listings`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .send({
+        locationId: merchant.locationId,
+        title: `Truffle Pastry ${suffix}`,
+        description: 'Fresh chocolate truffle pastry box prepared today.',
+        category: 'BAKERY',
+        listingType: 'PASTRY',
+        dietaryType: 'EGG',
+        imageUrl: upload1.body.url,
+        originalPricePaise: 32000,
+        discountedPricePaise: 19900,
+        totalQty: 5,
+        pickupStart: new Date(now + 2 * 3_600_000).toISOString(),
+        pickupEnd: new Date(now + 3 * 3_600_000).toISOString(),
+        preparedAt: new Date(now - 600_000).toISOString(),
+        bestBefore: new Date(now + 5 * 3_600_000).toISOString(),
+        allergens: ['GLUTEN', 'EGGS'],
+        dietaryTags: ['EGG'],
+        storageInstructions: 'Store refrigerated below 6°C.',
+        collectionInstructions: 'Show pickup ticket at billing counter.',
+      })
+      .expect(201);
+
+    // Before admin approval, public storefront still shows original name
+    const storeBefore = await request(app.getHttpServer())
+      .get(`${prefix}/discovery/stores/${merchant.locationId}`)
+      .expect(200);
+    expect(storeBefore.body.store.businessName).not.toBe(renamedStore);
+    expect(storeBefore.body.listings.some((l: any) => l.id === listingRes.body.id)).toBe(true);
+
+    // Admin approves request -> public storefront reflects updated name & cover
+    await request(app.getHttpServer())
+      .post(`${prefix}/admin/profile-requests/${prSubmit.body.id}/review`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ action: 'APPROVE', notes: 'Approved cover and store name' })
+      .expect(200);
+
+    const storeSearch = await request(app.getHttpServer())
+      .get(`${prefix}/discovery/stores?lat=27.9462&lng=80.7794&radiusKm=10`)
+      .expect(200);
+    const matchedStore = storeSearch.body.items.find(
+      (s: any) => s.locationId === merchant.locationId,
+    );
+    expect(matchedStore).toBeTruthy();
+    expect(matchedStore.businessName).toBe(renamedStore);
+    expect(matchedStore.coverImageUrl).toBe(upload1.body.url);
+    expect(matchedStore.pickupSlots).toEqual(['19:00', '20:45']);
+    expect(matchedStore.startingFromTotalPaise).toBeGreaterThan(19900);
+
+    // 4. Merchant staff creation & role/status update
+    const staffEmail = `staff-upd-${suffix}@test.local`;
+    const staffAdd = await request(app.getHttpServer())
+      .post(`${prefix}/merchant/staff`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .send({
+        fullName: 'Counter Helper',
+        email: staffEmail,
+        password: 'StaffPass123!',
+        locationId: merchant.locationId,
+        staffRole: 'COUNTER_STAFF',
+      })
+      .expect(201);
+    const staffPatch = await request(app.getHttpServer())
+      .patch(`${prefix}/merchant/staff/${staffAdd.body.id}`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .send({ staffRole: 'MANAGER', isActive: false })
+      .expect(200);
+    expect(staffPatch.body.staffRole).toBe('MANAGER');
+    expect(staffPatch.body.isActive).toBe(false);
+
+    // 5. Customer persists manual address & coordinates
+    const locUpdate = await request(app.getHttpServer())
+      .patch(`${prefix}/auth/me`)
+      .set('Authorization', `Bearer ${customer.token}`)
+      .send({
+        preferredCity: 'Lakhimpur',
+        preferredAddress: '42 Hospital Road, Near Sadar Chowk',
+        preferredLat: 27.9475,
+        preferredLng: 80.7812,
+      })
+      .expect(200);
+    expect(locUpdate.body.preferredAddress).toBe('42 Hospital Road, Near Sadar Chowk');
+    expect(locUpdate.body.preferredLat).toBeCloseTo(27.9475, 4);
   });
 });

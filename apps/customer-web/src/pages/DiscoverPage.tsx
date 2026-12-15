@@ -1,155 +1,58 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   Bell,
   BellRing,
-  ChevronDown,
+  ChevronRight,
   ExternalLink,
   List,
-  LocateFixed,
   Map as MapIcon,
   MapPin,
   Search,
-  ShieldCheck,
-  ShoppingBag,
-  Sparkles,
+  SlidersHorizontal,
   Star,
+  Store,
   X,
 } from 'lucide-react';
 import {
   ALLERGENS,
-  calculateOrderTotals,
-  DEFAULT_RESERVATION_FEE_CONFIG,
-  DietaryType,
+  DIETARY_TYPES,
   formatAllergenLabel,
+  formatDietaryTypeLabel,
   formatInr,
-  formatIstDateTime,
   formatListingCategoryLabel,
-  LAKHIMPUR_LOCALITIES,
   LISTING_CATEGORIES,
-  LISTING_TYPE_LABELS,
-  ListingType,
-  ReservationFeeConfig,
 } from '@dezzlr/shared';
 import { Link, useNavigate } from 'react-router-dom';
-import { DietaryBadge } from '../components/DietaryBadge';
-import { PhoneVerificationGate } from '../components/PhoneVerificationGate';
-import { PickupSlotBanner } from '../components/PickupSlotBanner';
-import { PolicyNotice } from '../components/PolicyNotice';
-import { PricingBreakdown } from '../components/PricingBreakdown';
 import { useAuthCart } from '../context/AuthCartContext';
-import { ApiError, apiFetch } from '../lib/api';
+import { ApiError, apiFetch, DiscoveryStoreSummary } from '../lib/api';
 import { t } from '../lib/translations';
 
-interface DiscoveryListing {
-  id: string;
-  merchantId: string;
-  locationId: string;
-  title: string;
-  description: string;
-  category: string;
-  listingType: string;
-  dietaryType?: DietaryType;
-  portionLabel?: string | null;
-  imageUrl: string;
-  originalPricePaise: number;
-  discountedPricePaise: number;
-  discountPercent: number;
-  estimatedReservationFeePaise: number;
-  estimatedPayAtPickupPaise: number;
-  availableQty: number;
-  soldTonightCount?: number;
-  maxPerOrder: number;
-  pickupStart: string;
-  pickupEnd: string;
-  preparedAt: string;
-  bestBefore: string;
-  allergens: string[];
-  dietaryTags: string[];
-  storageInstructions: string;
-  collectionInstructions: string;
-  batchCode: string | null;
-  merchant: {
-    businessName: string;
-    businessType: string;
-    fssaiLicenseNo?: string;
-    contactPhone?: string | null;
-  };
-  location: {
-    id: string;
-    name: string;
-    addressLine1: string;
-    neighborhood: string;
-    city: string;
-    lat: number;
-    lng: number;
-    pickupInstructions: string;
-    avgRating: number;
-    reviewCount: number;
-    distanceMeters: number;
-  };
-}
-
-interface ListingDetail extends DiscoveryListing {
-  feeRule?: ReservationFeeConfig;
-  reviews: Array<{
-    id: string;
-    rating: number;
-    comment: string;
-    customerName: string;
-    createdAt: string;
-  }>;
-}
+const DISTANCE_OPTIONS = [2, 5, 8, 15, 25];
+const PRICE_OPTIONS_PAISE = [
+  { label: 'Any price', labelHi: 'कोई भी मूल्य', value: undefined },
+  { label: 'Under ₹150', labelHi: '₹150 से कम', value: 15000 },
+  { label: 'Under ₹200', labelHi: '₹200 से कम', value: 20000 },
+  { label: 'Under ₹300', labelHi: '₹300 से कम', value: 30000 },
+  { label: 'Under ₹500', labelHi: '₹500 से कम', value: 50000 },
+];
+const PICKUP_TIMING_OPTIONS = [
+  { label: 'Any pickup time', labelHi: 'कोई भी समय', value: undefined },
+  { label: 'Next 2 hours', labelHi: 'अगले 2 घंटे', value: 2 },
+  { label: 'Next 4 hours', labelHi: 'अगले 4 घंटे', value: 4 },
+  { label: 'Next 8 hours', labelHi: 'अगले 8 घंटे', value: 8 },
+];
 
 function StorePinsMap({
-  listings,
+  stores,
   centerLat,
   centerLng,
-  onSelectListing,
   locale,
-  feeRule,
 }: {
-  listings: DiscoveryListing[];
+  stores: DiscoveryStoreSummary[];
   centerLat: number;
   centerLng: number;
-  onSelectListing: (id: string) => void;
   locale: 'en' | 'hi';
-  feeRule: ReservationFeeConfig;
 }) {
-  const stores = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        locationId: string;
-        businessName: string;
-        locationName: string;
-        neighborhood: string;
-        lat: number;
-        lng: number;
-        distanceMeters: number;
-        listings: DiscoveryListing[];
-      }
-    >();
-    for (const item of listings) {
-      const existing = map.get(item.locationId);
-      if (existing) {
-        existing.listings.push(item);
-      } else {
-        map.set(item.locationId, {
-          locationId: item.locationId,
-          businessName: item.merchant.businessName,
-          locationName: item.location.name,
-          neighborhood: item.location.neighborhood,
-          lat: item.location.lat,
-          lng: item.location.lng,
-          distanceMeters: item.location.distanceMeters,
-          listings: [item],
-        });
-      }
-    }
-    return [...map.values()];
-  }, [listings]);
-
   const [activeLocId, setActiveLocId] = useState<string | null>(
     stores[0]?.locationId ?? null,
   );
@@ -196,19 +99,17 @@ function StorePinsMap({
           }}
         />
         <div className="absolute top-3 left-3 rounded-full bg-white/95 px-3 py-1 text-[11px] font-bold text-[#0B5D3B] shadow-xs">
-          {stores.length} {locale === 'hi' ? 'सक्रिय काउंटर' : 'counters nearby'}
+          {stores.length} {locale === 'hi' ? 'सक्रिय स्टोर' : 'stores nearby'}
         </div>
 
-        {/* User Center Marker */}
         <div
           style={{ left: `${centerPt.x}%`, top: `${centerPt.y}%` }}
           className="absolute -translate-x-1/2 -translate-y-1/2"
-          title="Your selected pickup area"
+          title="Your selected location"
         >
           <span className="flex h-4 w-4 items-center justify-center rounded-full border-2 border-white bg-sky-600 shadow" />
         </div>
 
-        {/* Store Pins */}
         {stores.map((s) => {
           const pt = project(s.lat, s.lng);
           const selected = activeStore?.locationId === s.locationId;
@@ -224,29 +125,32 @@ function StorePinsMap({
                   : 'border-[#0B5D3B]/30 bg-white text-[#18221D] hover:bg-[#E3F2EA]'
               }`}
             >
-              {s.listings.length} · ₹
-              {Math.round(
-                Math.min(
-                  ...s.listings.map(
-                    (l) =>
-                      calculateOrderTotals(
-                        l.discountedPricePaise,
-                        feeRule,
-                      ).totalPayablePaise,
-                  ),
-                ) / 100,
-              )}
+              {s.businessName.split(' ')[0]} · {formatInr(s.startingFromTotalPaise)}
             </button>
           );
         })}
       </div>
 
-      <div className="space-y-3 lg:col-span-5">
+      <div className="lg:col-span-5">
         {activeStore ? (
-          <div className="rounded-3xl border border-[#E6DFD1] bg-white p-4 shadow-xs">
-            <div className="flex items-start justify-between gap-2">
+          <div className="space-y-4 rounded-3xl border border-[#E6DFD1] bg-white p-5 shadow-xs">
+            <div className="overflow-hidden rounded-2xl bg-[#EAE4D7]">
+              <img
+                src={activeStore.coverImageUrl}
+                alt={activeStore.businessName}
+                onError={(e) => {
+                  (e.currentTarget as HTMLImageElement).src = '/assets/food-bakery.svg';
+                }}
+                className="h-40 w-full object-cover"
+              />
+            </div>
+
+            <div className="flex items-start justify-between gap-3">
               <div>
-                <h3 className="text-base font-extrabold text-[#18221D]">
+                <div className="text-[11px] font-bold uppercase tracking-wide text-[#0B5D3B]">
+                  {formatListingCategoryLabel(activeStore.businessType)}
+                </div>
+                <h3 className="mt-0.5 text-lg font-extrabold text-[#18221D]">
                   {activeStore.businessName}
                 </h3>
                 <p className="text-xs text-[#5E6B63]">
@@ -254,61 +158,48 @@ function StorePinsMap({
                   {(activeStore.distanceMeters / 1000).toFixed(1)} km
                 </p>
               </div>
+
               <a
                 href={`https://www.google.com/maps/search/?api=1&query=${activeStore.lat},${activeStore.lng}`}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1 rounded-full border border-[#0B5D3B]/30 bg-[#E3F2EA] px-3 py-1 text-[11px] font-bold text-[#0B5D3B]"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#0B5D3B]/30 bg-[#E3F2EA] px-3 py-1.5 text-[11px] font-bold text-[#0B5D3B]"
               >
                 Directions <ExternalLink className="h-3 w-3" />
               </a>
             </div>
-            <div className="mt-3 space-y-2.5">
-              {activeStore.listings.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onSelectListing(item.id)}
-                  className="flex w-full items-center justify-between gap-3 rounded-2xl border border-[#EFEAE0] bg-[#FAF7F0] p-3 text-left transition hover:border-[#0B5D3B]"
-                >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center gap-1.5">
-                      <DietaryBadge
-                        dietaryType={item.dietaryType}
-                        allergens={item.allergens}
-                        dietaryTags={item.dietaryTags}
-                        locale={locale}
-                        compact
-                      />
-                      <span className="truncate text-sm font-bold text-[#18221D]">
-                        {item.title}
-                      </span>
-                    </div>
-                    <PickupSlotBanner
-                      pickupStart={item.pickupStart}
-                      pickupEnd={item.pickupEnd}
-                      locale={locale}
-                    />
-                  </div>
-                  <div className="text-right">
-                    <div className="text-sm font-extrabold text-[#0B5D3B]">
-                      {formatInr(
-                        calculateOrderTotals(
-                          item.discountedPricePaise,
-                          feeRule,
-                        ).totalPayablePaise,
-                      )}
-                    </div>
-                    <div className="text-[11px] text-[#5E6B63]">
-                      {item.availableQty} {t(locale, 'leftLabel')}
-                    </div>
-                  </div>
-                </button>
-              ))}
+
+            <div className="flex items-center justify-between border-t border-[#EFEAE0] pt-3 text-xs">
+              <div>
+                <span className="font-bold text-[#18221D]">
+                  {activeStore.activeListingCount} offer
+                  {activeStore.activeListingCount === 1 ? '' : 's'}
+                </span>
+                <span className="text-[#5E6B63]">
+                  {' '}
+                  · {activeStore.totalAvailableUnits} available · From{' '}
+                </span>
+                <span className="font-extrabold text-[#0B5D3B]">
+                  {formatInr(activeStore.startingFromTotalPaise)}
+                </span>
+              </div>
+              {activeStore.reviewCount > 0 && (
+                <span className="inline-flex items-center gap-1 font-bold text-[#18221D]">
+                  <Star className="h-3.5 w-3.5 fill-[#F3C64F] text-[#F3C64F]" />
+                  {activeStore.avgRating.toFixed(1)}
+                </span>
+              )}
             </div>
+
+            <Link
+              to={`/stores/${activeStore.locationId}`}
+              className="flex w-full items-center justify-center gap-1.5 rounded-2xl bg-[#0B5D3B] py-3 text-xs font-extrabold text-white hover:bg-[#08452B]"
+            >
+              View Storefront <ChevronRight className="h-4 w-4" />
+            </Link>
           </div>
         ) : (
-          <div className="rounded-2xl border border-[#E6DFD1] bg-white p-6 text-center text-xs text-[#5E6B63]">
+          <div className="rounded-3xl border border-[#E6DFD1] bg-white p-8 text-center text-xs text-[#5E6B63]">
             No stores found in this area.
           </div>
         )}
@@ -318,63 +209,87 @@ function StorePinsMap({
 }
 
 export function DiscoverPage() {
-  const navigate = useNavigate();
   const {
     session,
-    setSession,
     locale,
     coords,
-    setCoords,
     radiusKm,
     setRadiusKm,
     favorites,
     isFavorited,
     toggleFavorite,
-    publicConfig,
-    cart,
-    addToCart,
-    replaceCart,
-    updateCartQty,
-    clearCart,
   } = useAuthCart();
+  const navigate = useNavigate();
 
-  const feeRule: ReservationFeeConfig =
-    publicConfig?.feeRule ?? DEFAULT_RESERVATION_FEE_CONFIG;
-
-  const [viewMode, setViewMode] = useState<'list' | 'map'>('list');
-  const [areaSheetOpen, setAreaSheetOpen] = useState(false);
-  const [searchQ, setSearchQ] = useState('');
-  const [category, setCategory] = useState('');
-  const [dietaryTypeFilter, setDietaryTypeFilter] = useState<'' | DietaryType>('');
-  const [respectProfileDiet, setRespectProfileDiet] = useState(true);
-  const [before9Pm, setBefore9Pm] = useState(false);
-  const [under200, setUnder200] = useState(false);
-  const [excludedAllergens, setExcludedAllergens] = useState<string[]>([]);
-  const [sort, setSort] = useState('distance');
-
-  const [listings, setListings] = useState<DiscoveryListing[]>([]);
+  const [stores, setStores] = useState<DiscoveryStoreSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [viewMode, setViewMode] = useState<'list' | 'map'>('list');
 
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<ListingDetail | null>(null);
-  const [detailQty, setDetailQty] = useState(1);
-  const [cartOpen, setCartOpen] = useState(false);
-  const [reserving, setReserving] = useState(false);
-  const [reserveError, setReserveError] = useState('');
-  const [phoneGateOpen, setPhoneGateOpen] = useState(false);
-  const [conflictPrompt, setConflictPrompt] = useState<{
-    conflictStore: string;
-    pending: { listing: DiscoveryListing; qty: number };
-  } | null>(null);
+  // Filter drawer state & applied filter values
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const [sort, setSort] = useState('distance');
+  const [category, setCategory] = useState('');
+  const [dietaryType, setDietaryType] = useState('');
+  const [excludedAllergens, setExcludedAllergens] = useState<string[]>([]);
+  const [maxPricePaise, setMaxPricePaise] = useState<number | undefined>(undefined);
+  const [pickupWithinHours, setPickupWithinHours] = useState<number | undefined>(undefined);
 
-  const profileDiet = session?.user.dietPreference;
-  const activeProfileDiet =
-    respectProfileDiet && !dietaryTypeFilter && (profileDiet === 'VEG' || profileDiet === 'EGG')
-      ? profileDiet
-      : undefined;
+  // Draft filters inside sheet/drawer so user can select multiple filters & apply
+  const [draftCategory, setDraftCategory] = useState('');
+  const [draftDietaryType, setDraftDietaryType] = useState('');
+  const [draftExcludedAllergens, setDraftExcludedAllergens] = useState<string[]>([]);
+  const [draftMaxPricePaise, setDraftMaxPricePaise] = useState<number | undefined>(undefined);
+  const [draftPickupHours, setDraftPickupHours] = useState<number | undefined>(undefined);
+  const [draftRadiusKm, setDraftRadiusKm] = useState<number>(radiusKm);
 
-  const loadListings = async () => {
+  const openFilterSheet = () => {
+    setDraftCategory(category);
+    setDraftDietaryType(dietaryType);
+    setDraftExcludedAllergens(excludedAllergens);
+    setDraftMaxPricePaise(maxPricePaise);
+    setDraftPickupHours(pickupWithinHours);
+    setDraftRadiusKm(radiusKm);
+    setFiltersOpen(true);
+  };
+
+  const applyFilterSheet = () => {
+    setCategory(draftCategory);
+    setDietaryType(draftDietaryType);
+    setExcludedAllergens(draftExcludedAllergens);
+    setMaxPricePaise(draftMaxPricePaise);
+    setPickupWithinHours(draftPickupHours);
+    if (draftRadiusKm !== radiusKm) {
+      setRadiusKm(draftRadiusKm);
+    }
+    setFiltersOpen(false);
+  };
+
+  const clearAllFilters = () => {
+    setCategory('');
+    setDietaryType('');
+    setExcludedAllergens([]);
+    setMaxPricePaise(undefined);
+    setPickupWithinHours(undefined);
+    setDraftCategory('');
+    setDraftDietaryType('');
+    setDraftExcludedAllergens([]);
+    setDraftMaxPricePaise(undefined);
+    setDraftPickupHours(undefined);
+    setRadiusKm(8);
+    setDraftRadiusKm(8);
+  };
+
+  const activeFilterCount =
+    (category ? 1 : 0) +
+    (dietaryType ? 1 : 0) +
+    excludedAllergens.length +
+    (maxPricePaise !== undefined ? 1 : 0) +
+    (pickupWithinHours !== undefined ? 1 : 0) +
+    (radiusKm !== 8 ? 1 : 0);
+
+  const loadStores = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
@@ -383,94 +298,50 @@ export function DiscoverPage() {
         lng: String(coords.lng),
         radiusKm: String(radiusKm),
         sort,
+        limit: '40',
       });
-      if (searchQ.trim()) qs.set('q', searchQ.trim());
+      if (search.trim()) qs.set('q', search.trim());
       if (category) qs.set('category', category);
-      if (dietaryTypeFilter) {
-        qs.set('dietaryType', dietaryTypeFilter);
-      } else if (activeProfileDiet) {
-        qs.set('dietPreference', activeProfileDiet);
-      }
-      if (under200) qs.set('maxPricePaise', '20000');
+      if (dietaryType) qs.set('dietaryType', dietaryType);
       if (excludedAllergens.length > 0) {
         qs.set('excludeAllergen', excludedAllergens.join(','));
       }
+      if (maxPricePaise !== undefined) qs.set('maxPricePaise', String(maxPricePaise));
+      if (pickupWithinHours !== undefined) {
+        qs.set('pickupWithinHours', String(pickupWithinHours));
+      }
 
-      const res = await apiFetch<{ items: DiscoveryListing[] }>(
-        `/discovery/listings?${qs.toString()}`,
+      const res = await apiFetch<{ items: DiscoveryStoreSummary[] }>(
+        `/discovery/stores?${qs.toString()}`,
         { auth: false },
       );
-
-      const items = before9Pm
-        ? res.items.filter((item) => new Date(item.pickupStart).getHours() < 21)
-        : res.items;
-      setListings(items);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load items');
+      setStores(res.items);
+    } catch (e) {
+      setError(
+        e instanceof ApiError ? e.message : 'Unable to load nearby stores right now.',
+      );
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    void loadListings();
   }, [
-    coords,
+    coords.lat,
+    coords.lng,
     radiusKm,
-    category,
-    dietaryTypeFilter,
-    activeProfileDiet,
-    before9Pm,
-    under200,
-    excludedAllergens,
     sort,
+    search,
+    category,
+    dietaryType,
+    excludedAllergens,
+    maxPricePaise,
+    pickupWithinHours,
   ]);
 
   useEffect(() => {
-    if (!selectedId) {
-      setDetail(null);
-      return;
-    }
-    setDetailQty(1);
-    apiFetch<ListingDetail>(
-      `/discovery/listings/${selectedId}?lat=${coords.lat}&lng=${coords.lng}`,
-      { auth: false },
-    )
-      .then(setDetail)
-      .catch(() => setDetail(null));
-  }, [selectedId, coords.lat, coords.lng]);
+    void loadStores();
+  }, [loadStores]);
 
-  const handleLocateMe = () => {
-    if (!navigator.geolocation) {
-      setError('Geolocation is not supported in this browser.');
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setCoords({
-          id: 'gps',
-          labelEn: 'Current GPS',
-          labelHi: 'वर्तमान स्थान',
-          city: coords.city || 'Lakhimpur',
-          lat: Number(pos.coords.latitude.toFixed(5)),
-          lng: Number(pos.coords.longitude.toFixed(5)),
-        });
-        setAreaSheetOpen(false);
-      },
-      () => setError('Location permission denied. Pick a locality below.'),
-    );
-  };
-
-  const toggleAllergen = (a: string) => {
-    setExcludedAllergens((prev) =>
-      prev.includes(a) ? prev.filter((x) => x !== a) : [...prev, a],
-    );
-  };
-
-  const handleToggleFavorite = async (
-    e: React.MouseEvent,
-    locationId: string,
-  ) => {
+  const handleToggleFavorite = async (e: React.MouseEvent, locationId: string) => {
+    e.preventDefault();
     e.stopPropagation();
     if (!session) {
       navigate('/account');
@@ -479,111 +350,30 @@ export function DiscoverPage() {
     await toggleFavorite(locationId);
   };
 
-  const handleAddItem = (item: DiscoveryListing, qty: number) => {
-    const res = addToCart(
-      {
-        locationId: item.locationId,
-        locationName: item.location.name,
-        businessName: item.merchant.businessName,
-      },
-      {
-        listingId: item.id,
-        title: item.title,
-        imageUrl: item.imageUrl,
-        dietaryType: item.dietaryType,
-        listingType: item.listingType,
-        portionLabel: item.portionLabel,
-        pickupStart: item.pickupStart,
-        pickupEnd: item.pickupEnd,
-        unitDiscountedPaise: item.discountedPricePaise,
-        unitOriginalPaise: item.originalPricePaise,
-        maxPerOrder: item.maxPerOrder,
-        availableQty: item.availableQty,
-      },
-      qty,
+  const toggleDraftAllergen = (a: string) => {
+    setDraftExcludedAllergens((prev) =>
+      prev.includes(a) ? prev.filter((x) => x !== a) : [...prev, a],
     );
-    if (res.conflictStore) {
-      setConflictPrompt({ conflictStore: res.conflictStore, pending: { listing: item, qty } });
-      return;
-    }
-    setSelectedId(null);
-    setCartOpen(true);
   };
 
-  const handleReserve = async () => {
-    if (!cart) return;
-    if (!session) {
-      navigate('/account');
-      return;
-    }
-    setReserving(true);
-    setError('');
-    setReserveError('');
-    try {
-      const order = await apiFetch<{ id: string }>('/reservations', {
-        method: 'POST',
-        body: JSON.stringify({
-          locationId: cart.locationId,
-          items: cart.items.map((i) => ({
-            listingId: i.listingId,
-            quantity: i.quantity,
-          })),
-        }),
-      });
-      setPhoneGateOpen(false);
-      clearCart();
-      setCartOpen(false);
-      navigate(`/orders?highlight=${order.id}`);
-    } catch (err) {
-      if (err instanceof ApiError && err.code === 'PHONE_NOT_VERIFIED') {
-        setPhoneGateOpen(true);
-        return;
-      }
-      const msg =
-        err instanceof ApiError
-          ? err.message
-          : t(locale, 'reserveFailedFallback');
-      setReserveError(msg);
-      setError(msg);
-      void loadListings();
-    } finally {
-      setReserving(false);
-    }
-  };
-
-  const cartFoodSubtotalPaise =
-    cart?.items.reduce((sum, i) => sum + i.unitDiscountedPaise * i.quantity, 0) ?? 0;
-  const cartTotals = calculateOrderTotals(cartFoodSubtotalPaise, feeRule);
-  const totalUnitsLeft = listings.reduce((sum, item) => sum + item.availableQty, 0);
-  const userInitial = session?.user.fullName
-    ? session.user.fullName.trim().slice(0, 1).toUpperCase()
-    : 'N';
-
-  const favoriteListings = useMemo(() => {
+  const favoriteStores = useMemo(() => {
     if (!favorites.length) return [];
     const favIds = new Set(favorites.map((f) => f.locationId));
-    return listings.filter((l) => favIds.has(l.locationId));
-  }, [favorites, listings]);
+    return stores.filter((s) => favIds.has(s.locationId));
+  }, [favorites, stores]);
 
-  const renderFeedCard = (item: DiscoveryListing) => {
-    const itemTotals = calculateOrderTotals(item.discountedPricePaise, feeRule);
-    const feeAndTaxPaise =
-      itemTotals.platformFeePaise + itemTotals.platformFeeTaxPaise;
-    const fav = isFavorited(item.locationId);
-    const typeLabel =
-      LISTING_TYPE_LABELS[item.listingType as ListingType] ?? item.category;
-    const isLastOne = item.availableQty === 1;
-
+  const renderStoreCard = (store: DiscoveryStoreSummary) => {
+    const fav = isFavorited(store.locationId);
     return (
-      <div
-        key={item.id}
-        onClick={() => setSelectedId(item.id)}
-        className="group flex cursor-pointer flex-col overflow-hidden rounded-3xl border border-[#E6DFD1] bg-white shadow-xs transition hover:-translate-y-0.5 hover:border-[#0B5D3B]/40 hover:shadow-md"
+      <Link
+        key={store.locationId}
+        to={`/stores/${store.locationId}`}
+        className="group flex flex-col overflow-hidden rounded-3xl border border-[#E6DFD1] bg-white shadow-xs transition hover:-translate-y-0.5 hover:border-[#0B5D3B]/40 hover:shadow-md"
       >
         <div className="relative h-44 w-full bg-[#EAE4D7]">
           <img
-            src={item.imageUrl}
-            alt={item.title}
+            src={store.coverImageUrl || '/assets/food-bakery.svg'}
+            alt={store.businessName}
             onError={(e) => {
               (e.currentTarget as HTMLImageElement).src = '/assets/food-bakery.svg';
             }}
@@ -591,915 +381,476 @@ export function DiscoverPage() {
           />
 
           <div className="absolute top-3 left-3 flex items-center gap-1.5">
-            <span
-              className={`rounded-full px-3 py-1 text-xs font-extrabold shadow-xs ${
-                isLastOne
-                  ? 'bg-[#C85A32] text-white'
-                  : 'bg-[#E3F2EA] text-[#0B5D3B]'
-              }`}
-            >
-              {isLastOne
-                ? t(locale, 'lastOneLabel')
-                : `${item.availableQty} ${t(locale, 'leftLabel')}`}
-            </span>
-            <span className="rounded-full bg-[#0B5D3B] px-2.5 py-1 text-[11px] font-extrabold text-white shadow-xs">
-              -{item.discountPercent}%
+            <span className="rounded-full bg-[#0B5D3B] px-3 py-1 text-[11px] font-extrabold text-white shadow-xs">
+              {store.activeListingCount}{' '}
+              {store.activeListingCount === 1 ? 'listing available' : 'listings available'}
             </span>
           </div>
 
           <button
             type="button"
             aria-label={
-              fav ? 'Remove counter from usuals' : 'Notify me when this counter lists'
+              fav ? 'Stop notifications from this store' : 'Notify me when this store lists'
             }
-            onClick={(e) => void handleToggleFavorite(e, item.locationId)}
+            onClick={(e) => void handleToggleFavorite(e, store.locationId)}
             className={`absolute top-3 right-3 flex h-9 w-9 items-center justify-center rounded-full shadow-sm transition ${
               fav
                 ? 'bg-[#F3C64F] text-[#18221D]'
                 : 'bg-white/95 text-[#18221D] hover:bg-white'
             }`}
           >
-            {fav ? (
-              <BellRing className="h-4 w-4" />
-            ) : (
-              <Bell className="h-4 w-4" />
-            )}
+            {fav ? <BellRing className="h-4 w-4" /> : <Bell className="h-4 w-4" />}
           </button>
 
-          {/* Overlapping Store Initials Badge like screenshot */}
-          <div className="absolute -bottom-4 left-4 flex h-10 w-10 items-center justify-center rounded-xl border border-[#E6DFD1] bg-white text-sm font-extrabold text-[#0B5D3B] shadow-sm">
-            {item.merchant.businessName.slice(0, 1).toUpperCase()}
-          </div>
+          {store.logoUrl ? (
+            <img
+              src={store.logoUrl}
+              alt={store.businessName}
+              className="absolute -bottom-4 left-4 h-11 w-11 rounded-2xl border-2 border-white bg-white object-cover shadow-sm"
+            />
+          ) : (
+            <div className="absolute -bottom-4 left-4 flex h-11 w-11 items-center justify-center rounded-2xl border-2 border-white bg-[#F6F1E7] text-sm font-extrabold text-[#0B5D3B] shadow-sm">
+              {store.businessName.slice(0, 1)}
+            </div>
+          )}
         </div>
 
-        <div className="flex flex-1 flex-col justify-between p-4 pt-6">
+        <div className="flex flex-1 flex-col justify-between gap-3 px-4 pt-6 pb-4">
           <div>
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="truncate text-xs font-extrabold text-[#0B5D3B]">
-                    {item.merchant.businessName}
-                  </span>
-                  <DietaryBadge
-                    dietaryType={item.dietaryType}
-                    allergens={item.allergens}
-                    dietaryTags={item.dietaryTags}
-                    locale={locale}
-                    compact
-                  />
-                </div>
-                <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-[#5E6B63]">
-                  <span className="inline-flex items-center gap-1">
-                    <MapPin className="h-3 w-3 text-[#0B5D3B]" />
-                    {item.location.neighborhood} ·{' '}
-                    {(item.location.distanceMeters / 1000).toFixed(1)} km
-                  </span>
-                  {item.location.reviewCount > 0 && (
-                    <span className="inline-flex items-center gap-0.5 font-bold text-[#18221D]">
-                      <Star className="h-3 w-3 fill-[#F59E0B] text-[#F59E0B]" />
-                      {item.location.avgRating.toFixed(1)} · {item.location.reviewCount}
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              <span className="shrink-0 rounded-full bg-[#F6F1E7] px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-[#5E6B63]">
-                {typeLabel}
+            <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+              <span className="uppercase tracking-wide text-[#0B5D3B]">
+                {formatListingCategoryLabel(store.businessType)}
               </span>
+              {store.reviewCount > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#FAF7F0] px-2 py-0.5 text-[#18221D]">
+                  <Star className="h-3 w-3 fill-[#F3C64F] text-[#F3C64F]" />
+                  {store.avgRating.toFixed(1)} ({store.reviewCount})
+                </span>
+              )}
             </div>
 
-            <h3 className="mt-2.5 text-base font-extrabold leading-snug text-[#18221D]">
-              {item.title}
+            <h3 className="mt-1 line-clamp-1 text-base font-extrabold text-[#18221D]">
+              {store.businessName}
             </h3>
-            {item.portionLabel && (
-              <div className="mt-0.5 text-xs font-bold text-[#48574F]">
-                {item.portionLabel}
-              </div>
-            )}
 
-            {/* High-visibility Pickup Slot */}
-            <div className="mt-2.5">
-              <PickupSlotBanner
-                pickupStart={item.pickupStart}
-                pickupEnd={item.pickupEnd}
-                locale={locale}
-              />
-            </div>
-
-            <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-[#5E6B63]">
-              {item.description}
+            <p className="mt-0.5 flex items-center gap-1 text-xs font-medium text-[#5E6B63]">
+              <MapPin className="h-3.5 w-3.5 shrink-0 text-[#0B5D3B]" />
+              <span className="truncate">
+                {store.neighborhood}, {store.city}
+              </span>
+              <span>· {(store.distanceMeters / 1000).toFixed(1)} km</span>
             </p>
           </div>
 
-          <div className="mt-3 flex items-end justify-between border-t border-[#F1ECE0] pt-3">
+          <div className="flex items-center justify-between border-t border-[#EFEAE0] pt-3">
             <div>
-              <div className="flex items-baseline gap-2">
-                <span className="text-xl font-extrabold text-[#0B5D3B] tabular-nums">
-                  {formatInr(itemTotals.totalPayablePaise)}
-                </span>
-                <span className="text-xs text-[#85918A] line-through tabular-nums">
-                  {formatInr(item.originalPricePaise)} {t(locale, 'worthLabel')}
-                </span>
+              <div className="text-[11px] font-medium text-[#5E6B63]">
+                {locale === 'hi' ? 'शुरुआती मूल्य' : 'Offers starting from'}
+              </div>
+              <div className="text-base font-extrabold text-[#0B5D3B]">
+                {formatInr(store.startingFromTotalPaise)}
               </div>
             </div>
-            {(item.soldTonightCount ?? 0) > 0 && (
-              <span className="rounded-full bg-[#FEF3D6] px-2.5 py-0.5 text-[10px] font-extrabold text-[#8A5A00]">
-                {item.soldTonightCount} {t(locale, 'goneTonightLabel')}
-              </span>
-            )}
+
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#FAF7F0] px-3 py-1.5 text-xs font-bold text-[#18221D] transition group-hover:bg-[#0B5D3B] group-hover:text-white">
+              {locale === 'hi' ? 'स्टोर खोलें' : 'Browse store'}
+              <ChevronRight className="h-3.5 w-3.5" />
+            </span>
           </div>
         </div>
-      </div>
+      </Link>
     );
   };
 
   return (
-    <div className="space-y-5">
-      {/* Forest-Green Hero Header (Curved bottom on mobile like screenshot, sleek card on desktop) */}
-      <div className="rounded-b-3xl bg-[#0B5D3B] px-4 pt-4 pb-5 text-white shadow-sm md:rounded-3xl md:px-6 md:py-5">
-        <div className="flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={() => setAreaSheetOpen((o) => !o)}
-            className="flex items-center gap-2 text-left transition hover:opacity-90"
-          >
-            <MapPin className="h-5 w-5 shrink-0 text-[#F3C64F]" />
-            <div>
-              <div className="flex items-center gap-1 text-base font-extrabold leading-tight">
-                <span>{coords.city || 'Lakhimpur'}</span>
-                <ChevronDown className="h-4 w-4 text-emerald-200" />
-              </div>
-              <div className="text-xs font-medium text-emerald-100">
-                {locale === 'hi' ? coords.labelHi : coords.labelEn} · {radiusKm} km
-              </div>
-            </div>
-          </button>
+    <div className="space-y-6 px-4 pt-4 md:px-0 md:pt-0">
+      {/* Compact Store Discovery Hero */}
+      <section className="rounded-3xl bg-[#0B5D3B] p-5 text-white shadow-sm md:p-7">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1.5">
+            <Link
+              to="/account/location"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#094C30] px-3 py-1.5 text-xs font-bold text-[#F3C64F] hover:bg-black/25"
+            >
+              <MapPin className="h-3.5 w-3.5" />
+              <span>
+                {coords.labelEn}, {coords.city} · {radiusKm} km
+              </span>
+              <span className="text-[11px] font-semibold text-emerald-100 underline">
+                {locale === 'hi' ? 'बदलें' : 'Change'}
+              </span>
+            </Link>
+            <h1 className="text-2xl font-extrabold tracking-tight md:text-3xl">
+              {locale === 'hi' ? 'आपके पास के बेकरी और स्टोर' : 'Nearby Bakeries & Stores'}
+            </h1>
+            <p className="max-w-xl text-xs text-emerald-100/90 md:text-sm">
+              {locale === 'hi'
+                ? 'अपने पास के सत्यापित स्टोर चुनें, उपलब्ध आइटम देखें और पिकअप स्लॉट बुक करें।'
+                : 'Explore verified neighborhood bakeries, cafes, and kitchens offering fresh surplus pickup today.'}
+            </p>
+          </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 self-end">
             <button
               type="button"
-              onClick={() => setViewMode((v) => (v === 'list' ? 'map' : 'list'))}
-              className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-2 text-xs font-bold text-white transition hover:bg-white/25"
+              onClick={() => setViewMode(viewMode === 'list' ? 'map' : 'list')}
+              className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-4 py-2 text-xs font-bold text-white transition hover:bg-white/25"
             >
               {viewMode === 'list' ? (
                 <>
-                  <MapIcon className="h-4 w-4" />
-                  <span>{t(locale, 'mapViewLabel')}</span>
+                  <MapIcon className="h-4 w-4 text-[#F3C64F]" />
+                  {t(locale, 'mapViewLabel')}
                 </>
               ) : (
                 <>
-                  <List className="h-4 w-4" />
-                  <span>{t(locale, 'listViewLabel')}</span>
+                  <List className="h-4 w-4 text-[#F3C64F]" />
+                  {t(locale, 'listViewLabel')}
                 </>
               )}
             </button>
-            <Link
-              to="/account"
-              className="flex h-9 w-9 items-center justify-center rounded-full bg-[#F3C64F] text-sm font-extrabold text-[#18221D] shadow-xs md:hidden"
-              title="Profile"
+          </div>
+        </div>
+      </section>
+
+      {/* Simplified Search, Sort & Single Prominent Filters Trigger */}
+      <section className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+        <div className="relative flex-1">
+          <Search className="pointer-events-none absolute top-1/2 left-4 h-4 w-4 -translate-y-1/2 text-[#647069]" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={
+              locale === 'hi'
+                ? 'बेकरी, कैफे, इलाका या आइटम खोजें...'
+                : 'Search bakeries, stores, localities, or items...'
+            }
+            className="w-full rounded-2xl border border-[#DFD7C8] bg-white py-3 pr-4 pl-11 text-sm text-[#18221D] shadow-xs placeholder:text-[#7C8780] focus:border-[#0B5D3B] focus:outline-none"
+          />
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={openFilterSheet}
+            className={`inline-flex items-center gap-2 rounded-2xl border px-4 py-3 text-xs font-extrabold shadow-xs transition ${
+              activeFilterCount > 0
+                ? 'border-[#0B5D3B] bg-[#0B5D3B] text-white'
+                : 'border-[#DFD7C8] bg-white text-[#18221D] hover:bg-[#FAF7F2]'
+            }`}
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+            <span>{locale === 'hi' ? 'फ़िल्टर' : 'Filters'}</span>
+            {activeFilterCount > 0 && (
+              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#F3C64F] px-1.5 text-[11px] font-extrabold text-[#18221D]">
+                {activeFilterCount}
+              </span>
+            )}
+          </button>
+
+          <select
+            aria-label="Sort stores"
+            value={sort}
+            onChange={(e) => setSort(e.target.value)}
+            className="rounded-2xl border border-[#DFD7C8] bg-white px-3.5 py-3 text-xs font-bold text-[#18221D] shadow-xs"
+          >
+            <option value="distance">{locale === 'hi' ? 'सबसे नज़दीकी' : 'Nearest'}</option>
+            <option value="rating">{locale === 'hi' ? 'उच्च रेटिंग' : 'Top rated'}</option>
+            <option value="price_asc">{locale === 'hi' ? 'कम शुरुआती मूल्य' : 'Lowest price'}</option>
+            <option value="pickup_soonest">{locale === 'hi' ? 'जल्द पिकअप' : 'Soonest pickup'}</option>
+          </select>
+
+          {activeFilterCount > 0 && (
+            <button
+              type="button"
+              onClick={clearAllFilters}
+              className="rounded-2xl border border-[#DFD7C8] bg-white px-3 py-3 text-xs font-bold text-[#0B5D3B] hover:bg-emerald-50"
             >
-              {userInitial}
+              {locale === 'hi' ? 'हटाएं' : 'Clear'}
+            </button>
+          )}
+        </div>
+      </section>
+
+      {error && (
+        <div className="rounded-2xl border border-red-200 bg-red-50 p-4 text-xs font-semibold text-red-900">
+          {error}
+        </div>
+      )}
+
+      {/* Favorite Stores Strip */}
+      {!loading && favoriteStores.length > 0 && viewMode === 'list' && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="flex items-center gap-2 text-base font-extrabold text-[#18221D]">
+              <BellRing className="h-4 w-4 text-[#0B5D3B]" />
+              {t(locale, 'favouritesHeading')}
+            </h2>
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {favoriteStores.map(renderStoreCard)}
+          </div>
+        </section>
+      )}
+
+      {/* Main Discovery Feed */}
+      {loading ? (
+        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          {[1, 2, 3].map((i) => (
+            <div
+              key={i}
+              className="h-72 animate-pulse rounded-3xl border border-[#E6DFD1] bg-white"
+            />
+          ))}
+        </div>
+      ) : viewMode === 'map' ? (
+        <StorePinsMap
+          stores={stores}
+          centerLat={coords.lat}
+          centerLng={coords.lng}
+          locale={locale}
+        />
+      ) : stores.length === 0 ? (
+        <div className="rounded-3xl border border-dashed border-[#D8D0C2] bg-white p-10 text-center">
+          <Store className="mx-auto h-9 w-9 text-stone-400" />
+          <h2 className="mt-2.5 text-base font-extrabold text-[#18221D]">
+            {locale === 'hi'
+              ? 'इस क्षेत्र में अभी कोई स्टोर उपलब्ध नहीं है'
+              : 'No stores matching your filters right now'}
+          </h2>
+          <p className="mt-1 text-xs text-stone-500">
+            {locale === 'hi'
+              ? 'दूरी बढ़ाएं, फ़िल्टर साफ़ करें या अपना क्षेत्र बदलें।'
+              : 'Try expanding your search distance, clearing active filters, or switching your area.'}
+          </p>
+          <div className="mt-4 flex flex-wrap justify-center gap-2">
+            {activeFilterCount > 0 && (
+              <button
+                type="button"
+                onClick={clearAllFilters}
+                className="rounded-full bg-[#0B5D3B] px-4 py-2 text-xs font-bold text-white"
+              >
+                Clear Filters
+              </button>
+            )}
+            <Link
+              to="/account/location"
+              className="rounded-full border border-[#D8D0C2] bg-[#FAF7F2] px-4 py-2 text-xs font-bold text-[#18221D]"
+            >
+              Change Location
             </Link>
           </div>
         </div>
-
-        {/* Title & Count Row */}
-        <div className="mt-4 flex items-baseline justify-between">
-          <h1 className="text-2xl font-extrabold tracking-tight">
-            {t(locale, 'navTonight')}
-          </h1>
-          <span className="text-xs font-bold text-emerald-100">
-            <strong className="text-base text-white tabular-nums">
-              {totalUnitsLeft}
-            </strong>{' '}
-            {t(locale, 'itemsAvailableSuffix')}
-          </span>
-        </div>
-
-        {/* Quick Filter Chips inside Emerald Header */}
-        <div className="no-scrollbar mt-3 flex gap-2 overflow-x-auto pb-0.5">
-          <button
-            type="button"
-            onClick={() => {
-              setDietaryTypeFilter('');
-              setRespectProfileDiet(false);
-            }}
-            className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-extrabold transition ${
-              !dietaryTypeFilter && !activeProfileDiet
-                ? 'bg-[#F6F1E7] text-[#0B5D3B]'
-                : 'bg-white/15 text-white hover:bg-white/25'
-            }`}
-          >
-            {t(locale, 'dietAll')}
-          </button>
-
-          {(['VEG', 'EGG', 'NON_VEG'] as const).map((dt) => {
-            const active =
-              dietaryTypeFilter === dt ||
-              (!dietaryTypeFilter && activeProfileDiet === dt);
-            return (
-              <button
-                key={dt}
-                type="button"
-                onClick={() => {
-                  setDietaryTypeFilter((cur) => (cur === dt ? '' : dt));
-                  setRespectProfileDiet(true);
-                }}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-extrabold transition ${
-                  active
-                    ? 'bg-[#F6F1E7] text-[#0B5D3B]'
-                    : 'bg-white/15 text-white hover:bg-white/25'
-                }`}
-              >
-                <DietaryBadge dietaryType={dt} locale={locale} compact showLabel />
-              </button>
-            );
-          })}
-
-          <button
-            type="button"
-            onClick={() => setBefore9Pm((v) => !v)}
-            className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
-              before9Pm
-                ? 'bg-[#F3C64F] text-[#18221D]'
-                : 'bg-white/15 text-white hover:bg-white/25'
-            }`}
-          >
-            Before 9 PM
-          </button>
-          <button
-            type="button"
-            onClick={() => setUnder200((v) => !v)}
-            className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
-              under200
-                ? 'bg-[#F3C64F] text-[#18221D]'
-                : 'bg-white/15 text-white hover:bg-white/25'
-            }`}
-          >
-            Under ₹200
-          </button>
-        </div>
-
-        {/* Collapsible Area & Radius Picker */}
-        {areaSheetOpen && (
-          <div className="mt-4 rounded-2xl bg-[#08492E] p-3.5 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-bold text-emerald-100">Choose your area</span>
-              <button
-                type="button"
-                onClick={handleLocateMe}
-                className="inline-flex items-center gap-1 rounded-full bg-[#F3C64F] px-3 py-1 font-extrabold text-[#18221D]"
-              >
-                <LocateFixed className="h-3.5 w-3.5" /> Use GPS
-              </button>
-            </div>
-            <div className="mt-2.5 flex flex-wrap gap-1.5">
-              {LAKHIMPUR_LOCALITIES.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => {
-                    setCoords(p);
-                    setAreaSheetOpen(false);
-                  }}
-                  className={`rounded-full px-3 py-1 font-bold transition ${
-                    coords.labelEn === p.labelEn
-                      ? 'bg-white text-[#0B5D3B]'
-                      : 'bg-white/15 text-emerald-50 hover:bg-white/25'
-                  }`}
-                >
-                  {locale === 'hi' ? p.labelHi : p.labelEn}
-                </button>
-              ))}
-            </div>
-            <div className="mt-3 flex items-center gap-3 text-emerald-100">
-              <span className="font-semibold">Radius: {radiusKm} km</span>
-              <input
-                type="range"
-                min={1}
-                max={15}
-                value={radiusKm}
-                onChange={(e) => setRadiusKm(Number(e.target.value))}
-                className="h-1.5 flex-1 accent-[#F3C64F]"
-              />
-            </div>
+      ) : (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-extrabold text-[#18221D]">
+              {locale === 'hi'
+                ? `${stores.length} सक्रिय स्टोर`
+                : `${stores.length} store${stores.length === 1 ? '' : 's'} with active offers`}
+            </h2>
           </div>
-        )}
-      </div>
-
-      <div className="space-y-5 px-4 md:px-0">
-        {activeProfileDiet && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#DCEADF] bg-[#EBF5EE] px-3.5 py-2 text-xs text-[#0B5D3B]">
-            <span>
-              {t(locale, 'dietPrefLabel')}:{' '}
-              <strong>
-                {t(locale, `dietPref_${activeProfileDiet}` as any)}
-              </strong>{' '}
-              ({locale === 'hi' ? 'प्रोफ़ाइल से लागू' : 'applied from your profile'})
-            </span>
-            <button
-              type="button"
-              onClick={() => setRespectProfileDiet(false)}
-              className="font-bold underline"
-            >
-              Show everything
-            </button>
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+            {stores.map(renderStoreCard)}
           </div>
-        )}
+        </section>
+      )}
 
-        {/* Search, Category & Allergen Exclusions */}
-        <div className="space-y-3 rounded-3xl border border-[#E6DFD1] bg-white p-3.5 shadow-xs">
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void loadListings();
-              }}
-              className="relative flex-1"
-            >
-              <Search className="absolute top-2.5 left-3.5 h-4 w-4 text-[#85918A]" />
-              <input
-                type="text"
-                value={searchQ}
-                onChange={(e) => setSearchQ(e.target.value)}
-                placeholder={
-                  locale === 'hi'
-                    ? 'पेस्ट्री, केक, ब्रेड, भोजन खोजें...'
-                    : 'Search pastries, cakes, sourdough, meals...'
-                }
-                className="w-full rounded-2xl border border-[#E6DFD1] bg-[#FAF7F0] py-2 pr-3 pl-10 text-sm focus:border-[#0B5D3B] focus:bg-white focus:outline-none"
-              />
-            </form>
-            <select
-              value={sort}
-              onChange={(e) => setSort(e.target.value)}
-              className="rounded-2xl border border-[#E6DFD1] bg-[#FAF7F0] px-3 py-2 text-xs font-bold text-[#18221D]"
-            >
-              <option value="distance">Nearest</option>
-              <option value="discount">Biggest % Off</option>
-              <option value="price_asc">Lowest Price</option>
-              <option value="pickup_soonest">Ending Soon</option>
-              <option value="rating">Top Rated</option>
-            </select>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setCategory('')}
-              className={`rounded-full px-3 py-1 text-xs font-bold transition ${
-                category === ''
-                  ? 'bg-[#0B5D3B] text-white'
-                  : 'bg-[#F6F1E7] text-[#48574F]'
-              }`}
-            >
-              All Categories
-            </button>
-            {LISTING_CATEGORIES.map((c) => (
-              <button
-                key={c}
-                type="button"
-                onClick={() => setCategory(category === c ? '' : c)}
-                className={`rounded-full px-3 py-1 text-xs font-bold transition ${
-                  category === c
-                    ? 'bg-[#0B5D3B] text-white'
-                    : 'bg-[#F6F1E7] text-[#48574F]'
-                }`}
-              >
-                {formatListingCategoryLabel(c)}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-            <span className="font-bold text-[#8A5A00]">Exclude allergen:</span>
-            {ALLERGENS.filter((a) =>
-              ['PEANUTS', 'DAIRY', 'GLUTEN', 'EGGS', 'TREE_NUTS'].includes(a),
-            ).map((a) => (
-              <button
-                key={a}
-                type="button"
-                onClick={() => toggleAllergen(a)}
-                className={`rounded-full border px-2.5 py-0.5 font-bold transition ${
-                  excludedAllergens.includes(a)
-                    ? 'border-[#C85A32] bg-[#FEF1EC] text-[#9A3412]'
-                    : 'border-[#E6DFD1] bg-white text-[#5E6B63]'
-                }`}
-              >
-                No {formatAllergenLabel(a)}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {error && (
-          <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700">
-            {error}
-          </div>
-        )}
-
-        {/* Your Usuals / Favourites Carousel */}
-        {session && favoriteListings.length > 0 && viewMode === 'list' && (
-          <section className="space-y-3">
-            <div className="flex items-center gap-2">
-              <span className="h-2.5 w-2.5 rounded-full bg-[#0B5D3B]" />
-              <h2 className="text-base font-extrabold text-[#18221D]">
-                {t(locale, 'favouritesHeading')}
-              </h2>
-            </div>
-            <div className="no-scrollbar flex gap-4 overflow-x-auto pb-2 md:grid md:grid-cols-2 lg:grid-cols-3 md:overflow-visible">
-              {favoriteListings.slice(0, 3).map((item) => (
-                <div key={`fav-${item.id}`} className="w-72 shrink-0 md:w-auto">
-                  {renderFeedCard(item)}
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {/* Feed or Interactive Map */}
-        {loading ? (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {[1, 2, 3].map((n) => (
-              <div
-                key={n}
-                className="h-72 animate-pulse rounded-3xl border border-[#E6DFD1] bg-white"
-              />
-            ))}
-          </div>
-        ) : listings.length === 0 ? (
-          <div className="rounded-3xl border border-dashed border-[#D8D0C1] bg-white p-10 text-center">
-            <Sparkles className="mx-auto h-7 w-7 text-[#0B5D3B]" />
-            <p className="mt-2 text-sm font-extrabold text-[#18221D]">
-              No matching surplus items within {radiusKm} km.
-            </p>
-            <p className="mt-1 text-xs text-[#5E6B63]">
-              Try increasing the radius, clearing diet/allergen filters, or choosing another area.
-            </p>
-          </div>
-        ) : viewMode === 'map' ? (
-          <StorePinsMap
-            listings={listings}
-            centerLat={coords.lat}
-            centerLng={coords.lng}
-            onSelectListing={(id) => setSelectedId(id)}
-            locale={locale}
-            feeRule={feeRule}
+      {/* Responsive Filter Modal: Mobile Bottom Sheet / Desktop Right Drawer */}
+      {filtersOpen && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 md:items-stretch md:justify-end">
+          <div
+            className="fixed inset-0"
+            onClick={() => setFiltersOpen(false)}
           />
-        ) : (
-          <section className="space-y-3">
-            <div className="flex items-center gap-2">
-              <span className="h-2.5 w-2.5 rounded-full bg-[#0B5D3B]" />
-              <h2 className="text-base font-extrabold text-[#18221D]">
-                {t(locale, 'allNearbyHeading')} ·{' '}
-                {locale === 'hi' ? coords.labelHi : coords.labelEn}
-              </h2>
-            </div>
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-              {listings.map(renderFeedCard)}
-            </div>
-          </section>
-        )}
-      </div>
-
-      {/* Floating Basket CTA */}
-      {cart && cart.items.length > 0 && (
-        <div className="fixed right-4 bottom-20 left-4 z-30 mx-auto max-w-lg md:right-6 md:bottom-6 md:left-auto md:w-96">
-          <button
-            type="button"
-            onClick={() => setCartOpen(true)}
-            className="flex w-full items-center justify-between rounded-2xl bg-[#0B5D3B] px-4 py-3.5 text-white shadow-xl transition hover:bg-[#094C30]"
-          >
-            <div className="flex items-center gap-3 text-left">
-              <ShoppingBag className="h-5 w-5 text-[#F3C64F]" />
-              <div>
-                <div className="text-[11px] font-semibold text-emerald-100">
-                  {cart.businessName}
-                </div>
-                <div className="text-sm font-extrabold">
-                  {cart.items.reduce((s, i) => s + i.quantity, 0)} item(s) · All-inclusive
-                </div>
-              </div>
-            </div>
-            <div className="text-sm font-extrabold text-[#F3C64F]">
-              {t(locale, 'payLabel')} {formatInr(cartTotals.totalPayablePaise)} →
-            </div>
-          </button>
-        </div>
-      )}
-
-      {/* Listing Detail Modal (Responsive Sheet on Mobile, Centered Card on Desktop) */}
-      {detail && (
-        <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/50 sm:items-center sm:p-4">
-          <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-t-3xl bg-[#F6F1E7] p-4 shadow-2xl sm:rounded-3xl sm:p-6">
-            <div className="flex items-center justify-between pb-3">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-extrabold uppercase tracking-wide text-[#0B5D3B]">
-                  {detail.merchant.businessName} · {detail.location.name}
-                </span>
-                <DietaryBadge
-                  dietaryType={detail.dietaryType}
-                  allergens={detail.allergens}
-                  dietaryTags={detail.dietaryTags}
-                  locale={locale}
-                />
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={(e) => void handleToggleFavorite(e, detail.locationId)}
-                  className={`rounded-full p-2 ${
-                    isFavorited(detail.locationId)
-                      ? 'bg-[#F3C64F] text-[#18221D]'
-                      : 'bg-white text-[#18221D]'
-                  }`}
-                >
-                  {isFavorited(detail.locationId) ? (
-                    <BellRing className="h-4 w-4" />
-                  ) : (
-                    <Bell className="h-4 w-4" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedId(null)}
-                  className="rounded-full bg-white p-2 text-[#18221D]"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-3">
-              <div className="relative h-52 overflow-hidden rounded-2xl bg-[#EAE4D7]">
-                <img
-                  src={detail.imageUrl}
-                  alt={detail.title}
-                  onError={(e) => {
-                    (e.currentTarget as HTMLImageElement).src = '/assets/food-bakery.svg';
-                  }}
-                  className="h-full w-full object-cover"
-                />
-                <span className="absolute bottom-3 left-3 rounded-full bg-white/95 px-3 py-1 text-xs font-extrabold text-[#0B5D3B]">
-                  {LISTING_TYPE_LABELS[detail.listingType as ListingType] ??
-                    detail.category}{' '}
-                  · {detail.availableQty} {t(locale, 'leftLabel')}
-                </span>
-              </div>
-
-              {/* Hero Card: Exact Item + Prepay Price */}
-              <div className="rounded-2xl border border-[#E6DFD1] bg-[#0B5D3B] p-4 text-white">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <h2 className="text-lg font-extrabold">{detail.title}</h2>
-                    {detail.portionLabel && (
-                      <div className="mt-0.5 text-xs font-semibold text-emerald-100">
-                        {detail.portionLabel}
-                      </div>
-                    )}
-                  </div>
-                  <div className="text-right">
-                    <div className="text-xl font-extrabold text-[#F3C64F]">
-                      {formatInr(
-                        calculateOrderTotals(
-                          detail.discountedPricePaise,
-                          detail.feeRule ?? feeRule,
-                        ).totalPayablePaise,
-                      )}
-                    </div>
-                    <div className="text-xs text-emerald-100 line-through">
-                      {formatInr(detail.originalPricePaise)} {t(locale, 'worthLabel')}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Prominent Pickup Slot */}
-              <PickupSlotBanner
-                pickupStart={detail.pickupStart}
-                pickupEnd={detail.pickupEnd}
-                locale={locale}
-                variant="detail"
-              />
-
-              {/* What is Included */}
-              <div className="rounded-2xl border border-[#E6DFD1] bg-white p-4 text-xs">
-                <div className="font-extrabold text-[#18221D]">
-                  {t(locale, 'whatYouGetLabel')}
-                </div>
-                <p className="mt-1 text-sm leading-relaxed text-[#48574F]">
-                  {detail.description}
-                </p>
-              </div>
-
-              {/* Location & Directions */}
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E6DFD1] bg-white p-4 text-xs">
-                <div>
-                  <div className="font-extrabold text-[#18221D]">
-                    {detail.location.neighborhood} · {detail.location.city}
-                  </div>
-                  <div className="mt-0.5 text-[#5E6B63]">
-                    {detail.location.addressLine1} (
-                    {(detail.location.distanceMeters / 1000).toFixed(1)} km)
-                  </div>
-                </div>
-                <a
-                  href={`https://www.google.com/maps/search/?api=1&query=${detail.location.lat},${detail.location.lng}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 rounded-full border border-[#0B5D3B] px-3.5 py-1.5 font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
-                >
-                  Directions <ExternalLink className="h-3.5 w-3.5" />
-                </a>
-              </div>
-
-              {/* Booking Policy Summary (Full breakdown shown at checkout) */}
-              <div className="space-y-2 rounded-2xl border border-[#E6DFD1] bg-white p-4">
-                <p className="text-xs font-semibold text-[#0B5D3B]">
-                  {t(locale, 'prepaidOnlineSummary')}
-                </p>
-                <PolicyNotice locale={locale} publicConfig={publicConfig} />
-              </div>
-
-              {/* Food Safety */}
-              <div className="space-y-1.5 rounded-2xl border border-amber-200 bg-amber-50/80 p-4 text-xs text-[#18221D]">
-                <div className="flex items-center gap-1.5 font-extrabold text-amber-900">
-                  <AlertTriangle className="h-4 w-4 text-amber-600" />
-                  Food Safety & Allergen Info
-                </div>
-                <div>
-                  <strong>Allergens:</strong>{' '}
-                  {detail.allergens.length > 0
-                    ? detail.allergens.map((a) => formatAllergenLabel(a)).join(', ')
-                    : 'None'}
-                </div>
-                <div>
-                  <strong>Prepared:</strong>{' '}
-                  {formatIstDateTime(detail.preparedAt)} ·{' '}
-                  <strong>Best before:</strong>{' '}
-                  {formatIstDateTime(detail.bestBefore)}
-                </div>
-                <div>
-                  <strong>Storage:</strong> {detail.storageInstructions}
-                </div>
-                <div>
-                  <strong>Collection:</strong> {detail.collectionInstructions}
-                </div>
-                {detail.merchant.fssaiLicenseNo && (
-                  <div className="flex items-center gap-1 font-semibold text-[#0B5D3B]">
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                    FSSAI Lic. No. {detail.merchant.fssaiLicenseNo} ·{' '}
-                    {detail.merchant.businessName}
-                  </div>
-                )}
-              </div>
-
-              {detail.reviews.length > 0 && (
-                <div className="space-y-2 rounded-2xl border border-[#E6DFD1] bg-white p-4 text-xs">
-                  <div className="font-extrabold text-[#18221D]">
-                    Customer Reviews
-                  </div>
-                  {detail.reviews.slice(0, 3).map((rv) => (
-                    <div key={rv.id} className="border-t border-[#F1ECE0] pt-2">
-                      <div className="font-bold text-[#18221D]">
-                        {rv.customerName} · ★ {rv.rating}/5
-                      </div>
-                      <p className="text-[#5E6B63]">{rv.comment}</p>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <div className="flex items-center gap-3 rounded-2xl border border-[#E6DFD1] bg-white p-3">
-                <div className="flex items-center rounded-xl border border-[#D8D0C1]">
-                  <button
-                    type="button"
-                    onClick={() => setDetailQty((q) => Math.max(1, q - 1))}
-                    className="px-3.5 py-2 text-sm font-bold"
-                  >
-                    −
-                  </button>
-                  <span className="px-2.5 text-sm font-extrabold">{detailQty}</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDetailQty((q) =>
-                        Math.min(detail.availableQty, detail.maxPerOrder, q + 1),
-                      )
-                    }
-                    className="px-3.5 py-2 text-sm font-bold"
-                  >
-                    +
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleAddItem(detail, detailQty)}
-                  className="flex-1 rounded-xl bg-[#0B5D3B] py-3 text-sm font-extrabold text-white shadow-xs transition hover:bg-[#094C30]"
-                >
-                  {t(locale, 'addToReservation')} ·{' '}
-                  {formatInr(
-                    calculateOrderTotals(
-                      detail.discountedPricePaise * detailQty,
-                      detail.feeRule ?? feeRule,
-                    ).totalPayablePaise,
-                  )}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Store Conflict Prompt */}
-      {conflictPrompt && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-xl">
-            <h3 className="text-base font-extrabold text-[#18221D]">
-              Start a new store order?
-            </h3>
-            <p className="mt-1.5 text-xs text-[#5E6B63]">
-              Orders apply to one pickup counter at a time. Your basket holds{' '}
-              <strong>{conflictPrompt.conflictStore}</strong>.
-            </p>
-            <div className="mt-4 flex gap-2">
-              <button
-                type="button"
-                onClick={() => setConflictPrompt(null)}
-                className="flex-1 rounded-xl border border-[#D8D0C1] py-2.5 text-xs font-bold"
-              >
-                Keep Current
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const { listing, qty } = conflictPrompt.pending;
-                  replaceCart(
-                    {
-                      locationId: listing.locationId,
-                      locationName: listing.location.name,
-                      businessName: listing.merchant.businessName,
-                    },
-                    {
-                      listingId: listing.id,
-                      title: listing.title,
-                      imageUrl: listing.imageUrl,
-                      dietaryType: listing.dietaryType,
-                      listingType: listing.listingType,
-                      portionLabel: listing.portionLabel,
-                      pickupStart: listing.pickupStart,
-                      pickupEnd: listing.pickupEnd,
-                      unitDiscountedPaise: listing.discountedPricePaise,
-                      unitOriginalPaise: listing.originalPricePaise,
-                      maxPerOrder: listing.maxPerOrder,
-                      availableQty: listing.availableQty,
-                    },
-                    qty,
-                  );
-                  setConflictPrompt(null);
-                  setSelectedId(null);
-                  setCartOpen(true);
-                }}
-                className="flex-1 rounded-xl bg-[#0B5D3B] py-2.5 text-xs font-extrabold text-white"
-              >
-                Replace Basket
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Checkout Drawer */}
-      {cartOpen && cart && (
-        <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/50 sm:items-center sm:p-4">
-          <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl">
-            <div className="flex items-center justify-between border-b border-[#EFEAE0] pb-3">
+          <div className="relative z-10 flex max-h-[88vh] w-full flex-col rounded-t-3xl bg-[#F6F1E7] shadow-2xl md:h-full md:max-h-none md:max-w-md md:rounded-t-none md:rounded-l-3xl">
+            <div className="flex items-center justify-between border-b border-[#E4DDD0] bg-white px-5 py-4 md:rounded-tl-3xl">
               <div>
                 <h3 className="text-base font-extrabold text-[#18221D]">
-                  {t(locale, 'reservationSummary')}
+                  {locale === 'hi' ? 'स्टोर और आइटम फ़िल्टर' : 'Filter Stores & Food'}
                 </h3>
-                <p className="text-xs text-[#5E6B63]">
-                  {cart.businessName} · {cart.locationName}
+                <p className="text-xs text-stone-500">
+                  Combine preferences to narrow down nearby bakeries and shops.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  setCartOpen(false);
-                  setPhoneGateOpen(false);
-                  setReserveError('');
-                }}
-                className="rounded-full bg-[#F6F1E7] p-1.5"
+                onClick={() => setFiltersOpen(false)}
+                className="rounded-full bg-[#FAF7F2] p-2 text-stone-600 hover:bg-stone-200"
+                aria-label="Close filters"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            {cart.items[0] && (
-              <div className="mt-3">
-                <PickupSlotBanner
-                  pickupStart={cart.items[0].pickupStart}
-                  pickupEnd={cart.items[0].pickupEnd}
-                  locale={locale}
-                  variant="detail"
-                />
-              </div>
-            )}
-
-            <div className="mt-3 space-y-2.5">
-              {cart.items.map((item) => (
-                <div
-                  key={item.listingId}
-                  className="flex items-center justify-between gap-2 rounded-2xl border border-[#E6DFD1] p-3"
-                >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center gap-1.5">
-                      <DietaryBadge
-                        dietaryType={item.dietaryType}
-                        locale={locale}
-                        compact
-                        showLabel={false}
-                      />
-                      <span className="truncate text-sm font-bold text-[#18221D]">
-                        {item.title}
-                      </span>
-                    </div>
-                    <div className="text-xs text-[#5E6B63]">
-                      {formatInr(item.unitDiscountedPaise)} {t(locale, 'eachLabel')}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
+            <div className="flex-1 space-y-5 overflow-y-auto p-5 text-xs">
+              {/* Category */}
+              <div>
+                <div className="font-extrabold text-[#18221D]">Category</div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setDraftCategory('')}
+                    className={`rounded-full px-3 py-1.5 font-bold ${
+                      draftCategory === ''
+                        ? 'bg-[#0B5D3B] text-white'
+                        : 'border border-[#D8D0C2] bg-white text-stone-700'
+                    }`}
+                  >
+                    All categories
+                  </button>
+                  {LISTING_CATEGORIES.map((c) => (
                     <button
+                      key={c}
                       type="button"
-                      onClick={() => updateCartQty(item.listingId, item.quantity - 1)}
-                      className="rounded-lg bg-[#F6F1E7] px-2.5 py-1 text-xs font-extrabold"
+                      onClick={() => setDraftCategory(c)}
+                      className={`rounded-full px-3 py-1.5 font-bold ${
+                        draftCategory === c
+                          ? 'bg-[#0B5D3B] text-white'
+                          : 'border border-[#D8D0C2] bg-white text-stone-700'
+                      }`}
                     >
-                      −
+                      {formatListingCategoryLabel(c)}
                     </button>
-                    <span className="text-xs font-extrabold">{item.quantity}</span>
-                    <button
-                      type="button"
-                      onClick={() => updateCartQty(item.listingId, item.quantity + 1)}
-                      className="rounded-lg bg-[#F6F1E7] px-2.5 py-1 text-xs font-extrabold"
-                    >
-                      +
-                    </button>
-                  </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-
-            <PricingBreakdown
-              className="mt-3"
-              foodSubtotalPaise={cartTotals.foodSubtotalPaise}
-              platformFeePaise={cartTotals.platformFeePaise}
-              platformFeeTaxPaise={cartTotals.platformFeeTaxPaise}
-              totalPayablePaise={cartTotals.totalPayablePaise}
-              locale={locale}
-            />
-
-            <div className="mt-3">
-              <PolicyNotice locale={locale} publicConfig={publicConfig} />
-            </div>
-
-            {reserveError && (
-              <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-                {reserveError}
               </div>
-            )}
 
-            {phoneGateOpen && session ? (
-              <PhoneVerificationGate
-                initialPhone={session.user.phone}
-                locale={locale}
-                onCancel={() => setPhoneGateOpen(false)}
-                onVerified={async (verifiedPhone) => {
-                  setSession({
-                    ...session,
-                    user: {
-                      ...session.user,
-                      phone: verifiedPhone,
-                      phoneVerified: true,
-                    },
-                  });
-                  setPhoneGateOpen(false);
-                  await handleReserve();
-                }}
-              />
-            ) : (
+              {/* Dietary Classification */}
+              <div>
+                <div className="font-extrabold text-[#18221D]">Veg / Egg / Non-Veg</div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setDraftDietaryType('')}
+                    className={`rounded-full px-3 py-1.5 font-bold ${
+                      draftDietaryType === ''
+                        ? 'bg-[#0B5D3B] text-white'
+                        : 'border border-[#D8D0C2] bg-white text-stone-700'
+                    }`}
+                  >
+                    Any diet
+                  </button>
+                  {DIETARY_TYPES.map((dt) => (
+                    <button
+                      key={dt}
+                      type="button"
+                      onClick={() => setDraftDietaryType(dt)}
+                      className={`rounded-full px-3 py-1.5 font-bold ${
+                        draftDietaryType === dt
+                          ? 'bg-[#0B5D3B] text-white'
+                          : 'border border-[#D8D0C2] bg-white text-stone-700'
+                      }`}
+                    >
+                      {formatDietaryTypeLabel(dt)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Exclude Allergens */}
+              <div>
+                <div className="font-extrabold text-[#18221D]">Exclude Allergens</div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {ALLERGENS.filter((a) => a !== 'NONE').map((a) => {
+                    const active = draftExcludedAllergens.includes(a);
+                    return (
+                      <button
+                        key={a}
+                        type="button"
+                        onClick={() => toggleDraftAllergen(a)}
+                        className={`rounded-full px-3 py-1.5 font-bold ${
+                          active
+                            ? 'bg-amber-600 text-white'
+                            : 'border border-[#D8D0C2] bg-white text-stone-700'
+                        }`}
+                      >
+                        No {formatAllergenLabel(a)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Price Range */}
+              <div>
+                <div className="font-extrabold text-[#18221D]">Price Range</div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {PRICE_OPTIONS_PAISE.map((opt) => (
+                    <button
+                      key={String(opt.value)}
+                      type="button"
+                      onClick={() => setDraftMaxPricePaise(opt.value)}
+                      className={`rounded-full px-3 py-1.5 font-bold ${
+                        draftMaxPricePaise === opt.value
+                          ? 'bg-[#0B5D3B] text-white'
+                          : 'border border-[#D8D0C2] bg-white text-stone-700'
+                      }`}
+                    >
+                      {locale === 'hi' ? opt.labelHi : opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Pickup Timing */}
+              <div>
+                <div className="font-extrabold text-[#18221D]">Pickup Timing</div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {PICKUP_TIMING_OPTIONS.map((opt) => (
+                    <button
+                      key={String(opt.value)}
+                      type="button"
+                      onClick={() => setDraftPickupHours(opt.value)}
+                      className={`rounded-full px-3 py-1.5 font-bold ${
+                        draftPickupHours === opt.value
+                          ? 'bg-[#0B5D3B] text-white'
+                          : 'border border-[#D8D0C2] bg-white text-stone-700'
+                      }`}
+                    >
+                      {locale === 'hi' ? opt.labelHi : opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Distance Radius */}
+              <div>
+                <div className="font-extrabold text-[#18221D]">Maximum Distance</div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {DISTANCE_OPTIONS.map((km) => (
+                    <button
+                      key={km}
+                      type="button"
+                      onClick={() => setDraftRadiusKm(km)}
+                      className={`rounded-full px-3 py-1.5 font-bold ${
+                        draftRadiusKm === km
+                          ? 'bg-[#0B5D3B] text-white'
+                          : 'border border-[#D8D0C2] bg-white text-stone-700'
+                      }`}
+                    >
+                      Within {km} km
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3 border-t border-[#E4DDD0] bg-white px-5 py-4">
               <button
                 type="button"
-                disabled={reserving}
-                onClick={handleReserve}
-                className="mt-4 w-full rounded-xl bg-[#0B5D3B] py-3.5 text-sm font-extrabold text-white shadow-xs hover:bg-[#094C30] disabled:opacity-50"
+                onClick={clearAllFilters}
+                className="rounded-xl border border-[#D8D0C2] px-4 py-2.5 text-xs font-bold text-[#18221D]"
               >
-                {session
-                  ? reserving
-                    ? t(locale, 'lockingInventory')
-                    : `${t(locale, 'reserveAndPayNow')} (${formatInr(cartTotals.totalPayablePaise)})`
-                  : t(locale, 'signInToReserve')}
+                Clear All
               </button>
-            )}
+              <button
+                type="button"
+                onClick={applyFilterSheet}
+                className="flex-1 rounded-xl bg-[#0B5D3B] py-2.5 text-xs font-extrabold text-white hover:bg-[#08452B]"
+              >
+                Show Matching Stores
+              </button>
+            </div>
           </div>
         </div>
       )}

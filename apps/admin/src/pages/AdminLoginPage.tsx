@@ -34,18 +34,18 @@ export function AdminLoginPage({
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-stone-100 p-4">
-      <div className="w-full max-w-md rounded-3xl border border-stone-200 bg-white p-6 shadow-md">
+    <div className="flex min-h-screen items-center justify-center bg-[#F6F1E7] p-4">
+      <div className="w-full max-w-md rounded-3xl border border-[#E4DDD0] bg-white p-6 shadow-md">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-stone-900 text-amber-400">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#0B5D3B] text-[#F3C64F]">
             <Shield className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="text-lg font-extrabold text-stone-900">
-              Dezzlr Admin Console
+            <h1 className="text-lg font-extrabold text-[#18221D]">
+              Dezzlr Operations Console
             </h1>
             <p className="text-xs text-stone-500">
-              KYC verification, moderation, refunds & audit governance
+              KYC verification, payouts, moderation & dispute governance
             </p>
           </div>
         </div>

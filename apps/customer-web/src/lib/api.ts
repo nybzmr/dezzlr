@@ -17,6 +17,9 @@ export interface StoredUserProfile {
   dietPreference?: UserDietPreference;
   preferredCity?: string | null;
   preferredLocalityId?: string | null;
+  preferredAddress?: string | null;
+  preferredLat?: number | null;
+  preferredLng?: number | null;
   notificationsEnabled?: boolean;
   referralCode?: string | null;
   hasPasswordSet?: boolean;
@@ -55,6 +58,106 @@ export interface FavoriteCounter {
   activeListingCount: number;
   minPricePaise: number | null;
   favoritedAt: string;
+}
+
+export interface DiscoveryStoreSummary {
+  locationId: string;
+  merchantId: string;
+  businessName: string;
+  locationName: string;
+  businessType: string;
+  publicDescription: string | null;
+  logoUrl: string | null;
+  coverImageUrl: string;
+  openingHoursText: string | null;
+  addressLine1: string;
+  neighborhood: string;
+  city: string;
+  lat: number;
+  lng: number;
+  distanceMeters: number;
+  avgRating: number;
+  reviewCount: number;
+  pickupSlots: string[];
+  activeListingCount: number;
+  totalAvailableUnits: number;
+  startingFromTotalPaise: number;
+  maxDiscountPercent: number;
+  nextPickupStart: string;
+  nextPickupEnd: string;
+  categories: string[];
+  dietaryTypes: string[];
+}
+
+export interface StorefrontProductItem {
+  id: string;
+  merchantId: string;
+  productId: string | null;
+  locationId: string;
+  title: string;
+  description: string;
+  category: string;
+  listingType: string;
+  dietaryType: DietaryType;
+  portionLabel: string | null;
+  imageUrl: string;
+  originalPricePaise: number;
+  discountedPricePaise: number;
+  discountPercent: number;
+  estimatedTotalPayablePaise: number;
+  availableQty: number;
+  soldTonightCount: number;
+  maxPerOrder: number;
+  pickupStart: string;
+  pickupEnd: string;
+  allergens: string[];
+  dietaryTags: string[];
+}
+
+export interface StorefrontDetailResponse {
+  store: {
+    merchantId: string;
+    businessName: string;
+    businessType: string;
+    publicDescription: string | null;
+    logoUrl: string | null;
+    coverImageUrl: string;
+    openingHoursText: string | null;
+    publicContactPhone: string | null;
+    fssaiLicenseNo: string;
+    fssaiValidUntil: string | null;
+    verifiedAt: string | null;
+  };
+  location: {
+    id: string;
+    name: string;
+    addressLine1: string;
+    neighborhood: string;
+    city: string;
+    postalCode: string;
+    lat: number;
+    lng: number;
+    distanceMeters: number;
+    pickupInstructions: string;
+    pickupSlots: string[];
+    avgRating: number;
+    reviewCount: number;
+  };
+  otherLocations: Array<{
+    id: string;
+    name: string;
+    neighborhood: string;
+    city: string;
+    distanceMeters: number;
+  }>;
+  listings: StorefrontProductItem[];
+  reviews: Array<{
+    id: string;
+    rating: number;
+    comment: string;
+    customerName: string;
+    createdAt: string;
+  }>;
 }
 
 export interface CustomerImpactSummary {

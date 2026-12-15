@@ -1,74 +1,39 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertCircle,
-  BadgeCheck,
   Bell,
-  Check,
   CheckCircle2,
   ChevronRight,
-  Clipboard,
-  ClipboardCheck,
   FileText,
-  Gift,
   KeyRound,
   LogOut,
-  Mail,
   MapPin,
-  Phone,
-  Settings,
   ShieldCheck,
+  Store,
   Trash2,
   User,
-  Utensils,
-  X,
 } from 'lucide-react';
-import { Link } from 'react-router-dom';
-import {
-  formatInr,
-  formatIstDate,
-  LAKHIMPUR_LOCALITIES,
-  USER_DIET_PREFERENCES,
-  UserDietPreference,
-} from '@dezzlr/shared';
+import { formatInr, formatIstDate } from '@dezzlr/shared';
 import { ConfirmDialog } from '@dezzlr/shared-ui';
-import { EmailVerificationGate } from '../components/EmailVerificationGate';
-import {
-  PasswordRecoveryModal,
-  PasswordSecurityModal,
-} from '../components/PasswordRecoveryModal';
-import { PhoneVerificationGate } from '../components/PhoneVerificationGate';
+import { Link, useNavigate } from 'react-router-dom';
+import { PasswordRecoveryModal } from '../components/PasswordRecoveryModal';
 import { useAuthCart } from '../context/AuthCartContext';
 import { ApiError, apiFetch, StoredSession } from '../lib/api';
 import { mountGoogleSignInButton } from '../lib/googleGsi';
 import { t } from '../lib/translations';
 
-type ProfileModalKind =
-  | null
-  | 'NAME_EMAIL'
-  | 'PASSWORD_SECURITY'
-  | 'EMAIL_VERIFY'
-  | 'PHONE'
-  | 'CITY_AREA'
-  | 'USUALS'
-  | 'DIET'
-  | 'TERMS'
-  | 'SETTINGS';
-
 export function AuthPage() {
+  const navigate = useNavigate();
   const {
     session,
     setSession,
     refreshProfile,
     updateProfile,
     locale,
-    setLocale,
     coords,
-    setCoords,
     favorites,
     toggleFavorite,
     publicConfig,
     logout,
-    deleteAccount,
   } = useAuthCart();
 
   // Signed-out auth form state
@@ -80,45 +45,25 @@ export function AuthPage() {
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [forgotModalOpen, setForgotModalOpen] = useState(false);
 
-  // Shared feedback
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-
-  // Signed-in profile modals & forms
-  const [activeModal, setActiveModal] = useState<ProfileModalKind>(null);
-  const [editName, setEditName] = useState('');
-  const [editEmail, setEditEmail] = useState('');
-  const [savingProfile, setSavingProfile] = useState(false);
-
-  const [inviteCodeInput, setInviteCodeInput] = useState('');
-  const [redeemingInvite, setRedeemingInvite] = useState(false);
-  const [copiedReferral, setCopiedReferral] = useState(false);
-  const [confirmDeleteText, setConfirmDeleteText] = useState('');
-  const [deleting, setDeleting] = useState(false);
-
-  // Google Sign-In state
-  const googleBtnRef = useRef<HTMLDivElement | null>(null);
-  const [googleBusy, setGoogleBusy] = useState(false);
+  const [savingNotifs, setSavingNotifs] = useState(false);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+
+  // Google Sign-In
+  const googleBtnRef = useRef<HTMLDivElement | null>(null);
+  const [googleBusy, setGoogleBusy] = useState(false);
 
   const handleConfirmSignOut = async () => {
     setSigningOut(true);
     try {
       await logout();
+      setConfirmSignOut(false);
     } finally {
       setSigningOut(false);
-      setConfirmSignOut(false);
     }
   };
-
-  useEffect(() => {
-    setPassword('');
-    if (session?.user) {
-      setEditName(session.user.fullName);
-      setEditEmail(session.user.email);
-    }
-  }, [session?.user]);
 
   const handleGoogleIdToken = useCallback(
     async (idToken: string) => {
@@ -139,20 +84,21 @@ export function AuthPage() {
         setGoogleBusy(false);
       }
     },
-    [refreshProfile, setSession],
+    [setSession, refreshProfile],
   );
 
   useEffect(() => {
-    if (session) return undefined;
-    const gCfg = publicConfig?.googleAuth;
-    if (!gCfg || gCfg.mode !== 'google' || !gCfg.clientId) return undefined;
+    const gAuth = publicConfig?.googleAuth;
+    if (session || !gAuth?.enabled || gAuth.mode !== 'google' || !gAuth.clientId) {
+      return undefined;
+    }
     return mountGoogleSignInButton(
       googleBtnRef.current,
-      gCfg.clientId,
+      gAuth.clientId,
       (idToken) => {
         void handleGoogleIdToken(idToken);
       },
-      { width: 340, text: 'continue_with' },
+      { width: 320, text: 'continue_with' },
     );
   }, [session, publicConfig?.googleAuth, handleGoogleIdToken]);
 
@@ -170,6 +116,7 @@ export function AuthPage() {
         });
         setPassword('');
         setSession(res);
+        await refreshProfile();
       } else {
         const res = await apiFetch<StoredSession>('/auth/register/customer', {
           method: 'POST',
@@ -183,9 +130,9 @@ export function AuthPage() {
         });
         setPassword('');
         setSession(res);
-        setActiveModal('EMAIL_VERIFY');
+        await refreshProfile();
+        navigate('/account/security');
       }
-      await refreshProfile();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Authentication failed');
     } finally {
@@ -193,133 +140,23 @@ export function AuthPage() {
     }
   };
 
-  const handleSaveNameEmail = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingProfile(true);
-    setError('');
-    setNotice('');
-    try {
-      await updateProfile({
-        fullName: editName.trim(),
-        email: editEmail.trim(),
-      });
-      setActiveModal(null);
-      setNotice('Profile name & email updated.');
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not update profile');
-    } finally {
-      setSavingProfile(false);
-    }
-  };
-
-  const handleSelectLocality = async (locId: string) => {
-    const loc = LAKHIMPUR_LOCALITIES.find((l) => l.id === locId);
-    if (!loc) return;
-    setCoords({
-      id: loc.id,
-      labelEn: loc.labelEn,
-      labelHi: loc.labelHi,
-      city: loc.city,
-      lat: loc.lat,
-      lng: loc.lng,
-    });
-    setSavingProfile(true);
-    setError('');
-    try {
-      await updateProfile({
-        preferredCity: loc.city,
-        preferredLocalityId: loc.id,
-      });
-      setActiveModal(null);
-      setNotice(`Location updated to ${loc.labelEn}, ${loc.city}.`);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not save area');
-    } finally {
-      setSavingProfile(false);
-    }
-  };
-
   const handleToggleNotifications = async () => {
     if (!session) return;
     const next = !(session.user.notificationsEnabled ?? true);
-    setSavingProfile(true);
-    setError('');
-    try {
-      await updateProfile({ notificationsEnabled: next });
-      setNotice(
-        next ? 'Notifications enabled for your usuals & orders.' : 'Notifications muted.',
-      );
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not toggle notifications');
-    } finally {
-      setSavingProfile(false);
-    }
-  };
-
-  const handleSelectDiet = async (diet: UserDietPreference) => {
-    setSavingProfile(true);
-    setError('');
-    try {
-      await updateProfile({ dietPreference: diet });
-      setActiveModal(null);
-      setNotice(`Diet preference updated to ${t(locale, `dietPref_${diet}` as Parameters<typeof t>[1])}.`);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not update diet');
-    } finally {
-      setSavingProfile(false);
-    }
-  };
-
-  const handleRedeemInvite = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!inviteCodeInput.trim()) return;
-    setRedeemingInvite(true);
+    setSavingNotifs(true);
     setError('');
     setNotice('');
     try {
-      const res = await apiFetch<{
-        redeemed: boolean;
-        code: string;
-        referrerFirstName?: string;
-      }>('/auth/referral/redeem', {
-        method: 'POST',
-        body: JSON.stringify({ code: inviteCodeInput.trim().toUpperCase() }),
-      });
-      setInviteCodeInput('');
-      await refreshProfile();
+      await updateProfile({ notificationsEnabled: next });
       setNotice(
-        `Invite code ${res.code} linked${res.referrerFirstName ? ` with ${res.referrerFirstName}` : ''}!`,
+        next ? 'Notifications enabled for orders and followed stores.' : 'Notifications muted.',
       );
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not redeem invite code');
+      setError(
+        err instanceof ApiError ? err.message : 'Could not update notification preferences.',
+      );
     } finally {
-      setRedeemingInvite(false);
-    }
-  };
-
-  const handleCopyReferral = async () => {
-    const code = session?.user.referralCode;
-    if (!code) return;
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopiedReferral(true);
-      window.setTimeout(() => setCopiedReferral(false), 2000);
-    } catch {
-      // Ignore clipboard error
-    }
-  };
-
-  const handleDeleteAccount = async () => {
-    if (confirmDeleteText.trim().toUpperCase() !== 'DELETE') return;
-    setDeleting(true);
-    setError('');
-    try {
-      await deleteAccount();
-      setActiveModal(null);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not delete account');
-    } finally {
-      setDeleting(false);
+      setSavingNotifs(false);
     }
   };
 
@@ -344,13 +181,13 @@ export function AuthPage() {
             <li className="flex items-start gap-2">
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#F3C64F]" />
               <span>
-                No surprise bags — see the exact pastry, cake, or meal + pickup slot before paying.
+                Discover verified bakeries nearby and see exact pickup slots before ordering.
               </span>
             </li>
             <li className="flex items-start gap-2">
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#F3C64F]" />
               <span>
-                Prepay online once; show your single-use QR ticket or 6-character code at the counter.
+                Pay online at checkout and show your pickup QR code at the store counter.
               </span>
             </li>
           </ul>
@@ -413,7 +250,7 @@ export function AuthPage() {
                     minLength={2}
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    placeholder="e.g. Nayaab Zameer"
+                    placeholder="e.g. Aarav Sharma"
                     className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2.5 text-sm font-medium"
                   />
                 </div>
@@ -500,7 +337,6 @@ export function AuthPage() {
                 </span>
                 <div className="h-px flex-1 bg-[#EFE8DA]" />
               </div>
-
               <div className="flex justify-center">
                 <div ref={googleBtnRef} />
               </div>
@@ -538,1025 +374,230 @@ export function AuthPage() {
   const memberSince = user.createdAt
     ? formatIstDate(user.createdAt, { includeYear: true })
     : 'recently';
-  const currentDiet: UserDietPreference = user.dietPreference ?? 'ALL';
-  const currentDietLabel = t(
-    locale,
-    `dietPref_${currentDiet}` as Parameters<typeof t>[1],
-  );
   const notificationsOn = user.notificationsEnabled ?? true;
 
   return (
-    <div className="space-y-5">
-      {/* Emerald Top Strip */}
-      <section className="bg-[#0B5D3B] px-4 pt-5 pb-6 text-white md:rounded-3xl md:px-7 md:py-6">
-        <div className="flex items-center justify-between">
-          <h1 className="text-2xl font-extrabold tracking-tight md:text-3xl">
-            {t(locale, 'navYou')}
-          </h1>
-          <button
-            type="button"
-            onClick={() => {
-              const nextLocale = locale === 'en' ? 'hi' : 'en';
-              setLocale(nextLocale);
-              void updateProfile({ preferredLocale: nextLocale });
-            }}
-            className="rounded-full border border-white/20 bg-white/10 px-3 py-1 text-xs font-bold text-[#F3C64F] hover:bg-white/20"
-          >
-            {t(locale, 'langToggleLabel')}
-          </button>
+    <div className="mx-auto max-w-4xl space-y-6 px-4 pt-4 md:px-0 md:pt-0">
+      {/* User Summary Header */}
+      <section className="flex flex-wrap items-center justify-between gap-4 rounded-3xl bg-[#0B5D3B] p-6 text-white">
+        <div className="flex items-center gap-4">
+          <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-[#F3C64F] text-xl font-extrabold text-[#18221D]">
+            {initials}
+          </div>
+          <div>
+            <h1 className="text-xl font-extrabold tracking-tight">{user.fullName}</h1>
+            <p className="text-xs text-emerald-100">
+              {user.email}
+              {user.phone ? ` · ${user.phone}` : ''}
+            </p>
+            <p className="mt-1 text-[11px] font-semibold text-emerald-200/90">
+              {user.stats?.collectedOrders ?? 0} orders collected · Member since {memberSince}
+              {user.stats && user.stats.moneySavedPaise > 0
+                ? ` · Saved ${formatInr(user.stats.moneySavedPaise)}`
+                : ''}
+            </p>
+          </div>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setConfirmSignOut(true)}
+          className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-4 py-2 text-xs font-bold text-white hover:bg-white/20"
+        >
+          <LogOut className="h-3.5 w-3.5" /> {t(locale, 'signOut')}
+        </button>
       </section>
 
       {error && (
-        <div className="mx-4 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700 md:mx-0">
+        <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-900">
           {error}
         </div>
       )}
       {notice && (
-        <div className="mx-4 flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-[#0B5D3B] md:mx-0">
+        <div className="flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-[#0B5D3B]">
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>{notice}</span>
         </div>
       )}
 
-      {!user.emailVerified && (
-        <div className="mx-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 md:mx-0">
-          <div className="flex items-start gap-2.5">
-            <Mail className="mt-0.5 h-4 w-4 shrink-0 text-amber-800" />
+      {/* Primary Account Management Navigation (Dedicated Pages) */}
+      <section className="divide-y divide-[#EFEAE0] overflow-hidden rounded-3xl border border-[#E6DFD1] bg-white">
+        <Link
+          to="/account/profile"
+          className="flex items-center justify-between gap-4 px-5 py-4 transition hover:bg-[#FAF7F2]"
+        >
+          <div className="flex items-center gap-3.5">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#E3F2EA] text-[#0B5D3B]">
+              <User className="h-4 w-4" />
+            </div>
             <div>
-              <div className="font-extrabold">
-                {t(locale, 'verifyEmailPromptTitle')}
+              <div className="text-sm font-extrabold text-[#18221D]">
+                Personal Information
               </div>
-              <p className="mt-0.5 text-amber-900">
-                Verify <strong>{user.email}</strong> via 6-digit OTP to unlock Email OTP password changes and security alerts.
-              </p>
+              <div className="text-xs text-stone-500">
+                Name, email, diet preference, and invite code
+              </div>
+            </div>
+          </div>
+          <ChevronRight className="h-4 w-4 shrink-0 text-stone-400" />
+        </Link>
+
+        <Link
+          to="/account/security"
+          className="flex items-center justify-between gap-4 px-5 py-4 transition hover:bg-[#FAF7F2]"
+        >
+          <div className="flex items-center gap-3.5">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#E3F2EA] text-[#0B5D3B]">
+              <KeyRound className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2 text-sm font-extrabold text-[#18221D]">
+                <span>Password & Security</span>
+                {(!user.emailVerified || !user.phoneVerified) && (
+                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                    Verification needed
+                  </span>
+                )}
+              </div>
+              <div className="text-xs text-stone-500">
+                Password management, email OTP & mobile verification
+              </div>
+            </div>
+          </div>
+          <ChevronRight className="h-4 w-4 shrink-0 text-stone-400" />
+        </Link>
+
+        <Link
+          to="/account/location"
+          className="flex items-center justify-between gap-4 px-5 py-4 transition hover:bg-[#FAF7F2]"
+        >
+          <div className="flex items-center gap-3.5">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#E3F2EA] text-[#0B5D3B]">
+              <MapPin className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="text-sm font-extrabold text-[#18221D]">
+                Saved Location & Address
+              </div>
+              <div className="text-xs text-stone-500">
+                Current: {coords.address || coords.labelEn}, {coords.city}
+              </div>
+            </div>
+          </div>
+          <ChevronRight className="h-4 w-4 shrink-0 text-stone-400" />
+        </Link>
+
+        <div className="flex items-center justify-between gap-4 px-5 py-4">
+          <div className="flex items-center gap-3.5">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#FAF7F2] text-[#0B5D3B]">
+              <Bell className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="text-sm font-extrabold text-[#18221D]">
+                {t(locale, 'notificationsTitle')}
+              </div>
+              <div className="text-xs text-stone-500">
+                {notificationsOn
+                  ? t(locale, 'notificationsOnSubtitle')
+                  : t(locale, 'notificationsOffSubtitle')}
+              </div>
             </div>
           </div>
           <button
             type="button"
-            onClick={() => setActiveModal('EMAIL_VERIFY')}
-            className="rounded-xl bg-[#0B5D3B] px-3.5 py-2 text-xs font-extrabold text-white hover:bg-[#094C30]"
+            role="switch"
+            aria-checked={notificationsOn}
+            disabled={savingNotifs}
+            onClick={() => void handleToggleNotifications()}
+            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition ${
+              notificationsOn ? 'bg-[#0B5D3B]' : 'bg-stone-300'
+            }`}
           >
-            Verify Email
+            <span
+              className={`inline-block h-4 w-4 transform rounded-full bg-white transition ${
+                notificationsOn ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
           </button>
         </div>
-      )}
+      </section>
 
-      <div className="grid gap-5 px-4 md:px-0 lg:grid-cols-12">
-        {/* Left Column: Dark Profile Hero Card + Invite / Bring Inside Profile ONLY */}
-        <div className="space-y-4 lg:col-span-5">
-          {/* Dark Emerald Hero Card (Screenshot 6 style) */}
-          <button
-            type="button"
-            onClick={() => setActiveModal('NAME_EMAIL')}
-            className="w-full rounded-3xl bg-[#0F2F20] p-5 text-left text-white shadow-sm transition hover:bg-[#143B28]"
-          >
-            <div className="flex items-center gap-4">
-              <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-[#A8D5BA] text-xl font-extrabold text-[#0F2F20]">
-                {initials}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="truncate text-lg font-extrabold">
-                    {user.fullName}
-                  </div>
-                  <ChevronRight className="h-4 w-4 shrink-0 text-emerald-200" />
-                </div>
-                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-emerald-100/85">
-                  {user.phone && <span>{user.phone} ·</span>}
-                  <span className="inline-flex min-w-0 items-center gap-1">
-                    {user.emailVerified ? (
-                      <BadgeCheck
-                        className="h-3.5 w-3.5 shrink-0 text-[#A8D5BA]"
-                        aria-label="Verified email"
-                      />
-                    ) : (
-                      <AlertCircle
-                        className="h-3.5 w-3.5 shrink-0 text-[#F3C64F]"
-                        aria-label="Unverified email"
-                      />
-                    )}
-                    <span className="truncate">{user.email}</span>
-                  </span>
-                </div>
-                <div className="mt-2 flex flex-wrap items-center gap-3 text-xs font-bold text-[#A8D5BA]">
-                  <span>
-                    {user.stats?.collectedOrders ?? 0} orders · since {memberSince}
-                  </span>
-                  {(user.stats?.moneySavedPaise ?? 0) > 0 && (
-                    <span className="rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-[#F3C64F]">
-                      Saved {formatInr(user.stats?.moneySavedPaise ?? 0)}
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
-          </button>
-
-          {/* INVITE / BRING SECTION — INSIDE PROFILE ONLY */}
-          <div className="space-y-3 rounded-3xl border border-[#E6DFD1] bg-white p-5 shadow-xs">
-            <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#FEF3D6] text-[#9A6300]">
-                <Gift className="h-5 w-5" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-extrabold text-[#18221D]">
-                  {t(locale, 'inviteCardTitle')}
-                </div>
-                <p className="text-xs text-[#5E6B63]">
-                  {t(locale, 'inviteCardSubtitle')}
-                </p>
-              </div>
-            </div>
-
-            {user.referralCode && (
-              <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#EFE8DA] bg-[#FBF9F4] px-3.5 py-2.5">
-                <div>
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-[#5E6B63]">
-                    Your Invite Code ({user.referralCount ?? 0} joined)
-                  </div>
-                  <div className="font-mono text-base font-extrabold tracking-widest text-[#0B5D3B]">
-                    {user.referralCode}
-                  </div>
-                </div>
+      {/* Followed Stores */}
+      {favorites.length > 0 && (
+        <section className="space-y-3 rounded-3xl border border-[#E6DFD1] bg-white p-5">
+          <h2 className="flex items-center gap-2 text-sm font-extrabold text-[#18221D]">
+            <Store className="h-4 w-4 text-[#0B5D3B]" />
+            Followed Stores ({favorites.length})
+          </h2>
+          <div className="divide-y divide-stone-100">
+            {favorites.map((fav) => (
+              <div
+                key={fav.locationId}
+                className="flex items-center justify-between gap-3 py-2.5 text-xs"
+              >
+                <Link
+                  to={`/stores/${fav.locationId}`}
+                  className="font-bold text-[#18221D] hover:text-[#0B5D3B] hover:underline"
+                >
+                  {fav.businessName} · {fav.neighborhood}
+                </Link>
                 <button
                   type="button"
-                  onClick={() => void handleCopyReferral()}
-                  className="inline-flex items-center gap-1 rounded-xl bg-[#0B5D3B] px-3 py-1.5 text-xs font-extrabold text-white hover:bg-[#094C30]"
+                  onClick={() => void toggleFavorite(fav.locationId)}
+                  className="text-xs font-semibold text-stone-500 hover:text-red-700"
                 >
-                  {copiedReferral ? (
-                    <>
-                      <ClipboardCheck className="h-3.5 w-3.5" /> Copied
-                    </>
-                  ) : (
-                    <>
-                      <Clipboard className="h-3.5 w-3.5" /> Copy
-                    </>
-                  )}
+                  Unfollow
                 </button>
               </div>
-            )}
-
-            <div className="border-t border-[#EFE8DA] pt-3">
-              {user.hasRedeemedReferral ? (
-                <div className="flex items-center gap-2 rounded-2xl bg-[#EFF7F1] px-3 py-2 text-xs font-bold text-[#0B5D3B]">
-                  <Check className="h-4 w-4 shrink-0" />
-                  <span>
-                    Invited by{' '}
-                    <strong>{user.referredByFirstName ?? 'a friend'}</strong>
-                  </span>
-                </div>
-              ) : (
-                <form onSubmit={(e) => void handleRedeemInvite(e)} className="space-y-2">
-                  <div>
-                    <div className="text-xs font-extrabold text-[#18221D]">
-                      {t(locale, 'redeemInviteTitle')}
-                    </div>
-                    <p className="text-[11px] text-[#5E6B63]">
-                      {t(locale, 'redeemInviteSubtitle')}
-                    </p>
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={inviteCodeInput}
-                      onChange={(e) => setInviteCodeInput(e.target.value.toUpperCase())}
-                      placeholder="e.g. DZ000003"
-                      className="flex-1 rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2 font-mono text-xs font-bold uppercase"
-                    />
-                    <button
-                      type="submit"
-                      disabled={redeemingInvite || inviteCodeInput.trim().length < 4}
-                      className="rounded-xl bg-[#0B5D3B] px-3.5 py-2 text-xs font-extrabold text-white hover:bg-[#094C30] disabled:opacity-50"
-                    >
-                      {t(locale, 'applyInviteCode')}
-                    </button>
-                  </div>
-                </form>
-              )}
-            </div>
+            ))}
           </div>
-        </div>
-
-        {/* Right Column: Profile Controls (Name/Email, Phone, City/Area, Notifications, Usuals, Diet, Terms, Settings, Sign Out) */}
-        <div className="space-y-4 lg:col-span-7">
-          {/* Group 1: Account & Preferences */}
-          <div className="divide-y divide-[#EFE8DA] overflow-hidden rounded-3xl border border-[#E6DFD1] bg-white shadow-xs">
-            {/* Name and Email */}
-            <button
-              type="button"
-              onClick={() => setActiveModal('NAME_EMAIL')}
-              className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-[#FBF9F4]"
-            >
-              <div className="flex min-w-0 items-center gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E3F2EA] text-[#0B5D3B]">
-                  <User className="h-5 w-5" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-sm font-extrabold text-[#18221D]">
-                    {t(locale, 'nameAndEmailTitle')}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#5E6B63]">
-                    <span className="font-semibold text-[#18221D]">{user.fullName}</span>
-                    <span>·</span>
-                    <span className="inline-flex min-w-0 items-center gap-1">
-                      {user.emailVerified ? (
-                        <BadgeCheck
-                          className="h-3.5 w-3.5 shrink-0 text-[#0B5D3B]"
-                          aria-label="Verified email"
-                        />
-                      ) : (
-                        <AlertCircle
-                          className="h-3.5 w-3.5 shrink-0 text-[#9A6300]"
-                          aria-label="Unverified email"
-                        />
-                      )}
-                      <span className="truncate">{user.email}</span>
-                    </span>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
-                        user.emailVerified
-                          ? 'bg-[#E3F2EA] text-[#0B5D3B]'
-                          : 'bg-[#FEF3D6] text-[#8A5A00]'
-                      }`}
-                    >
-                      {user.emailVerified ? 'Verified' : 'Unverified'}
-                    </span>
-                  </div>
-                </div>
-              </div>
-              <ChevronRight className="h-4 w-4 shrink-0 text-[#6E7A72]" />
-            </button>
-
-            {/* Password & Security */}
-            <button
-              type="button"
-              onClick={() => setActiveModal('PASSWORD_SECURITY')}
-              className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-[#FBF9F4]"
-            >
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E3F2EA] text-[#0B5D3B]">
-                  <KeyRound className="h-5 w-5" />
-                </div>
-                <div>
-                  <div className="text-sm font-extrabold text-[#18221D]">
-                    {t(locale, 'passwordSecurityTitle')}
-                  </div>
-                  <div className="text-xs text-[#5E6B63]">
-                    {user.hasPasswordSet === false
-                      ? t(locale, 'passwordSecuritySubtitleUnset')
-                      : t(locale, 'passwordSecuritySubtitleSet')}
-                  </div>
-                </div>
-              </div>
-              <ChevronRight className="h-4 w-4 text-[#6E7A72]" />
-            </button>
-
-            {/* Email OTP Verification */}
-            <button
-              type="button"
-              onClick={() => {
-                if (!user.emailVerified) {
-                  setActiveModal('EMAIL_VERIFY');
-                }
-              }}
-              className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-[#FBF9F4]"
-            >
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E3F2EA] text-[#0B5D3B]">
-                  <Mail className="h-5 w-5" />
-                </div>
-                <div>
-                  <div className="text-sm font-extrabold text-[#18221D]">
-                    {t(locale, 'emailVerificationTitle')}
-                  </div>
-                  <div className="flex items-center gap-1 text-xs text-[#5E6B63]">
-                    {user.emailVerified ? (
-                      <BadgeCheck
-                        className="h-3.5 w-3.5 shrink-0 text-[#0B5D3B]"
-                        aria-label="Verified email"
-                      />
-                    ) : (
-                      <AlertCircle
-                        className="h-3.5 w-3.5 shrink-0 text-[#9A6300]"
-                        aria-label="Unverified email"
-                      />
-                    )}
-                    <span className="truncate">{user.email}</span>
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <span
-                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
-                    user.emailVerified
-                      ? 'bg-[#E3F2EA] text-[#0B5D3B]'
-                      : 'bg-[#FEF3D6] text-[#8A5A00]'
-                  }`}
-                >
-                  {user.emailVerified ? (
-                    <>
-                      <BadgeCheck className="h-3 w-3" /> Verified
-                    </>
-                  ) : (
-                    <>
-                      <AlertCircle className="h-3 w-3" /> Verify
-                    </>
-                  )}
-                </span>
-                {!user.emailVerified && (
-                  <ChevronRight className="h-4 w-4 text-[#6E7A72]" />
-                )}
-              </div>
-            </button>
-
-            {/* Phone Verification */}
-            <button
-              type="button"
-              onClick={() => setActiveModal('PHONE')}
-              className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-[#FBF9F4]"
-            >
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E3F2EA] text-[#0B5D3B]">
-                  <Phone className="h-5 w-5" />
-                </div>
-                <div>
-                  <div className="text-sm font-extrabold text-[#18221D]">
-                    Phone OTP verification
-                  </div>
-                  <div className="text-xs text-[#5E6B63]">
-                    {user.phone ?? 'No phone added yet'}
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <span
-                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
-                    user.phoneVerified
-                      ? 'bg-[#E3F2EA] text-[#0B5D3B]'
-                      : 'bg-[#FEF3D6] text-[#8A5A00]'
-                  }`}
-                >
-                  {user.phoneVerified ? 'Verified' : 'Verify'}
-                </span>
-                <ChevronRight className="h-4 w-4 text-[#6E7A72]" />
-              </div>
-            </button>
-
-            {/* City and Area */}
-            <button
-              type="button"
-              onClick={() => setActiveModal('CITY_AREA')}
-              className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-[#FBF9F4]"
-            >
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E3F2EA] text-[#0B5D3B]">
-                  <MapPin className="h-5 w-5" />
-                </div>
-                <div>
-                  <div className="text-sm font-extrabold text-[#18221D]">
-                    {t(locale, 'cityAndAreaTitle')}
-                  </div>
-                  <div className="text-xs text-[#5E6B63]">
-                    {locale === 'hi' ? coords.labelHi : coords.labelEn}
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-[#3D4B43]">
-                  {user.preferredCity ?? coords.city}
-                </span>
-                <ChevronRight className="h-4 w-4 text-[#6E7A72]" />
-              </div>
-            </button>
-
-            {/* Notifications */}
-            <div className="flex items-center justify-between gap-3 px-4 py-3.5">
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FEF3D6] text-[#9A6300]">
-                  <Bell className="h-5 w-5" />
-                </div>
-                <div>
-                  <div className="text-sm font-extrabold text-[#18221D]">
-                    {t(locale, 'notificationsTitle')}
-                  </div>
-                  <div className="text-xs text-[#5E6B63]">
-                    {notificationsOn
-                      ? t(locale, 'notificationsOnSubtitle')
-                      : t(locale, 'notificationsOffSubtitle')}
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={notificationsOn}
-                disabled={savingProfile}
-                onClick={() => void handleToggleNotifications()}
-                className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition ${
-                  notificationsOn
-                    ? 'border-[#0B5D3B] bg-[#0B5D3B]'
-                    : 'border-[#D5CCB9] bg-[#E8E0D1]'
-                }`}
-              >
-                <span
-                  className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-xs transition ${
-                    notificationsOn ? 'translate-x-6' : 'translate-x-1'
-                  }`}
-                />
-              </button>
-            </div>
-
-            {/* Your Usuals */}
-            <button
-              type="button"
-              onClick={() => setActiveModal('USUALS')}
-              className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-[#FBF9F4]"
-            >
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E3F2EA] text-[#0B5D3B]">
-                  <Bell className="h-5 w-5" />
-                </div>
-                <div>
-                  <div className="text-sm font-extrabold text-[#18221D]">
-                    {t(locale, 'yourUsualsTitle')}
-                  </div>
-                  <div className="text-xs text-[#5E6B63]">
-                    {t(locale, 'yourUsualsSubtitle')}
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                {favorites.length > 0 && (
-                  <span className="rounded-full bg-[#E3F2EA] px-2.5 py-0.5 text-xs font-extrabold text-[#0B5D3B]">
-                    {favorites.length}
-                  </span>
-                )}
-                <ChevronRight className="h-4 w-4 text-[#6E7A72]" />
-              </div>
-            </button>
-
-            {/* Diet */}
-            <button
-              type="button"
-              onClick={() => setActiveModal('DIET')}
-              className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-[#FBF9F4]"
-            >
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FCEBE6] text-[#C85A32]">
-                  <Utensils className="h-5 w-5" />
-                </div>
-                <div>
-                  <div className="text-sm font-extrabold text-[#18221D]">
-                    {t(locale, 'dietPrefLabel')}
-                  </div>
-                  <div className="text-xs text-[#5E6B63]">
-                    Eggless veg, contains egg, or non-veg priority
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-[#18221D]">
-                  {currentDietLabel}
-                </span>
-                <ChevronRight className="h-4 w-4 text-[#6E7A72]" />
-              </div>
-            </button>
-          </div>
-
-          {/* Group 2: Terms & Settings (Help lives on main menu now!) */}
-          <div className="divide-y divide-[#EFE8DA] overflow-hidden rounded-3xl border border-[#E6DFD1] bg-white shadow-xs">
-            <button
-              type="button"
-              onClick={() => setActiveModal('TERMS')}
-              className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-[#FBF9F4]"
-            >
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#F4EFE4] text-[#4F5B54]">
-                  <FileText className="h-5 w-5" />
-                </div>
-                <div className="text-sm font-extrabold text-[#18221D]">
-                  {t(locale, 'termsPrivacyRefunds')}
-                </div>
-              </div>
-              <ChevronRight className="h-4 w-4 text-[#6E7A72]" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setConfirmDeleteText('');
-                setActiveModal('SETTINGS');
-              }}
-              className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-[#FBF9F4]"
-            >
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#F4EFE4] text-[#4F5B54]">
-                  <Settings className="h-5 w-5" />
-                </div>
-                <div>
-                  <div className="text-sm font-extrabold text-[#18221D]">
-                    {t(locale, 'settingsTitle')}
-                  </div>
-                  <div className="text-xs text-[#5E6B63]">
-                    {t(locale, 'settingsSubtitle')}
-                  </div>
-                </div>
-              </div>
-              <ChevronRight className="h-4 w-4 text-[#6E7A72]" />
-            </button>
-          </div>
-
-          {/* Sign Out */}
-          <button
-            type="button"
-            onClick={() => setConfirmSignOut(true)}
-            className="flex w-full items-center gap-3 rounded-3xl border border-[#E6DFD1] bg-white px-4 py-3.5 text-left shadow-xs transition hover:bg-red-50/40"
-          >
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FCEBE6] text-[#C85A32]">
-              <LogOut className="h-5 w-5" />
-            </div>
-            <span className="text-sm font-extrabold text-[#C85A32]">
-              {t(locale, 'signOut')}
-            </span>
-          </button>
-        </div>
-      </div>
-
-      {/* Modal: Edit Name & Email */}
-      {activeModal === 'NAME_EMAIL' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <form
-            onSubmit={(e) => void handleSaveNameEmail(e)}
-            className="w-full max-w-md space-y-4 rounded-3xl bg-white p-6 shadow-xl"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-extrabold text-[#18221D]">
-                {t(locale, 'nameAndEmailTitle')}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setActiveModal(null)}
-                className="rounded-full p-1 text-[#5E6B63] hover:bg-[#F6F1E7]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-[#4F5B54]">
-                Full Name
-              </label>
-              <input
-                type="text"
-                required
-                minLength={2}
-                maxLength={120}
-                value={editName}
-                onChange={(e) => setEditName(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] px-3 py-2 text-sm font-medium"
-              />
-            </div>
-            <div>
-              <div className="flex items-center justify-between gap-2">
-                <label className="block text-xs font-bold text-[#4F5B54]">
-                  Email Address
-                </label>
-                {(() => {
-                  const sameEmail =
-                    editEmail.trim().toLowerCase() === user.email.toLowerCase();
-                  const verified = Boolean(user.emailVerified && sameEmail);
-                  return (
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-extrabold ${
-                          verified
-                            ? 'bg-[#E3F2EA] text-[#0B5D3B]'
-                            : 'bg-[#FEF3D6] text-[#8A5A00]'
-                        }`}
-                      >
-                        {verified ? (
-                          <>
-                            <BadgeCheck className="h-3.5 w-3.5" /> Verified
-                          </>
-                        ) : (
-                          <>
-                            <AlertCircle className="h-3.5 w-3.5" /> Unverified
-                          </>
-                        )}
-                      </span>
-                      {sameEmail && !user.emailVerified && (
-                        <button
-                          type="button"
-                          onClick={() => setActiveModal('EMAIL_VERIFY')}
-                          className="text-[11px] font-extrabold text-[#0B5D3B] underline"
-                        >
-                          Verify now
-                        </button>
-                      )}
-                    </div>
-                  );
-                })()}
-              </div>
-              <div className="relative mt-1">
-                {editEmail.trim().toLowerCase() === user.email.toLowerCase() &&
-                user.emailVerified ? (
-                  <BadgeCheck
-                    className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#0B5D3B]"
-                    aria-label="Verified email"
-                  />
-                ) : (
-                  <AlertCircle
-                    className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#9A6300]"
-                    aria-label="Unverified email"
-                  />
-                )}
-                <input
-                  type="email"
-                  required
-                  value={editEmail}
-                  onChange={(e) => setEditEmail(e.target.value)}
-                  className="w-full rounded-xl border border-[#DDD4C4] bg-[#FBF9F4] py-2 pr-3 pl-9 text-sm font-medium"
-                />
-              </div>
-              {editEmail.trim().toLowerCase() !== user.email.toLowerCase() && (
-                <p className="mt-1 text-[11px] font-medium text-[#8A5A00]">
-                  Changing your email resets verification until confirmed with OTP.
-                </p>
-              )}
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setActiveModal(null)}
-                className="rounded-xl px-4 py-2 text-xs font-bold text-[#5E6B63]"
-              >
-                {t(locale, 'cancel')}
-              </button>
-              <button
-                type="submit"
-                disabled={savingProfile}
-                className="rounded-xl bg-[#0B5D3B] px-5 py-2 text-xs font-extrabold text-white hover:bg-[#094C30] disabled:opacity-50"
-              >
-                {savingProfile ? t(locale, 'saving') : t(locale, 'save')}
-              </button>
-            </div>
-          </form>
-        </div>
+        </section>
       )}
 
-      {/* Modal: Password & Security */}
-      {activeModal === 'PASSWORD_SECURITY' && (
-        <PasswordSecurityModal
-          userEmail={user.email}
-          emailVerified={Boolean(user.emailVerified)}
-          phoneVerified={Boolean(user.phoneVerified)}
-          userPhone={user.phone}
-          hasPasswordSet={user.hasPasswordSet !== false}
-          hasGoogleLinked={Boolean(user.hasGoogleLinked)}
-          googleAuth={publicConfig?.googleAuth}
-          onRequestVerifyEmail={() => setActiveModal('EMAIL_VERIFY')}
-          onRequestVerifyPhone={() => setActiveModal('PHONE')}
-          onClose={() => setActiveModal(null)}
-          onChanged={(nextSession) => {
-            setSession(nextSession);
-            setActiveModal(null);
-            setError('');
-            setNotice('Password updated and other active sessions signed out.');
-          }}
-        />
-      )}
-
-      {/* Modal: Email Verification */}
-      {activeModal === 'EMAIL_VERIFY' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md">
-            <EmailVerificationGate
-              initialEmail={user.email}
-              locale={locale}
-              cancelLabel={t(locale, 'verifyLater')}
-              onCancel={() => setActiveModal(null)}
-              onVerified={async () => {
-                await refreshProfile();
-                setActiveModal(null);
-                setNotice('Email address verified!');
-              }}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Phone Verification */}
-      {activeModal === 'PHONE' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md">
-            <PhoneVerificationGate
-              initialPhone={user.phone}
-              locale={locale}
-              onCancel={() => setActiveModal(null)}
-              onVerified={async () => {
-                await refreshProfile();
-                setActiveModal(null);
-                setNotice('Phone number verified!');
-              }}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Modal: City & Area */}
-      {activeModal === 'CITY_AREA' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md space-y-4 rounded-3xl bg-white p-6 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-extrabold text-[#18221D]">
-                {t(locale, 'cityAndAreaTitle')}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setActiveModal(null)}
-                className="rounded-full p-1 text-[#5E6B63] hover:bg-[#F6F1E7]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="space-y-2">
-              {LAKHIMPUR_LOCALITIES.map((loc) => {
-                const selected = coords.id === loc.id;
-                return (
-                  <button
-                    key={loc.id}
-                    type="button"
-                    disabled={savingProfile}
-                    onClick={() => void handleSelectLocality(loc.id)}
-                    className={`flex w-full items-center justify-between rounded-2xl border px-4 py-3 text-left text-xs font-extrabold transition ${
-                      selected
-                        ? 'border-[#0B5D3B] bg-[#EFF7F1] text-[#0B5D3B]'
-                        : 'border-[#EFE8DA] bg-[#FBF9F4] text-[#18221D] hover:border-[#0B5D3B]'
-                    }`}
-                  >
-                    <span>
-                      {locale === 'hi' ? loc.labelHi : loc.labelEn} · {loc.city}
-                    </span>
-                    {selected && <Check className="h-4 w-4" />}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Your Usuals */}
-      {activeModal === 'USUALS' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md space-y-4 rounded-3xl bg-white p-6 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-extrabold text-[#18221D]">
-                {t(locale, 'yourUsualsTitle')}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setActiveModal(null)}
-                className="rounded-full p-1 text-[#5E6B63] hover:bg-[#F6F1E7]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            {favorites.length === 0 ? (
-              <div className="space-y-3 rounded-2xl bg-[#FBF9F4] p-4 text-center">
-                <p className="text-xs text-[#5E6B63]">
-                  You haven’t tapped the bell on any bakery or kitchen yet.
-                </p>
-                <Link
-                  to="/"
-                  onClick={() => setActiveModal(null)}
-                  className="inline-flex rounded-xl bg-[#0B5D3B] px-4 py-2 text-xs font-extrabold text-white"
-                >
-                  Browse Tonight
-                </Link>
-              </div>
-            ) : (
-              <div className="max-h-80 space-y-2 overflow-y-auto">
-                {favorites.map((fav) => (
-                  <div
-                    key={fav.locationId}
-                    className="flex items-center justify-between gap-2 rounded-2xl border border-[#EFE8DA] bg-[#FBF9F4] p-3"
-                  >
-                    <div>
-                      <div className="text-xs font-extrabold text-[#18221D]">
-                        {fav.businessName}
-                      </div>
-                      <div className="text-[11px] text-[#5E6B63]">
-                        {fav.neighborhood} · {fav.activeListingCount} active tonight
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void toggleFavorite(fav.locationId)}
-                      className="rounded-xl border border-[#DDD4C4] bg-white px-2.5 py-1 text-[11px] font-bold text-[#C85A32] hover:bg-red-50"
-                    >
-                      Unfollow
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Diet Preference */}
-      {activeModal === 'DIET' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md space-y-4 rounded-3xl bg-white p-6 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-extrabold text-[#18221D]">
-                {t(locale, 'dietPrefLabel')}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setActiveModal(null)}
-                className="rounded-full p-1 text-[#5E6B63] hover:bg-[#F6F1E7]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <p className="text-xs text-[#5E6B63]">
-              {t(locale, 'dietPrefHelper')}
-            </p>
-            <div className="space-y-2">
-              {USER_DIET_PREFERENCES.map((opt) => {
-                const active = currentDiet === opt;
-                return (
-                  <button
-                    key={opt}
-                    type="button"
-                    disabled={savingProfile}
-                    onClick={() => void handleSelectDiet(opt)}
-                    className={`flex w-full items-center justify-between rounded-2xl border px-4 py-3 text-left text-xs font-extrabold transition ${
-                      active
-                        ? 'border-[#0B5D3B] bg-[#EFF7F1] text-[#0B5D3B]'
-                        : 'border-[#EFE8DA] bg-[#FBF9F4] text-[#18221D] hover:border-[#0B5D3B]'
-                    }`}
-                  >
-                    <div>
-                      <div>
-                        {t(locale, `dietPref_${opt}` as Parameters<typeof t>[1])}
-                      </div>
-                      <div className="mt-0.5 text-[11px] font-normal text-[#5E6B63]">
-                        {opt === 'VEG' && 'Shows strictly eggless vegetarian items only'}
-                        {opt === 'EGG' && 'Shows eggless veg + contains egg bakery items'}
-                        {opt === 'NON_VEG' && 'Shows non-veg, egg, and vegetarian items'}
-                        {opt === 'ALL' && 'Shows all verified bakeries and kitchens'}
-                      </div>
-                    </div>
-                    {active && <Check className="h-4 w-4 shrink-0" />}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Terms, Privacy, Refunds */}
-      {activeModal === 'TERMS' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-lg space-y-4 rounded-3xl bg-white p-6 shadow-xl">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="h-5 w-5 text-[#0B5D3B]" />
-                <h3 className="text-base font-extrabold text-[#18221D]">
-                  {t(locale, 'termsPrivacyRefunds')}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveModal(null)}
-                className="rounded-full p-1 text-[#5E6B63] hover:bg-[#F6F1E7]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="max-h-80 space-y-3 overflow-y-auto text-xs text-[#3D4B43]">
-              <div className="rounded-2xl border border-[#EFE8DA] bg-[#FBF9F4] p-3">
-                <div className="font-extrabold text-[#18221D]">
-                  1. Cancellation & Refund Policy
-                </div>
-                <p className="mt-1">
-                  {publicConfig?.policies?.cancellationPolicyText ??
-                    'Cancel before the pickup cutoff window for an automated refund.'}
-                </p>
-              </div>
-              <div className="rounded-2xl border border-[#EFE8DA] bg-[#FBF9F4] p-3">
-                <div className="font-extrabold text-[#18221D]">
-                  2. Missed Pickup (No-Show) Policy
-                </div>
-                <p className="mt-1">
-                  {publicConfig?.policies?.noShowPolicyText ??
-                    'If you miss your pickup slot, the store decides within the settlement window whether to refund the food amount. The platform fee is non-refundable on no-shows.'}
-                </p>
-              </div>
-              <div className="rounded-2xl border border-[#EFE8DA] bg-[#FBF9F4] p-3">
-                <div className="font-extrabold text-[#18221D]">
-                  3. Data Privacy & Account Deletion
-                </div>
-                <p className="mt-1">
-                  Your name, email, verified phone, and dietary preference are used strictly for order receipts, FSSAI safety alerts, and OTP security. You can anonymize and delete your account anytime in Settings.
-                </p>
-              </div>
-            </div>
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={() => setActiveModal(null)}
-                className="rounded-xl bg-[#0B5D3B] px-5 py-2 text-xs font-extrabold text-white"
-              >
-                {t(locale, 'close')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Settings (Language & Delete Account) */}
-      {activeModal === 'SETTINGS' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md space-y-4 rounded-3xl bg-white p-6 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-extrabold text-[#18221D]">
-                {t(locale, 'settingsTitle')}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setActiveModal(null)}
-                className="rounded-full p-1 text-[#5E6B63] hover:bg-[#F6F1E7]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="flex items-center justify-between rounded-2xl border border-[#EFE8DA] bg-[#FBF9F4] p-3.5">
-              <div>
-                <div className="text-xs font-extrabold text-[#18221D]">Language</div>
-                <div className="text-[11px] text-[#5E6B63]">
-                  English or हिन्दी across menus & tickets
-                </div>
-              </div>
-              <div className="flex gap-1.5">
-                {(['en', 'hi'] as const).map((lang) => (
-                  <button
-                    key={lang}
-                    type="button"
-                    onClick={() => {
-                      setLocale(lang);
-                      void updateProfile({ preferredLocale: lang });
-                    }}
-                    className={`rounded-xl px-3 py-1.5 text-xs font-extrabold ${
-                      locale === lang
-                        ? 'bg-[#0B5D3B] text-white'
-                        : 'bg-white text-[#4F5B54]'
-                    }`}
-                  >
-                    {lang === 'en' ? 'English' : 'हिन्दी'}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-2 rounded-2xl border border-red-200 bg-red-50/70 p-4">
-              <div className="flex items-center gap-1.5 text-xs font-extrabold text-red-800">
-                <Trash2 className="h-4 w-4" />
-                <span>{t(locale, 'deleteMyAccount')}</span>
-              </div>
-              <p className="text-[11px] text-red-700">
-                This permanently anonymizes your account and clears personal preferences. Active orders must finish or cancel first. Type{' '}
-                <strong>DELETE</strong> to confirm.
-              </p>
-              <input
-                type="text"
-                value={confirmDeleteText}
-                onChange={(e) => setConfirmDeleteText(e.target.value)}
-                placeholder="Type DELETE"
-                className="w-full rounded-xl border border-red-200 bg-white px-3 py-2 text-xs font-bold uppercase"
-              />
-              <button
-                type="button"
-                disabled={deleting || confirmDeleteText.trim().toUpperCase() !== 'DELETE'}
-                onClick={() => void handleDeleteAccount()}
-                className="w-full rounded-xl bg-red-600 py-2 text-xs font-extrabold text-white transition hover:bg-red-700 disabled:opacity-40"
-              >
-                {deleting ? t(locale, 'deletingAccount') : t(locale, 'deleteMyAccount')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Legal Policies & Account Deletion (Dedicated Pages) */}
+      <section className="divide-y divide-[#EFEAE0] overflow-hidden rounded-3xl border border-[#E6DFD1] bg-white">
+        <Link
+          to="/legal/privacy"
+          className="flex items-center justify-between px-5 py-3.5 text-xs font-bold text-[#18221D] hover:bg-[#FAF7F2]"
+        >
+          <span className="inline-flex items-center gap-2.5">
+            <ShieldCheck className="h-4 w-4 text-[#0B5D3B]" /> Privacy Policy
+          </span>
+          <ChevronRight className="h-4 w-4 text-stone-400" />
+        </Link>
+        <Link
+          to="/legal/terms"
+          className="flex items-center justify-between px-5 py-3.5 text-xs font-bold text-[#18221D] hover:bg-[#FAF7F2]"
+        >
+          <span className="inline-flex items-center gap-2.5">
+            <FileText className="h-4 w-4 text-[#0B5D3B]" /> Terms & Conditions
+          </span>
+          <ChevronRight className="h-4 w-4 text-stone-400" />
+        </Link>
+        <Link
+          to="/legal/refunds"
+          className="flex items-center justify-between px-5 py-3.5 text-xs font-bold text-[#18221D] hover:bg-[#FAF7F2]"
+        >
+          <span className="inline-flex items-center gap-2.5">
+            <FileText className="h-4 w-4 text-[#0B5D3B]" /> Cancellation & Refund Policy
+          </span>
+          <ChevronRight className="h-4 w-4 text-stone-400" />
+        </Link>
+        <Link
+          to="/account/delete"
+          className="flex items-center justify-between px-5 py-3.5 text-xs font-bold text-red-700 hover:bg-red-50/50"
+        >
+          <span className="inline-flex items-center gap-2.5">
+            <Trash2 className="h-4 w-4" /> {t(locale, 'deleteMyAccount')}
+          </span>
+          <ChevronRight className="h-4 w-4 text-red-400" />
+        </Link>
+      </section>
 
       <ConfirmDialog
         open={confirmSignOut}
         title="Sign out of Dezzlr?"
-        message="You will need to sign back in to view your orders or reserve food."
+        message="You will need to sign in again to place orders or access your pickup QR tickets."
         confirmLabel="Sign out"
         cancelLabel="Stay signed in"
         tone="danger"
