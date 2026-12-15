@@ -44,4 +44,32 @@ describe('PricingBreakdown', () => {
     expect(screen.getByText('अभी कुल भुगतान')).toBeTruthy();
     expect(screen.getByText('₹105.90')).toBeTruthy();
   });
+
+  it('uses "Total paid" / "Amount paid" labels instead of "Total to pay now" for settled or refunded orders', () => {
+    const { rerender } = render(
+      <PricingBreakdown
+        foodSubtotalPaise={27500}
+        platformFeePaise={0}
+        platformFeeTaxPaise={0}
+        totalPayablePaise={27500}
+        locale="en"
+        mode="paid"
+      />,
+    );
+    expect(screen.getByText('Total paid')).toBeTruthy();
+    expect(screen.queryByText('Total to pay now')).toBeNull();
+
+    rerender(
+      <PricingBreakdown
+        foodSubtotalPaise={14900}
+        platformFeePaise={0}
+        platformFeeTaxPaise={0}
+        totalPayablePaise={14900}
+        locale="en"
+        mode="refunded"
+      />,
+    );
+    expect(screen.getByText('Amount paid')).toBeTruthy();
+    expect(screen.queryByText('Total to pay now')).toBeNull();
+  });
 });

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import { RowDataPacket } from 'mysql2/promise';
+import { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
 import {
   Allergen,
@@ -8,6 +8,8 @@ import {
   CreateProductInput,
   DietaryTag,
   DietaryType,
+  formatIstDate,
+  formatIstTimeRange,
   resolveListingDietary,
   UpdateProductInput,
   updateListingSchema,
@@ -794,6 +796,18 @@ export class CatalogService {
         };
       }
 
+      await this.assertNoOverlappingListingSlot(conn, {
+        merchantId,
+        locationId: input.locationId,
+        productId,
+        title: details.title,
+        pickupStart: new Date(input.pickupStart),
+        pickupEnd: new Date(input.pickupEnd),
+        excludeListingIds: input.replacesListingId
+          ? [input.replacesListingId]
+          : [],
+      });
+
       if (updateExistingInPlace) {
         await conn.execute(
           `UPDATE food_listings
@@ -1157,6 +1171,16 @@ export class CatalogService {
 
       const availableQty = totalQty - reservedQty - collectedQty;
 
+      await this.assertNoOverlappingListingSlot(conn, {
+        merchantId,
+        locationId: String(existing.location_id),
+        productId: String(existing.product_id),
+        title: String(input.title ?? existing.title),
+        pickupStart,
+        pickupEnd,
+        excludeListingIds: [listingId],
+      });
+
       let nextStatus = String(existing.status);
       if (nextStatus === 'ACTIVE' && availableQty === 0) nextStatus = 'SOLD_OUT';
       if (nextStatus === 'SOLD_OUT' && availableQty > 0) nextStatus = 'ACTIVE';
@@ -1249,6 +1273,15 @@ export class CatalogService {
       );
       if (targetStatus === 'ACTIVE') {
         this.assertMerchantComplianceForActive(existing);
+        await this.assertNoOverlappingListingSlot(conn, {
+          merchantId,
+          locationId: String(existing.location_id),
+          productId: String(existing.product_id),
+          title: String(existing.title),
+          pickupStart: new Date(existing.pickup_start),
+          pickupEnd: new Date(existing.pickup_end),
+          excludeListingIds: [listingId],
+        });
       }
       if (targetStatus === 'WITHDRAWN') {
         const [paidOrderRows] = await conn.query<RowDataPacket[]>(
@@ -1305,6 +1338,64 @@ export class CatalogService {
     }
 
     return { id: result.id, status: result.status };
+  }
+
+  private async assertNoOverlappingListingSlot(
+    conn: PoolConnection,
+    params: {
+      merchantId: string;
+      locationId: string;
+      productId: string;
+      title: string;
+      pickupStart: Date;
+      pickupEnd: Date;
+      excludeListingIds?: string[];
+    },
+  ): Promise<void> {
+    const excludeClause =
+      params.excludeListingIds && params.excludeListingIds.length > 0
+        ? `AND fl.id NOT IN (${params.excludeListingIds.map(() => '?').join(', ')})`
+        : '';
+    const sqlParams: Array<string | Date> = [
+      params.merchantId,
+      params.locationId,
+      params.productId,
+      params.title,
+      params.pickupEnd,
+      params.pickupStart,
+      ...(params.excludeListingIds ?? []),
+    ];
+
+    const [conflicts] = await conn.query<RowDataPacket[]>(
+      `SELECT fl.id, fl.title, fl.status, fl.pickup_start, fl.pickup_end, ml.name AS location_name
+       FROM food_listings fl
+       JOIN merchant_locations ml ON ml.id = fl.location_id
+       WHERE fl.merchant_id = ?
+         AND fl.location_id = ?
+         AND fl.archived_at IS NULL
+         AND fl.status IN ('DRAFT', 'ACTIVE', 'PAUSED', 'SOLD_OUT')
+         AND fl.pickup_end > NOW(3)
+         AND (fl.product_id = ? OR LOWER(TRIM(fl.title)) = LOWER(TRIM(?)))
+         AND fl.pickup_start < ?
+         AND fl.pickup_end > ?
+         ${excludeClause}
+       ORDER BY fl.pickup_start ASC
+       LIMIT 1
+       FOR UPDATE`,
+      sqlParams,
+    );
+
+    const conflict = conflicts[0];
+    if (conflict) {
+      const slotStr = `${formatIstDate(conflict.pickup_start)}, ${formatIstTimeRange(
+        conflict.pickup_start,
+        conflict.pickup_end,
+      )}`;
+      throw Errors.conflict(
+        'LISTING_SLOT_OVERLAP',
+        `"${String(conflict.title)}" already has a listing (${slotStr}) at ${String(conflict.location_name)}. Edit that existing listing to adjust stock or price instead of creating a duplicate slot.`,
+      );
+    }
   }
 
   async archiveListing(

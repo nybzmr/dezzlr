@@ -9,7 +9,7 @@ describe('RazorpayGateway HTTP & simulated lookups', () => {
     jest.restoreAllMocks();
   });
 
-  test('createOrder sends payment_capture: 1 and fetchPayment/fetchOrderPayments use Basic Auth in razorpay mode', async () => {
+  test('createOrder sends manual capture with 12m expiry and capturePayment/fetchPayment/fetchOrderPayments use Basic Auth in razorpay mode', async () => {
     const cfg = {
       ...getAppConfig(true),
       PAYMENT_PROVIDER: 'razorpay' as const,
@@ -24,6 +24,18 @@ describe('RazorpayGateway HTTP & simulated lookups', () => {
         ok: true,
         status: 200,
         json: async () => ({ id: 'order_rzp_1' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: 'pay_rzp_1',
+          order_id: 'order_rzp_1',
+          status: 'captured',
+          amount: 15800,
+          currency: 'INR',
+          captured: true,
+        }),
       })
       .mockResolvedValueOnce({
         ok: true,
@@ -76,9 +88,24 @@ describe('RazorpayGateway HTTP & simulated lookups', () => {
       amount: 15800,
       currency: 'INR',
       receipt: 'DZ-1',
-      payment_capture: 1,
+      payment: {
+        capture: 'manual',
+        capture_options: {
+          automatic_expiry_period: 12,
+          manual_expiry_period: 12,
+          refund_speed: 'normal',
+        },
+      },
       notes: { purpose: 'DEZZLR_ORDER_PREPAY' },
     });
+
+    const captured = await gw.capturePayment({
+      gatewayPaymentId: 'pay_rzp_1',
+      amountPaise: 15800,
+      currency: 'INR',
+    });
+    expect(captured.captured).toBe(true);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('https://api.razorpay.com/v1/payments/pay_rzp_1/capture');
 
     const payment = await gw.fetchPayment('pay_rzp_1');
     expect(payment).toEqual({
@@ -89,7 +116,7 @@ describe('RazorpayGateway HTTP & simulated lookups', () => {
       currency: 'INR',
       captured: true,
     });
-    expect(fetchMock.mock.calls[1]?.[0]).toBe('https://api.razorpay.com/v1/payments/pay_rzp_1');
+    expect(fetchMock.mock.calls[2]?.[0]).toBe('https://api.razorpay.com/v1/payments/pay_rzp_1');
 
     const payments = await gw.fetchOrderPayments('order_rzp_1');
     expect(payments).toEqual([
@@ -102,7 +129,7 @@ describe('RazorpayGateway HTTP & simulated lookups', () => {
         captured: true,
       },
     ]);
-    expect(fetchMock.mock.calls[2]?.[0]).toBe(
+    expect(fetchMock.mock.calls[3]?.[0]).toBe(
       'https://api.razorpay.com/v1/orders/order_rzp_1/payments',
     );
   });

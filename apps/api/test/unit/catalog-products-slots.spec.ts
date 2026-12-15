@@ -113,6 +113,7 @@ describe('Products separation, 1h pickup slots, archiving, and food-safety consi
     const connQuery = jest
       .fn()
       .mockResolvedValueOnce([[productRow]])
+      .mockResolvedValueOnce([[]])
       .mockResolvedValueOnce([[createdListing]]);
 
     const db = {
@@ -229,6 +230,7 @@ describe('Products separation, 1h pickup slots, archiving, and food-safety consi
           query: jest
             .fn()
             .mockResolvedValueOnce([[makeProductRow()]])
+            .mockResolvedValueOnce([[]])
             .mockResolvedValueOnce([[customRow]]),
           execute: connExecute,
         }),
@@ -309,6 +311,7 @@ describe('Products separation, 1h pickup slots, archiving, and food-safety consi
             .fn()
             .mockResolvedValueOnce([[startedRow]])
             .mockResolvedValueOnce([[{ cnt: 1 }]])
+            .mockResolvedValueOnce([[]])
             .mockResolvedValueOnce([[updatedRow]]),
           execute: connExecute,
         }),
@@ -562,6 +565,7 @@ describe('Products separation, 1h pickup slots, archiving, and food-safety consi
       .mockResolvedValueOnce([[{ cnt: 0 }]]) // active holds/orders check
       .mockResolvedValueOnce([[{ cnt: 0 }]]) // order_items count = 0
       .mockResolvedValueOnce([[productRow]]) // product lookup
+      .mockResolvedValueOnce([[]]) // slot overlap check
       .mockResolvedValueOnce([[updatedLive]]); // re-read updated listing
 
     const svc1 = makeCatalogService({
@@ -600,6 +604,7 @@ describe('Products separation, 1h pickup slots, archiving, and food-safety consi
       .mockResolvedValueOnce([[{ cnt: 0 }]])
       .mockResolvedValueOnce([[{ cnt: 2 }]]) // 2 historical order_items
       .mockResolvedValueOnce([[productRow]])
+      .mockResolvedValueOnce([[]]) // slot overlap check
       .mockResolvedValueOnce([[freshLive]]);
 
     const svc2 = makeCatalogService({
@@ -629,5 +634,53 @@ describe('Products separation, 1h pickup slots, archiving, and food-safety consi
     const sqlStatements = connExecute2.mock.calls.map((c) => String(c[0]));
     expect(sqlStatements.some((s) => s.includes('INSERT INTO food_listings'))).toBe(true);
     expect(sqlStatements.some((s) => s.includes('SET archived_at = NOW(3)'))).toBe(true);
+  });
+
+  test('createListing rejects duplicate overlapping listings for the same product and store location', async () => {
+    const productRow = makeProductRow({ title: 'Double Chocolate Walnut Muffin (2 pcs)' });
+    const start = new Date(Date.now() + 2 * 3600_000);
+    const end = new Date(start.getTime() + 3600_000);
+
+    const svcOverlap = makeCatalogService({
+      query: jest.fn().mockResolvedValueOnce([
+        { verification_status: 'VERIFIED', fssai_status: 'VERIFIED', fssai_valid_until: null },
+      ]),
+      withTransaction: jest.fn((fn: (c: unknown) => Promise<unknown>) =>
+        fn({
+          query: jest
+            .fn()
+            .mockResolvedValueOnce([[productRow]])
+            .mockResolvedValueOnce([
+              [
+                {
+                  id: 'existing-muffin-1',
+                  title: 'Double Chocolate Walnut Muffin (2 pcs)',
+                  status: 'ACTIVE',
+                  pickup_start: start,
+                  pickup_end: end,
+                  location_name: 'Sadar Bazar Counter',
+                },
+              ],
+            ]),
+          execute: jest.fn(),
+        }),
+      ),
+    });
+
+    await expect(
+      svcOverlap.createListing(merchantUser, {
+        productId: 'prod-1',
+        locationId: 'loc-1',
+        originalPricePaise: 22000,
+        discountedPricePaise: 11000,
+        totalQty: 4,
+        maxPerOrder: 2,
+        pickupStart: start.toISOString(),
+        pickupEnd: end.toISOString(),
+        preparedAt: new Date(Date.now() - 1800_000).toISOString(),
+        bestBefore: new Date(end.getTime() + 3600_000).toISOString(),
+        publishImmediately: true,
+      }),
+    ).rejects.toThrow('already has a listing');
   });
 });

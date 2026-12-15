@@ -2,12 +2,15 @@ import { StyleSheet, Text, View } from 'react-native';
 import { formatInr, SupportedLocale } from '@dezzlr/shared';
 import { t } from '../i18n/translations';
 
+export type PricingBreakdownMode = 'due' | 'paid' | 'refunded' | 'summary';
+
 export function PricingBreakdownCard({
   foodSubtotalPaise,
   platformFeePaise,
   platformFeeTaxPaise = 0,
   totalPayablePaise,
   locale,
+  mode = 'due',
   title,
   footerNote,
 }: {
@@ -16,9 +19,19 @@ export function PricingBreakdownCard({
   platformFeeTaxPaise?: number;
   totalPayablePaise: number;
   locale: SupportedLocale;
+  mode?: PricingBreakdownMode;
   title?: string;
   footerNote?: string;
 }) {
+  const totalLabelKey =
+    mode === 'paid'
+      ? 'totalPaid'
+      : mode === 'refunded'
+        ? 'amountPaid'
+        : mode === 'summary'
+          ? 'orderTotal'
+          : 'totalToPayNow';
+
   return (
     <View style={styles.card}>
       {title ? <Text style={styles.heading}>{title}</Text> : null}
@@ -38,7 +51,7 @@ export function PricingBreakdownCard({
       ) : null}
       <View style={styles.divider} />
       <View style={styles.row}>
-        <Text style={styles.totalLabel}>{t(locale, 'totalToPayNow')}</Text>
+        <Text style={styles.totalLabel}>{t(locale, totalLabelKey)}</Text>
         <Text style={styles.totalVal}>{formatInr(totalPayablePaise)}</Text>
       </View>
       {footerNote ? <Text style={styles.footer}>{footerNote}</Text> : null}

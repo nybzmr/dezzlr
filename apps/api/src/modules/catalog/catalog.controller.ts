@@ -81,6 +81,18 @@ export class CatalogController {
     });
   }
 
+  @Post(':id/publish')
+  publish(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.catalogService.changeStatus(user, id, 'ACTIVE', {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+  }
+
   @Post(':id/resume')
   resume(
     @CurrentUser() user: AuthUser,

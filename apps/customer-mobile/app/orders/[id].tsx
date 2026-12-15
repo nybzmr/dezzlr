@@ -238,6 +238,18 @@ export default function OrderDetailScreen() {
   const payMutation = useMutation({
     mutationFn: async () => {
       setPaymentNotice(null);
+      if (!isSimulatedCheckoutAllowed && order?.reservationExpiresAt) {
+        const remainingSec = Math.floor(
+          (new Date(order.reservationExpiresAt).getTime() - Date.now()) / 1000,
+        );
+        if (remainingSec < 15) {
+          throw new MobileApiError(
+            409,
+            'HOLD_EXPIRING_SOON',
+            'Less than 15 seconds remain on this hold. Wait for it to release and place a fresh reservation.',
+          );
+        }
+      }
       if (isSimulatedCheckoutAllowed) {
         return mobileFetch(`/orders/${id}/payment/simulate`, {
           method: 'POST',
@@ -368,6 +380,15 @@ export default function OrderDetailScreen() {
         order.status,
       ));
 
+  const wasPaid =
+    showRefundBox ||
+    order.status === 'CONFIRMED' ||
+    order.status === 'COLLECTED' ||
+    order.status === 'NO_SHOW' ||
+    order.status === 'NO_SHOW_FORFEITED' ||
+    order.status === 'REFUND_REQUIRED' ||
+    order.reservationFeePaymentStatus === 'PAID';
+
   const openMaps = () => {
     const label = encodeURIComponent(`${order.businessName} ${order.locationName}`);
     const url =
@@ -426,19 +447,22 @@ export default function OrderDetailScreen() {
         </View>
       </View>
 
-      <PricingBreakdownCard
-        foodSubtotalPaise={money.foodSubtotalPaise}
-        platformFeePaise={money.platformFeePaise}
-        platformFeeTaxPaise={money.platformFeeTaxPaise}
-        totalPayablePaise={money.totalPayablePaise}
-        locale={locale}
-        title={t(locale, 'paymentBreakdown')}
-        footerNote={
-          order.status === 'CONFIRMED' || order.status === 'COLLECTED'
-            ? t(locale, 'prepaidOnlineSummary')
-            : undefined
-        }
-      />
+      {(isUnpaidHold || wasPaid) ? (
+        <PricingBreakdownCard
+          foodSubtotalPaise={money.foodSubtotalPaise}
+          platformFeePaise={money.platformFeePaise}
+          platformFeeTaxPaise={money.platformFeeTaxPaise}
+          totalPayablePaise={money.totalPayablePaise}
+          locale={locale}
+          mode={isUnpaidHold ? 'due' : showRefundBox ? 'refunded' : 'paid'}
+          title={t(locale, 'paymentBreakdown')}
+          footerNote={
+            order.status === 'CONFIRMED' || order.status === 'COLLECTED'
+              ? t(locale, 'prepaidOnlineSummary')
+              : undefined
+          }
+        />
+      ) : null}
 
       {/* Items */}
       <View style={styles.card}>
@@ -467,7 +491,10 @@ export default function OrderDetailScreen() {
           </View>
         ))}
         <Text style={styles.instr}>
-          {t(locale, 'collectionInstructions')}: {order.pickupInstructions}
+          {t(locale, 'collectionInstructions')}:{' '}
+          {/pay food price via upi\/cash/i.test(order.pickupInstructions || '')
+            ? 'Show QR or pickup code at the store counter to collect your prepaid order.'
+            : order.pickupInstructions}
         </Text>
       </View>
 
@@ -533,6 +560,9 @@ export default function OrderDetailScreen() {
       {order.status === 'CONFIRMED' && order.qrToken ? (
         <View style={styles.qrCard}>
           <Text style={styles.qrTitle}>{t(locale, 'pickupTicket')}</Text>
+          <Text style={styles.orderNum}>
+            {order.orderNumber} · {t(locale, 'validForThisOrderOnly')}
+          </Text>
           {windowSecondsLeft !== null && windowEndIso ? (
             <View style={styles.windowBadge}>
               <Text style={styles.windowBadgeText}>

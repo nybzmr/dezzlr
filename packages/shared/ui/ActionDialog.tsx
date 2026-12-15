@@ -4,6 +4,7 @@ export interface ActionDialogProps {
   open: boolean;
   title: string;
   message?: string;
+  error?: string;
   inputLabel: string;
   inputPlaceholder?: string;
   initialValue?: string;
@@ -27,6 +28,7 @@ export function ActionDialog({
   open,
   title,
   message,
+  error,
   inputLabel,
   inputPlaceholder,
   initialValue = '',
@@ -118,6 +120,7 @@ export function ActionDialog({
             <textarea
               id={inputId}
               rows={3}
+              disabled={busy}
               maxLength={maxLength}
               value={value}
               onChange={(e) => {
@@ -125,12 +128,13 @@ export function ActionDialog({
                 if (validationError) setValidationError('');
               }}
               placeholder={inputPlaceholder}
-              className="mt-1.5 w-full rounded-xl border border-[#DDD4C4] bg-white px-3 py-2 text-xs text-[#18221D] focus:border-[#0B5D3B] focus:outline-none"
+              className="mt-1.5 w-full rounded-xl border border-[#DDD4C4] bg-white px-3 py-2 text-xs text-[#18221D] focus:border-[#0B5D3B] focus:outline-none disabled:opacity-60"
             />
           ) : (
             <input
               id={inputId}
               type="text"
+              disabled={busy}
               maxLength={maxLength}
               value={value}
               onChange={(e) => {
@@ -138,12 +142,12 @@ export function ActionDialog({
                 if (validationError) setValidationError('');
               }}
               placeholder={inputPlaceholder}
-              className="mt-1.5 w-full rounded-xl border border-[#DDD4C4] bg-white px-3 py-2 text-xs text-[#18221D] focus:border-[#0B5D3B] focus:outline-none"
+              className="mt-1.5 w-full rounded-xl border border-[#DDD4C4] bg-white px-3 py-2 text-xs text-[#18221D] focus:border-[#0B5D3B] focus:outline-none disabled:opacity-60"
             />
           )}
-          {validationError && (
-            <p className="mt-1 text-[11px] font-semibold text-red-700">
-              {validationError}
+          {(validationError || error) && (
+            <p role="alert" className="mt-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-semibold text-red-800">
+              {validationError || error}
             </p>
           )}
         </div>
@@ -160,9 +164,16 @@ export function ActionDialog({
           <button
             type="submit"
             disabled={busy}
-            className={`rounded-xl px-4 py-2 text-xs font-bold shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-50 ${confirmClasses}`}
+            aria-busy={busy || undefined}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-50 ${confirmClasses}`}
           >
-            {busy ? 'Please wait...' : confirmLabel}
+            {busy && (
+              <span
+                className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent"
+                aria-hidden="true"
+              />
+            )}
+            <span>{busy ? 'Please wait...' : confirmLabel}</span>
           </button>
         </div>
       </form>

@@ -96,13 +96,19 @@ export class QrCollectionService {
          JOIN users u ON u.id = o.customer_id
          JOIN merchant_locations ml ON ml.id = o.location_id
          WHERE o.merchant_id = ? AND o.pickup_code = ?
-         ORDER BY o.created_at DESC LIMIT 1`;
+         LIMIT 2`;
 
     const params = decoded
       ? [decoded.oid]
       : [actorMerchantId, input.pickupCode!.toUpperCase().trim()];
 
     const rows = await this.db.query<RowDataPacket[]>(lookupSql, params);
+    if (!decoded && rows.length > 1) {
+      throw Errors.conflict(
+        'PICKUP_CODE_AMBIGUOUS',
+        'Pickup code matched multiple orders; please scan the order QR ticket instead',
+      );
+    }
     const order = rows[0];
     if (!order) {
       throw Errors.notFound(
@@ -124,6 +130,10 @@ export class QrCollectionService {
 
     if (decoded) {
       if (
+        String(order.id) !== decoded.oid ||
+        String(order.merchant_id) !== decoded.mid ||
+        String(order.location_id) !== decoded.lid ||
+        String(order.customer_id) !== decoded.uid ||
         order.qr_nonce !== decoded.nonce ||
         order.qr_token_hash !== hashQrToken(input.qrToken!)
       ) {
@@ -217,9 +227,8 @@ export class QrCollectionService {
         : `SELECT o.*, u.full_name AS customer_name
            FROM orders o
            JOIN users u ON u.id = o.customer_id
-           WHERE o.merchant_id = ? AND o.pickup_code = ? AND o.status IN ('CONFIRMED', 'COLLECTED', 'NO_SHOW')
-           ORDER BY o.created_at DESC
-           LIMIT 1
+           WHERE o.merchant_id = ? AND o.pickup_code = ?
+           LIMIT 2
            FOR UPDATE`;
 
       const lookupParams = decoded
@@ -227,6 +236,12 @@ export class QrCollectionService {
         : [actorMerchantId, input.pickupCode!.toUpperCase().trim()];
 
       const [orderRows] = await conn.query<RowDataPacket[]>(lookupSql, lookupParams);
+      if (!decoded && orderRows.length > 1) {
+        throw Errors.conflict(
+          'PICKUP_CODE_AMBIGUOUS',
+          'Pickup code matched multiple orders; please scan the order QR ticket instead',
+        );
+      }
       const order = orderRows[0];
       if (!order) {
         throw Errors.notFound(
@@ -250,6 +265,10 @@ export class QrCollectionService {
 
       if (decoded) {
         if (
+          String(order.id) !== decoded.oid ||
+          String(order.merchant_id) !== decoded.mid ||
+          String(order.location_id) !== decoded.lid ||
+          String(order.customer_id) !== decoded.uid ||
           order.qr_nonce !== decoded.nonce ||
           order.qr_token_hash !== hashQrToken(input.qrToken!)
         ) {

@@ -9,6 +9,7 @@
     "start": "node dist/main.js",
     "db:migrate": "tsx src/database/cli-migrate.ts",
     "db:seed": "tsx src/database/cli-seed.ts",
+    "db:reset:dev": "tsx src/database/cli-reset-dev.ts",
     "db:create-admin": "tsx src/database/cli-create-admin.ts",
     "db:reset-admin-password": "tsx src/database/cli-reset-admin-password.ts",
     "test:unit": "jest --config jest.unit.config.cjs",

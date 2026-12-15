@@ -1037,8 +1037,9 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(whResponses.filter((r) => r.body.deduplicated === false).length).toBe(1);
     expect(whResponses.filter((r) => r.body.deduplicated === true).length).toBe(9);
 
-    // Delayed capture arriving AFTER reservation already expired -> AUTO_REFUND fee
-    const res2 = await request(app.getHttpServer())
+    // Delayed capture arriving AFTER reservation already expired:
+    // (a) When stock is still available -> re-claims stock and confirms order (minimising refunds & commission loss)
+    const resReclaim = await request(app.getHttpServer())
       .post(`${prefix}/reservations`)
       .set('Authorization', `Bearer ${cust.token}`)
       .send({
@@ -1047,12 +1048,79 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       })
       .expect(201);
 
-    const delayedRes = await request(app.getHttpServer())
-      .post(`${prefix}/orders/${res2.body.id}/payment/simulate`)
+    const reclaimedRes = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${resReclaim.body.id}/payment/simulate`)
       .set('Authorization', `Bearer ${cust.token}`)
       .send({ outcome: 'delayed_after_expiry' })
       .expect(200);
-    expect(delayedRes.body.delayedRes.status).toBe('REFUND_REQUIRED');
+    expect(reclaimedRes.body.delayedRes.status).toBe('CONFIRMED');
+    expect(reclaimedRes.body.delayedRes.pickupCode).toBeTruthy();
+
+    // (b) When stock sold out after expiry -> queues full AUTO_REFUND
+    const soldOutListing = await publishListing(merchant.token, merchant.locationId, {
+      title: 'Single Unit Sold-Out Tart',
+      totalQty: 1,
+    });
+    const res2 = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({
+        locationId: merchant.locationId,
+        items: [{ listingId: soldOutListing.id, quantity: 1 }],
+      })
+      .expect(201);
+
+    const init2 = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${res2.body.id}/payment/initiate`)
+      .set('Authorization', `Bearer ${cust.token}`)
+      .send({})
+      .expect(201);
+
+    await db.execute(
+      'UPDATE orders SET reservation_expires_at = DATE_SUB(NOW(3), INTERVAL 2 MINUTE) WHERE id = ?',
+      [res2.body.id],
+    );
+    await db.execute(
+      'UPDATE background_jobs SET run_at = DATE_SUB(NOW(3), INTERVAL 5 SECOND) WHERE dedupe_key = ?',
+      [`expire:${res2.body.id}`],
+    );
+    await jobsWorker.runOnce(); // expires res2 and returns 1 unit to pool
+
+    // Another customer claims the last unit before the delayed webhook arrives
+    const custOther = await registerCustomer('wh-other');
+    await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${custOther.token}`)
+      .send({
+        locationId: merchant.locationId,
+        items: [{ listingId: soldOutListing.id, quantity: 1 }],
+      })
+      .expect(201);
+
+    const lateWh = {
+      id: `evt_late_soldout_${crypto.randomBytes(4).toString('hex')}`,
+      event: 'payment.captured',
+      payload: {
+        payment: {
+          entity: {
+            id: `pay_late_soldout_${crypto.randomBytes(4).toString('hex')}`,
+            order_id: init2.body.gatewayOrderId,
+            amount: init2.body.amountPaise,
+            currency: 'INR',
+          },
+        },
+      },
+    };
+    const lateRaw = JSON.stringify(lateWh);
+    const lateSig = hmacSha256Hex(config.RAZORPAY_WEBHOOK_SECRET, lateRaw);
+    const lateRes = await request(app.getHttpServer())
+      .post(`${prefix}/payments/webhooks/razorpay`)
+      .set('Content-Type', 'application/json')
+      .set('X-Razorpay-Signature', lateSig)
+      .set('X-Razorpay-Event-Id', lateWh.id)
+      .send(lateRaw)
+      .expect(200);
+    expect(lateRes.body.status).toBe('REFUND_REQUIRED');
 
     await jobsWorker.runOnce();
     const [refundedOrder] = await db.query<any[]>(
@@ -1460,13 +1528,22 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     );
     expect(nextSweep?.dedupe_key).toBe('reconcile-gateway');
 
-    // 9c: Lost webhook after expiry -> reconcile creates full refund & restores inventory
+    // 9c: Lost webhook after expiry when remaining stock sold out -> reconcile creates full refund
+    const soldOutReconcileListing = await publishListing(
+      merchant.token,
+      merchant.locationId,
+      {
+        title: 'Sold-Out Reconcile Pack',
+        discountedPricePaise: 15000, // ₹150 + ₹8 fee = 15800 paise
+        totalQty: 1,
+      },
+    );
     const resLostExp = await request(app.getHttpServer())
       .post(`${prefix}/reservations`)
       .set('Authorization', `Bearer ${cust.token}`)
       .send({
         locationId: merchant.locationId,
-        items: [{ listingId: listing.id, quantity: 1 }],
+        items: [{ listingId: soldOutReconcileListing.id, quantity: 1 }],
       })
       .expect(201);
 
@@ -1474,6 +1551,27 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .post(`${prefix}/orders/${resLostExp.body.id}/payment/initiate`)
       .set('Authorization', `Bearer ${cust.token}`)
       .send({})
+      .expect(201);
+
+    await db.execute(
+      'UPDATE orders SET reservation_expires_at = DATE_SUB(NOW(3), INTERVAL 2 MINUTE) WHERE id = ?',
+      [resLostExp.body.id],
+    );
+    await db.execute(
+      'UPDATE background_jobs SET run_at = DATE_SUB(NOW(3), INTERVAL 5 SECOND) WHERE dedupe_key = ?',
+      [`expire:${resLostExp.body.id}`],
+    );
+    await jobsWorker.runOnce(); // expires resLostExp and returns 1 unit
+
+    // Another customer reserves the last unit before delayed capture reconciles
+    const custOtherReconcile = await registerCustomer('p3-cust-other');
+    await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${custOtherReconcile.token}`)
+      .send({
+        locationId: merchant.locationId,
+        items: [{ listingId: soldOutReconcileListing.id, quantity: 1 }],
+      })
       .expect(201);
 
     const lostExpPayId = `pay_lost_exp_${crypto.randomBytes(4).toString('hex')}`;
@@ -1497,10 +1595,6 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       ],
     );
 
-    await db.execute(
-      'UPDATE orders SET reservation_expires_at = DATE_SUB(NOW(3), INTERVAL 2 MINUTE) WHERE id = ?',
-      [resLostExp.body.id],
-    );
     await db.execute(
       'UPDATE background_jobs SET run_at = DATE_SUB(NOW(3), INTERVAL 5 SECOND) WHERE dedupe_key = ?',
       [`reconcile:${initLostExp.body.attemptId}:ttl`],

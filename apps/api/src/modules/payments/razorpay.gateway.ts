@@ -8,6 +8,7 @@ import {
 import { AppConfig } from '../../config/env';
 import { APP_CONFIG, DatabaseService } from '../../database/database.service';
 import {
+  CapturePaymentInput,
   CreateGatewayOrderInput,
   GatewayOrderResult,
   GatewayPaymentDetails,
@@ -194,7 +195,14 @@ export class RazorpayGateway implements PaymentGateway {
         amount: input.amountPaise,
         currency: input.currency,
         receipt: input.receipt,
-        payment_capture: 1,
+        payment: {
+          capture: 'manual',
+          capture_options: {
+            automatic_expiry_period: 12,
+            manual_expiry_period: 12,
+            refund_speed: 'normal',
+          },
+        },
         notes: input.notes ?? {},
       }),
     });
@@ -208,6 +216,94 @@ export class RazorpayGateway implements PaymentGateway {
     return {
       provider: 'RAZORPAY',
       gatewayOrderId: data.id,
+    };
+  }
+
+  async capturePayment(
+    input: CapturePaymentInput,
+  ): Promise<GatewayPaymentDetails> {
+    if (this.providerName === 'SIMULATED_RAZORPAY') {
+      const existing = await this.fetchPayment(input.gatewayPaymentId);
+      if (this.db) {
+        const rows = await this.db.query<RowDataPacket[]>(
+          'SELECT id, gateway_order_id, amount_paise, currency, raw_response_json FROM payment_attempts WHERE gateway_payment_id = ? LIMIT 1',
+          [input.gatewayPaymentId],
+        );
+        const row = rows[0];
+        if (row) {
+          const parsed = this.parseRawJson(row.raw_response_json) ?? {};
+          const nextRaw = {
+            ...parsed,
+            simulatedGateway: {
+              ...(typeof parsed.simulatedGateway === 'object' && parsed.simulatedGateway
+                ? parsed.simulatedGateway
+                : {}),
+              id: input.gatewayPaymentId,
+              orderId: String(row.gateway_order_id),
+              status: 'captured',
+              amountPaise: input.amountPaise,
+              currency: input.currency,
+              captured: true,
+            },
+          };
+          await this.db.execute(
+            'UPDATE payment_attempts SET raw_response_json = ? WHERE id = ?',
+            [JSON.stringify(nextRaw), row.id],
+          );
+        }
+      }
+      return {
+        id: input.gatewayPaymentId,
+        orderId: existing?.orderId ?? '',
+        status: 'captured',
+        amountPaise: input.amountPaise,
+        currency: input.currency,
+        captured: true,
+      };
+    }
+
+    const res = await fetch(
+      `https://api.razorpay.com/v1/payments/${encodeURIComponent(input.gatewayPaymentId)}/capture`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: this.getBasicAuthHeader(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          amount: input.amountPaise,
+          currency: input.currency,
+        }),
+      },
+    );
+
+    if (!res.ok) {
+      const body = await res.text();
+      if (res.status === 400 && body.toLowerCase().includes('already been captured')) {
+        const current = await this.fetchPayment(input.gatewayPaymentId);
+        if (current && current.captured) {
+          return current;
+        }
+      }
+      throw new Error(`Razorpay capturePayment failed (${res.status}): ${body}`);
+    }
+
+    const data = (await res.json()) as {
+      id: string;
+      order_id?: string | null;
+      status: string;
+      amount: number;
+      currency: string;
+      captured?: boolean;
+    };
+
+    return {
+      id: String(data.id),
+      orderId: String(data.order_id ?? ''),
+      status: String(data.status),
+      amountPaise: Number(data.amount),
+      currency: String(data.currency),
+      captured: Boolean(data.captured ?? data.status === 'captured'),
     };
   }
 

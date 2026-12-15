@@ -146,6 +146,18 @@ export default function OrdersTab() {
               (item.platformFeeTaxPaise ?? 0);
           const slotStart = item.pickupSlotStart ?? item.items[0]?.pickupStart;
           const slotEnd = item.pickupSlotEnd ?? item.items[0]?.pickupEnd;
+          const isUnpaidHold = ['FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING'].includes(
+            item.status,
+          );
+          const refundedPaise = item.refundedPaise ?? 0;
+          const isRefunded =
+            item.status === 'REFUNDED' ||
+            (refundedPaise > 0 && item.status !== 'NO_SHOW_FORFEITED');
+          const wasPaid =
+            isRefunded ||
+            ['CONFIRMED', 'COLLECTED', 'NO_SHOW', 'NO_SHOW_FORFEITED', 'REFUND_REQUIRED'].includes(
+              item.status,
+            );
 
           return (
             <View style={{ maxWidth, width: '100%', alignSelf: 'center', paddingHorizontal: 16 }}>
@@ -163,12 +175,14 @@ export default function OrdersTab() {
                   <OrderStatusBadge status={item.status} locale={locale} />
                 </View>
 
-                <PickupSlotBanner
-                  pickupStart={slotStart}
-                  pickupEnd={slotEnd}
-                  locale={locale}
-                  variant={tab === 'ACTIVE' ? 'detail' : 'card'}
-                />
+                {tab === 'ACTIVE' ? (
+                  <PickupSlotBanner
+                    pickupStart={slotStart}
+                    pickupEnd={slotEnd}
+                    locale={locale}
+                    variant="detail"
+                  />
+                ) : null}
 
                 <View style={styles.itemsBox}>
                   {item.items.map((line) => (
@@ -177,14 +191,14 @@ export default function OrdersTab() {
                         <Text style={styles.lineTitle}>
                           {line.quantity}× {line.title}
                         </Text>
-                        {line.dietaryType ? (
+                        {tab === 'ACTIVE' && line.dietaryType ? (
                           <DietaryBadge
                             dietaryType={line.dietaryType}
                             locale={locale}
                             compact
                           />
                         ) : null}
-                        {line.listingType ? (
+                        {tab === 'ACTIVE' && line.listingType ? (
                           <Text style={styles.typeTag}>
                             {LISTING_TYPE_LABELS[line.listingType as ListingType] ??
                               line.listingType}
@@ -199,10 +213,31 @@ export default function OrdersTab() {
                 </View>
 
                 <View style={styles.rowBetween}>
-                  <Text style={styles.totalLabel}>
-                    {t(locale, 'totalToPayNow')}:{' '}
-                    <Text style={styles.totalVal}>{formatInr(totalPayable)}</Text>
-                  </Text>
+                  {isUnpaidHold ? (
+                    <Text style={styles.totalLabel}>
+                      {t(locale, 'totalToPayNow')}:{' '}
+                      <Text style={styles.totalVal}>{formatInr(totalPayable)}</Text>
+                    </Text>
+                  ) : isRefunded ? (
+                    <Text style={styles.totalLabel}>
+                      {t(locale, 'refundedLabel')}:{' '}
+                      <Text style={styles.totalVal}>
+                        {formatInr(refundedPaise)} {t(locale, 'ofPaidLabel')}{' '}
+                        {formatInr(item.amountChargedPaise ?? totalPayable)}
+                      </Text>
+                    </Text>
+                  ) : !wasPaid ? (
+                    <Text style={styles.totalLabel}>
+                      {t(locale, 'notChargedLabel')}
+                    </Text>
+                  ) : (
+                    <Text style={styles.totalLabel}>
+                      {t(locale, 'totalPaid')}:{' '}
+                      <Text style={styles.totalVal}>
+                        {formatInr(item.amountChargedPaise ?? totalPayable)}
+                      </Text>
+                    </Text>
+                  )}
                   <Text style={styles.viewDetail}>
                     {item.status === 'CONFIRMED' && item.pickupCode
                       ? `Code: ${item.pickupCode} ›`

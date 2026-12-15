@@ -290,15 +290,17 @@ export class PaymentsService {
     }
 
     const expiresAtMs = new Date(row.reservation_expires_at).getTime();
+    const remainingSeconds = Math.floor((expiresAtMs - Date.now()) / 1000);
     if (
       !['FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING'].includes(orderStatus) ||
-      expiresAtMs <= Date.now()
+      remainingSeconds < 15
     ) {
       return {
         redirectUrl: `dezzlr://payment-result?orderId=${encodeURIComponent(orderId)}&status=failed`,
       };
     }
 
+    const checkoutTimeoutSeconds = Math.max(15, remainingSeconds - 10);
     const prefix = this.config.API_PREFIX.replace(/^\/+|\/+$/g, '');
     const completeActionUrl = `/${prefix}/checkout/${encodeURIComponent(attemptId)}/complete?t=${encodeURIComponent(token)}`;
     const cancelRedirectUrl = `dezzlr://payment-result?orderId=${encodeURIComponent(orderId)}&status=failed`;
@@ -313,6 +315,7 @@ export class PaymentsService {
       currency: String(row.currency),
       orderNumber: String(row.order_number),
       contact: String(row.verified_phone ?? row.phone ?? ''),
+      timeout: checkoutTimeoutSeconds,
       completeActionUrl,
       cancelRedirectUrl,
     };
@@ -365,6 +368,7 @@ export class PaymentsService {
           currency: cfg.currency,
           name: 'Dezzlr',
           description: 'Order ' + cfg.orderNumber,
+          timeout: cfg.timeout,
           prefill: { contact: cfg.contact },
           handler: function (res) {
             submitted = true;
@@ -543,10 +547,13 @@ export class PaymentsService {
     const gwPayment = await this.gateway.fetchPayment(input.gatewayPaymentId);
     const expectedAmountPaise = Number(attemptMeta.amount_paise);
     const expectedCurrency = String(orderMeta.currency).toUpperCase();
-    const gwMatches =
+    const isValidGatewayState =
       gwPayment !== null &&
-      gwPayment.captured === true &&
-      gwPayment.status === 'captured' &&
+      (gwPayment.captured === true ||
+        gwPayment.status === 'captured' ||
+        gwPayment.status === 'authorized');
+    const gwMatches =
+      isValidGatewayState &&
       gwPayment.orderId === String(attemptMeta.gateway_order_id) &&
       gwPayment.amountPaise === expectedAmountPaise &&
       gwPayment.currency.toUpperCase() === expectedCurrency;
@@ -569,32 +576,29 @@ export class PaymentsService {
       });
       throw Errors.conflict(
         'PAYMENT_AMOUNT_MISMATCH',
-        'Gateway payment failed capture, order, amount, or currency verification',
+        'Gateway payment failed authorization/capture, order, amount, or currency verification',
       );
     }
 
-    return this.db.withTransaction(async (conn) => {
-      const [orderRows] = await conn.query<RowDataPacket[]>(
-        'SELECT customer_id FROM orders WHERE id = ? FOR UPDATE',
-        [orderId],
-      );
-      if (!orderRows[0]) {
-        throw Errors.notFound('ORDER_NOT_FOUND', 'Order not found');
-      }
-      if (String(orderRows[0].customer_id) !== customerId) {
-        throw Errors.forbidden('ORDER_ACCESS_DENIED', 'Reservation belongs to a different user');
-      }
-
-      return this.confirmCapturedPaymentInTx(conn, {
-        gatewayOrderId: input.gatewayOrderId,
-        gatewayPaymentId: input.gatewayPaymentId,
-        capturedAmountPaise: gwPayment.amountPaise,
-        capturedCurrency: gwPayment.currency,
-        actorType: 'CUSTOMER',
-        actorId: customerId,
-        rawPayload: { ...input, gatewayPayment: gwPayment },
-      });
+    const settled = await this.settleGatewayPayment({
+      gatewayOrderId: input.gatewayOrderId,
+      gatewayPaymentId: input.gatewayPaymentId,
+      alreadyCaptured: Boolean(gwPayment.captured || gwPayment.status === 'captured'),
+      expectedCustomerId: customerId,
+      capturedAmountPaise: gwPayment.amountPaise,
+      capturedCurrency: gwPayment.currency,
+      actorType: 'CUSTOMER',
+      actorId: customerId,
+      rawPayload: { ...input, gatewayPayment: gwPayment },
     });
+
+    if ('uncapturedAutoRelease' in settled && settled.uncapturedAutoRelease) {
+      throw Errors.conflict(
+        'RESERVATION_EXPIRED_SOLD_OUT',
+        'Items sold out after your 5-minute hold ended. Your payment was not captured and any bank hold will release automatically within 12 minutes.',
+      );
+    }
+    return settled;
   }
 
   async handleRazorpayWebhook(
@@ -646,7 +650,7 @@ export class PaymentsService {
       );
     }
 
-    return this.db.withTransaction(async (conn) => {
+    const webhookClaim = await this.db.withTransaction(async (conn) => {
       try {
         await conn.execute(
           `INSERT INTO payment_webhook_events
@@ -662,63 +666,83 @@ export class PaymentsService {
             JSON.stringify(payload),
           ],
         );
+        return { deduplicated: false as const };
       } catch (err: any) {
         if (err?.code === 'ER_DUP_ENTRY') {
           this.obs.inc('dezzlr_webhook_deduped_total');
           return {
-            received: true,
-            deduplicated: true,
-            providerEventId,
+            deduplicated: true as const,
+            response: {
+              received: true,
+              deduplicated: true,
+              providerEventId,
+            },
           };
         }
         throw err;
       }
+    });
 
-      if (eventType === 'payment.captured' && gatewayOrderId && gatewayPaymentId) {
-        const capturedAmountPaise =
-          paymentEntity?.amount !== undefined && paymentEntity?.amount !== null
-            ? Number(paymentEntity.amount)
-            : null;
-        const capturedCurrency = paymentEntity?.currency
-          ? String(paymentEntity.currency)
+    if (webhookClaim.deduplicated) {
+      return webhookClaim.response;
+    }
+
+    if (
+      (eventType === 'payment.captured' || eventType === 'payment.authorized') &&
+      gatewayOrderId &&
+      gatewayPaymentId
+    ) {
+      const capturedAmountPaise =
+        paymentEntity?.amount !== undefined && paymentEntity?.amount !== null
+          ? Number(paymentEntity.amount)
           : null;
+      const capturedCurrency = paymentEntity?.currency
+        ? String(paymentEntity.currency)
+        : null;
+      const alreadyCaptured =
+        eventType === 'payment.captured' ||
+        Boolean(paymentEntity?.captured) ||
+        paymentEntity?.status === 'captured';
 
-        try {
-          const result = await this.confirmCapturedPaymentInTx(conn, {
-            gatewayOrderId,
-            gatewayPaymentId,
-            capturedAmountPaise,
-            capturedCurrency,
-            actorType: 'WEBHOOK',
-            actorId: null,
-            rawPayload: payload,
-          });
-          return { received: true, deduplicated: false, ...result };
-        } catch (err) {
-          if (err instanceof HttpException) {
-            const resp = err.getResponse();
-            const code =
-              resp && typeof resp === 'object' && 'code' in resp
-                ? String((resp as { code?: unknown }).code)
-                : '';
-            if (code === 'PAYMENT_AMOUNT_MISMATCH') {
-              await conn.execute(
-                `UPDATE payment_webhook_events
-                 SET processing_status = 'FAILED'
-                 WHERE provider = ? AND provider_event_id = ?`,
-                [this.gateway.providerName, providerEventId],
-              );
-              return {
-                received: true,
-                deduplicated: false,
-                status: 'FAILED',
-                code: 'PAYMENT_AMOUNT_MISMATCH',
-              };
-            }
+      try {
+        const result = await this.settleGatewayPayment({
+          gatewayOrderId,
+          gatewayPaymentId,
+          alreadyCaptured,
+          capturedAmountPaise,
+          capturedCurrency,
+          actorType: 'WEBHOOK',
+          actorId: null,
+          rawPayload: payload,
+        });
+        return { received: true, deduplicated: false, ...result };
+      } catch (err) {
+        if (err instanceof HttpException) {
+          const resp = err.getResponse();
+          const code =
+            resp && typeof resp === 'object' && 'code' in resp
+              ? String((resp as { code?: unknown }).code)
+              : '';
+          if (code === 'PAYMENT_AMOUNT_MISMATCH') {
+            await this.db.execute(
+              `UPDATE payment_webhook_events
+               SET processing_status = 'FAILED'
+               WHERE provider = ? AND provider_event_id = ?`,
+              [this.gateway.providerName, providerEventId],
+            );
+            return {
+              received: true,
+              deduplicated: false,
+              status: 'FAILED',
+              code: 'PAYMENT_AMOUNT_MISMATCH',
+            };
           }
-          throw err;
         }
+        throw err;
       }
+    }
+
+    return this.db.withTransaction(async (conn) => {
 
       if (eventType === 'payment.failed' && gatewayOrderId) {
         const [attemptLookup] = await conn.query<RowDataPacket[]>(
@@ -1042,6 +1066,489 @@ export class PaymentsService {
     return { outcome, ...verified };
   }
 
+  private async generateUniquePickupCodeInTx(conn: PoolConnection): Promise<string> {
+    for (let i = 0; i < 12; i++) {
+      const candidate = generatePickupCode();
+      const [existing] = await conn.query<RowDataPacket[]>(
+        'SELECT id FROM orders WHERE pickup_code = ? LIMIT 1',
+        [candidate],
+      );
+      if (existing.length === 0) {
+        return candidate;
+      }
+    }
+    return `D${crypto.randomBytes(4).toString('hex').toUpperCase().slice(0, 7)}`;
+  }
+
+  private async prepareOrderForSettlementInTx(
+    conn: PoolConnection,
+    input: {
+      gatewayOrderId: string;
+      gatewayPaymentId: string;
+      expectedCustomerId?: string;
+      capturedAmountPaise?: number | null;
+      capturedCurrency?: string | null;
+      actorType: 'CUSTOMER' | 'WEBHOOK' | 'SYSTEM';
+      actorId: string | null;
+    },
+  ): Promise<
+    | {
+        outcome: 'ALREADY_CONFIRMED';
+        orderId: string;
+        orderNumber: string;
+        status: OrderStatus;
+        dezzlrReceiptNumber: string | null;
+      }
+    | {
+        outcome: 'READY';
+        orderId: string;
+        orderNumber: string;
+        attemptId: string;
+        expectedAmountPaise: number;
+        expectedCurrency: string;
+        reclaimedFromExpired: boolean;
+      }
+    | {
+        outcome: 'CANNOT_FULFILL';
+        orderId: string;
+        orderNumber: string;
+        currentStatus: OrderStatus;
+        attemptId: string;
+        customerId: string;
+        reason: string;
+      }
+  > {
+    const [attemptLookup] = await conn.query<RowDataPacket[]>(
+      'SELECT id, order_id FROM payment_attempts WHERE gateway_order_id = ? LIMIT 1',
+      [input.gatewayOrderId],
+    );
+    const lookupRow = attemptLookup[0];
+    if (!lookupRow) {
+      throw Errors.notFound(
+        'PAYMENT_ATTEMPT_NOT_FOUND',
+        `No payment attempt found for gatewayOrderId ${input.gatewayOrderId}`,
+      );
+    }
+
+    const orderId = String(lookupRow.order_id);
+    const [orderRows] = await conn.query<RowDataPacket[]>(
+      `SELECT o.*, m.owner_user_id
+       FROM orders o
+       JOIN merchants m ON m.id = o.merchant_id
+       WHERE o.id = ? FOR UPDATE`,
+      [orderId],
+    );
+    const order = orderRows[0];
+    if (!order) throw Errors.notFound('ORDER_NOT_FOUND', 'Order not found');
+    if (input.expectedCustomerId && String(order.customer_id) !== input.expectedCustomerId) {
+      throw Errors.forbidden(
+        'ORDER_ACCESS_DENIED',
+        'Reservation belongs to a different user',
+      );
+    }
+
+    const [attemptRows] = await conn.query<RowDataPacket[]>(
+      'SELECT * FROM payment_attempts WHERE id = ? FOR UPDATE',
+      [lookupRow.id],
+    );
+    const attempt = attemptRows[0];
+    if (!attempt) {
+      throw Errors.notFound(
+        'PAYMENT_ATTEMPT_NOT_FOUND',
+        `No payment attempt found for gatewayOrderId ${input.gatewayOrderId}`,
+      );
+    }
+
+    const expectedAmountPaise = Number(attempt.amount_paise);
+    const expectedCurrency = String(order.currency).toUpperCase();
+    const capturedAmount = input.capturedAmountPaise;
+    const capturedCurrency = input.capturedCurrency
+      ? String(input.capturedCurrency).toUpperCase()
+      : '';
+
+    if (
+      typeof capturedAmount !== 'number' ||
+      !Number.isInteger(capturedAmount) ||
+      capturedAmount !== expectedAmountPaise ||
+      capturedCurrency !== expectedCurrency
+    ) {
+      await this.audit.record({
+        actorUserId: input.actorId,
+        actorRole: input.actorType,
+        action: 'PAYMENT_AMOUNT_MISMATCH',
+        entityType: 'order',
+        entityId: orderId,
+        after: {
+          source: input.actorType,
+          gatewayOrderId: input.gatewayOrderId,
+          gatewayPaymentId: input.gatewayPaymentId,
+          expectedAmountPaise,
+          capturedAmountPaise: capturedAmount ?? null,
+          expectedCurrency,
+          capturedCurrency: input.capturedCurrency ?? null,
+        },
+      });
+      throw Errors.conflict(
+        'PAYMENT_AMOUNT_MISMATCH',
+        `Captured payment (${capturedAmount ?? 'unknown'} ${input.capturedCurrency ?? ''}) does not match expected (${expectedAmountPaise} ${expectedCurrency})`,
+      );
+    }
+
+    const currentStatus = String(order.status) as OrderStatus;
+    if (currentStatus === 'CONFIRMED' || currentStatus === 'COLLECTED') {
+      return {
+        outcome: 'ALREADY_CONFIRMED',
+        orderId,
+        orderNumber: String(order.order_number),
+        status: currentStatus,
+        dezzlrReceiptNumber: order.dezzlr_receipt_number
+          ? String(order.dezzlr_receipt_number)
+          : null,
+      };
+    }
+
+    if (
+      currentStatus === 'FEE_PENDING' ||
+      currentStatus === 'RESERVED' ||
+      currentStatus === 'PAYMENT_PENDING'
+    ) {
+      return {
+        outcome: 'READY',
+        orderId,
+        orderNumber: String(order.order_number),
+        attemptId: String(attempt.id),
+        expectedAmountPaise,
+        expectedCurrency,
+        reclaimedFromExpired: false,
+      };
+    }
+
+    if (currentStatus === 'EXPIRED') {
+      // Lock user before food_listings to preserve global lock order:
+      // orders -> payment_attempts -> users -> food_listings.
+      await conn.query<RowDataPacket[]>(
+        'SELECT expired_holds_24h_count FROM users WHERE id = ? FOR UPDATE',
+        [String(order.customer_id)],
+      );
+      const [orderItems] = await conn.query<RowDataPacket[]>(
+        'SELECT listing_id, quantity FROM order_items WHERE order_id = ? ORDER BY listing_id ASC',
+        [orderId],
+      );
+      const listingIds = orderItems.map((i) => String(i.listing_id));
+      let canReclaim = orderItems.length > 0;
+      const listingMap = new Map<string, RowDataPacket>();
+
+      if (listingIds.length > 0) {
+        const placeholders = listingIds.map(() => '?').join(',');
+        const [listingRows] = await conn.query<RowDataPacket[]>(
+          `SELECT id, status, archived_at, available_qty, pickup_end, best_before
+           FROM food_listings
+           WHERE id IN (${placeholders})
+           ORDER BY id ASC
+           FOR UPDATE`,
+          listingIds,
+        );
+        for (const r of listingRows) {
+          listingMap.set(String(r.id), r);
+        }
+        const nowMs = Date.now();
+        for (const item of orderItems) {
+          const listing = listingMap.get(String(item.listing_id));
+          if (
+            !listing ||
+            listing.archived_at ||
+            (listing.status !== 'ACTIVE' && listing.status !== 'SOLD_OUT') ||
+            new Date(listing.pickup_end).getTime() <= nowMs ||
+            new Date(listing.best_before).getTime() <= nowMs ||
+            Number(listing.available_qty) < Number(item.quantity)
+          ) {
+            canReclaim = false;
+            break;
+          }
+        }
+      }
+
+      if (canReclaim) {
+        for (const item of orderItems) {
+          const lid = String(item.listing_id);
+          const qty = Number(item.quantity);
+          const listing = listingMap.get(lid)!;
+          const nextAvail = Number(listing.available_qty) - qty;
+          const nextListingStatus = nextAvail === 0 ? 'SOLD_OUT' : 'ACTIVE';
+          await conn.execute(
+            `UPDATE food_listings
+             SET available_qty = available_qty - ?,
+                 reserved_qty = reserved_qty + ?,
+                 status = ?,
+                 version = version + 1
+             WHERE id = ?`,
+            [qty, qty, nextListingStatus, lid],
+          );
+        }
+
+        await conn.execute(
+          `UPDATE users
+           SET expired_holds_24h_count = GREATEST(0, expired_holds_24h_count - 1)
+           WHERE id = ?`,
+          [String(order.customer_id)],
+        );
+
+        await conn.execute(
+          `UPDATE orders
+           SET status = 'PAYMENT_PENDING',
+               reservation_fee_payment_status = 'PENDING',
+               cancellation_reason = NULL
+           WHERE id = ?`,
+          [orderId],
+        );
+
+        await conn.execute(
+          `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason)
+           VALUES (?, ?, 'EXPIRED', 'PAYMENT_PENDING', ?, ?, 'Late payment arrived while items still available; stock reclaimed to avoid refund')`,
+          [crypto.randomUUID(), orderId, input.actorType, input.actorId],
+        );
+
+        return {
+          outcome: 'READY',
+          orderId,
+          orderNumber: String(order.order_number),
+          attemptId: String(attempt.id),
+          expectedAmountPaise,
+          expectedCurrency,
+          reclaimedFromExpired: true,
+        };
+      }
+
+      return {
+        outcome: 'CANNOT_FULFILL',
+        orderId,
+        orderNumber: String(order.order_number),
+        currentStatus,
+        attemptId: String(attempt.id),
+        customerId: String(order.customer_id),
+        reason: 'Items sold out or pickup window closed after hold expired',
+      };
+    }
+
+    return {
+      outcome: 'CANNOT_FULFILL',
+      orderId,
+      orderNumber: String(order.order_number),
+      currentStatus,
+      attemptId: String(attempt.id),
+      customerId: String(order.customer_id),
+      reason: 'Order closed before payment settled',
+    };
+  }
+
+  private async recordUncapturedAuthorizationInTx(
+    conn: PoolConnection,
+    input: {
+      orderId: string;
+      attemptId: string;
+      gatewayPaymentId: string;
+      reason: string;
+      actorType: 'CUSTOMER' | 'WEBHOOK' | 'SYSTEM';
+      actorId: string | null;
+      rawPayload: unknown;
+    },
+  ) {
+    const [orderRows] = await conn.query<RowDataPacket[]>(
+      'SELECT id, order_number, customer_id, status FROM orders WHERE id = ? FOR UPDATE',
+      [input.orderId],
+    );
+    const order = orderRows[0];
+    if (!order) throw Errors.notFound('ORDER_NOT_FOUND', 'Order not found');
+
+    const [attemptRows] = await conn.query<RowDataPacket[]>(
+      'SELECT id, status, gateway_payment_id FROM payment_attempts WHERE id = ? FOR UPDATE',
+      [input.attemptId],
+    );
+    const attempt = attemptRows[0];
+    if (!attempt) {
+      throw Errors.notFound('PAYMENT_ATTEMPT_NOT_FOUND', 'Payment attempt not found');
+    }
+
+    if (
+      attempt.status === 'FAILED' &&
+      attempt.gateway_payment_id === input.gatewayPaymentId
+    ) {
+      return {
+        orderId: String(order.id),
+        orderNumber: String(order.order_number),
+        status: String(order.status) as OrderStatus,
+        uncapturedAutoRelease: true,
+        alreadyDeclined: true,
+      };
+    }
+
+    await conn.execute(
+      `UPDATE payment_attempts
+       SET status = 'FAILED',
+           gateway_payment_id = ?,
+           failure_code = 'UNCAPTURED_HOLD_CLOSED',
+           failure_reason = ?,
+           raw_response_json = ?
+       WHERE id = ? AND status = 'CREATED'`,
+      [
+        input.gatewayPaymentId,
+        input.reason.slice(0, 300),
+        JSON.stringify(input.rawPayload),
+        input.attemptId,
+      ],
+    );
+
+    const currentStatus = String(order.status) as OrderStatus;
+    await conn.execute(
+      `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason)
+       VALUES (?, ?, ?, ?, ?, ?, 'Late authorization left uncaptured to avoid gateway commission; bank hold auto-releases')`,
+      [
+        crypto.randomUUID(),
+        input.orderId,
+        currentStatus,
+        currentStatus,
+        input.actorType,
+        input.actorId,
+      ],
+    );
+
+    const notifId = await this.notifications.create(
+      {
+        userId: String(order.customer_id),
+        type: 'PAYMENT_AUTO_RELEASED',
+        title: `Payment hold released (${order.order_number})`,
+        body: 'Items sold out after the 5-minute hold ended, so your payment was not captured. Any bank hold will release automatically within 12 minutes.',
+        metadata: { orderId: input.orderId, gatewayPaymentId: input.gatewayPaymentId },
+      },
+      conn,
+    );
+
+    await this.notifications.enqueueNotifyUserJob(
+      {
+        userId: String(order.customer_id),
+        type: 'PAYMENT_AUTO_RELEASED',
+        title: `Payment hold released (${order.order_number})`,
+        body: 'Payment authorization was not claimed; bank hold auto-releases within 12 minutes.',
+        metadata: { orderId: input.orderId, gatewayPaymentId: input.gatewayPaymentId },
+        dedupeKey: `notify:uncaptured_release:${input.orderId}:${input.gatewayPaymentId}`,
+        notificationId: notifId,
+      },
+      conn,
+    );
+
+    return {
+      orderId: String(order.id),
+      orderNumber: String(order.order_number),
+      status: currentStatus,
+      uncapturedAutoRelease: true,
+    };
+  }
+
+  async settleGatewayPayment(input: {
+    gatewayOrderId: string;
+    gatewayPaymentId: string;
+    alreadyCaptured: boolean;
+    expectedCustomerId?: string;
+    capturedAmountPaise?: number | null;
+    capturedCurrency?: string | null;
+    actorType: 'CUSTOMER' | 'WEBHOOK' | 'SYSTEM';
+    actorId: string | null;
+    rawPayload: unknown;
+  }) {
+    const prep = await this.db.withTransaction((conn) =>
+      this.prepareOrderForSettlementInTx(conn, {
+        gatewayOrderId: input.gatewayOrderId,
+        gatewayPaymentId: input.gatewayPaymentId,
+        expectedCustomerId: input.expectedCustomerId,
+        capturedAmountPaise: input.capturedAmountPaise,
+        capturedCurrency: input.capturedCurrency,
+        actorType: input.actorType,
+        actorId: input.actorId,
+      }),
+    );
+
+    if (prep.outcome === 'ALREADY_CONFIRMED') {
+      return {
+        orderId: prep.orderId,
+        orderNumber: prep.orderNumber,
+        status: prep.status,
+        dezzlrReceiptNumber: prep.dezzlrReceiptNumber,
+        alreadyConfirmed: true,
+      };
+    }
+
+    if (prep.outcome === 'CANNOT_FULFILL') {
+      if (!input.alreadyCaptured) {
+        return this.db.withTransaction((conn) =>
+          this.recordUncapturedAuthorizationInTx(conn, {
+            orderId: prep.orderId,
+            attemptId: prep.attemptId,
+            gatewayPaymentId: input.gatewayPaymentId,
+            reason: prep.reason,
+            actorType: input.actorType,
+            actorId: input.actorId,
+            rawPayload: input.rawPayload,
+          }),
+        );
+      }
+
+      return this.db.withTransaction((conn) =>
+        this.confirmCapturedPaymentInTx(conn, {
+          gatewayOrderId: input.gatewayOrderId,
+          gatewayPaymentId: input.gatewayPaymentId,
+          capturedAmountPaise: input.capturedAmountPaise,
+          capturedCurrency: input.capturedCurrency,
+          actorType: input.actorType,
+          actorId: input.actorId,
+          rawPayload: input.rawPayload,
+        }),
+      );
+    }
+
+    let finalPayload = input.rawPayload;
+    if (!input.alreadyCaptured) {
+      try {
+        const captured = await this.gateway.capturePayment({
+          gatewayPaymentId: input.gatewayPaymentId,
+          amountPaise: prep.expectedAmountPaise,
+          currency: prep.expectedCurrency,
+        });
+        finalPayload = {
+          ...(typeof input.rawPayload === 'object' && input.rawPayload
+            ? (input.rawPayload as Record<string, unknown>)
+            : {}),
+          capturedGatewayPayment: captured,
+        };
+      } catch (err) {
+        if (prep.reclaimedFromExpired) {
+          await this.db.withTransaction((conn) =>
+            this.reservations.releaseReservationInTx(
+              conn,
+              prep.orderId,
+              'EXPIRED',
+              'SYSTEM',
+              null,
+              'Late authorization could not be captured before gateway timeout; stock returned',
+            ),
+          );
+        }
+        throw err;
+      }
+    }
+
+    return this.db.withTransaction((conn) =>
+      this.confirmCapturedPaymentInTx(conn, {
+        gatewayOrderId: input.gatewayOrderId,
+        gatewayPaymentId: input.gatewayPaymentId,
+        capturedAmountPaise: input.capturedAmountPaise,
+        capturedCurrency: input.capturedCurrency,
+        actorType: input.actorType,
+        actorId: input.actorId,
+        rawPayload: finalPayload,
+      }),
+    );
+  }
+
   async confirmCapturedPaymentInTx(
     conn: PoolConnection,
     input: {
@@ -1248,13 +1755,14 @@ export class PaymentsService {
        WHERE oi.order_id = ?`,
       [orderId],
     );
-    const maxPickupEndMs =
-      itemRows.length > 0
+    const maxPickupEndMs = order.pickup_slot_end
+      ? new Date(order.pickup_slot_end).getTime()
+      : itemRows.length > 0
         ? Math.max(...itemRows.map((i) => new Date(i.pickup_end).getTime()))
         : Date.now() + 4 * 3600_000;
 
     const qrNonce = crypto.randomBytes(16).toString('hex');
-    const pickupCode = generatePickupCode();
+    const pickupCode = await this.generateUniquePickupCodeInTx(conn);
     const receiptNumber = formatReceiptNumber();
     const qrToken = signQrToken(
       {
@@ -1441,23 +1949,25 @@ export class PaymentsService {
     for (const attempt of attemptRows) {
       const gatewayOrderId = String(attempt.gateway_order_id);
       const gwPayments = await this.gateway.fetchOrderPayments(gatewayOrderId);
-      const captured = gwPayments.find(
-        (p) => p.captured === true && p.status === 'captured',
-      );
-      if (!captured) continue;
+      const candidate =
+        gwPayments.find((p) => p.captured === true && p.status === 'captured') ??
+        gwPayments.find((p) => p.status === 'authorized' && !p.captured);
+      if (!candidate) continue;
 
-      const result = await this.db.withTransaction((conn) =>
-        this.confirmCapturedPaymentInTx(conn, {
-          gatewayOrderId,
-          gatewayPaymentId: captured.id,
-          capturedAmountPaise: captured.amountPaise,
-          capturedCurrency: captured.currency,
-          actorType: 'SYSTEM',
-          actorId: null,
-          rawPayload: { reconciledFromGateway: true, payment: captured },
-        }),
-      );
+      const result = await this.settleGatewayPayment({
+        gatewayOrderId,
+        gatewayPaymentId: candidate.id,
+        alreadyCaptured: Boolean(candidate.captured || candidate.status === 'captured'),
+        capturedAmountPaise: candidate.amountPaise,
+        capturedCurrency: candidate.currency,
+        actorType: 'SYSTEM',
+        actorId: null,
+        rawPayload: { reconciledFromGateway: true, payment: candidate },
+      });
 
+      if ('uncapturedAutoRelease' in result && result.uncapturedAutoRelease) {
+        return { action: 'RECONCILED_UNCAPTURED_RELEASED' };
+      }
       if ('refundId' in result && result.refundId) {
         return { action: 'RECONCILED_LATE_CAPTURE_REFUND' };
       }
@@ -1494,7 +2004,8 @@ export class PaymentsService {
         const res = await this.reconcileOrderPayment(orderId);
         if (
           res.action === 'RECONCILED_CONFIRMED' ||
-          res.action === 'RECONCILED_LATE_CAPTURE_REFUND'
+          res.action === 'RECONCILED_LATE_CAPTURE_REFUND' ||
+          res.action === 'RECONCILED_UNCAPTURED_RELEASED'
         ) {
           reconciled++;
         }
