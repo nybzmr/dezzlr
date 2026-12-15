@@ -291,8 +291,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
         discountedPricePaise: 15000, // ₹150 food price -> ₹8 reservation fee!
         totalQty: 5,
         maxPerOrder: 3,
-        pickupStart: new Date(now - 10 * 60_000).toISOString(),
-        pickupEnd: new Date(now + 4 * 3600_000).toISOString(),
+        pickupStart: new Date(now + 120_000).toISOString(),
+        pickupEnd: new Date(now + 3_720_000).toISOString(),
         preparedAt: new Date(now - 3600_000).toISOString(),
         bestBefore: new Date(now + 12 * 3600_000).toISOString(),
         allergens: ['GLUTEN'],
@@ -366,8 +366,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
         originalPricePaise: 20000,
         discountedPricePaise: 10000,
         totalQty: 5,
-        pickupStart: new Date(now - 600_000).toISOString(),
-        pickupEnd: new Date(now + 7200_000).toISOString(),
+        pickupStart: new Date(now + 120_000).toISOString(),
+        pickupEnd: new Date(now + 3_720_000).toISOString(),
         preparedAt: new Date(now - 1800_000).toISOString(),
         bestBefore: new Date(now + 10800_000).toISOString(),
         allergens: ['DAIRY'],
@@ -813,7 +813,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       discountedPricePaise: 30000, // ₹300 -> capped at ₹15 fee (1500 paise)
       totalQty: 4,
       pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 5 * 3600_000).toISOString(),
+      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
     const cust = await registerCustomer('cancel-c');
@@ -1592,7 +1592,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       discountedPricePaise: 15000, // ₹150 food + ₹8 fee = ₹158 (15800 paise)
       totalQty: 10,
       pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 5 * 3600_000).toISOString(),
+      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
     const cust = await registerCustomer('p4-cust');
@@ -2049,7 +2049,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       totalQty: 12,
       maxPerOrder: 4,
       pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 5 * 3600_000).toISOString(),
+      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
 
@@ -2092,7 +2092,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     await request(app.getHttpServer())
       .patch(`${prefix}/merchant/listings/${listing.id}`)
       .set('Authorization', `Bearer ${merchant.token}`)
-      .send({ dietaryTags: ['GLUTEN_FREE'] })
+      .send({ dietaryTags: ['VEG', 'DAIRY_FREE'] })
       .expect(409);
     await request(app.getHttpServer())
       .patch(`${prefix}/merchant/listings/${listing.id}`)
@@ -2599,7 +2599,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       totalQty: 10,
       maxPerOrder: 2,
       pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 5 * 3600_000).toISOString(),
+      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
     const l2 = await publishListing(m2.token, m2.locationId, {
@@ -2609,7 +2609,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       totalQty: 6,
       maxPerOrder: 2,
       pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 5 * 3600_000).toISOString(),
+      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
 
@@ -2964,7 +2964,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       totalQty: 20,
       maxPerOrder: 2,
       pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 5 * 3600_000).toISOString(),
+      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
 
@@ -3333,7 +3333,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       totalQty: 30,
       maxPerOrder: 2,
       pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 5 * 3600_000).toISOString(),
+      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
     const l2 = await publishListing(m2.token, m2.locationId, {
@@ -3343,7 +3343,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       totalQty: 20,
       maxPerOrder: 2,
       pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 5 * 3600_000).toISOString(),
+      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
 
@@ -4256,8 +4256,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
         originalPricePaise: 40000,
         discountedPricePaise: 20000,
         totalQty: 3,
-        pickupStart: new Date(now - 600_000).toISOString(),
-        pickupEnd: new Date(now + 4 * 3600_000).toISOString(),
+        pickupStart: new Date(now + 120_000).toISOString(),
+        pickupEnd: new Date(now + 3_720_000).toISOString(),
         preparedAt: new Date(now - 3600_000).toISOString(),
         bestBefore: new Date(now + 12 * 3600_000).toISOString(),
         allergens: ['GLUTEN', 'EGGS'],
@@ -4974,5 +4974,257 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .send({ email: 'merchant-1201@test.local', password: 'MerchChangedPass9!' })
       .expect(200);
     expect(merchLogin.body.user.emailVerified).toBe(true);
+  });
+
+  test('19. Reusable Products, fixed 1h future pickup slots, strict slot lock, order snapshot immutability & soft archiving', async () => {
+    const merchant = await registerVerifiedMerchant('prod-slot-arch');
+    const customer = await registerCustomer('prod-slot-cust');
+
+    // 1. Food-safety & NONE allergen contradictions rejected on /merchant/products and /merchant/listings
+    await request(app.getHttpServer())
+      .post(`${prefix}/merchant/products`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .send({
+        title: 'Contradictory Allergen Tart',
+        description: 'Marks NONE allergen alongside DAIRY which must fail',
+        category: 'BAKERY',
+        listingType: 'PASTRY',
+        dietaryType: 'VEG',
+        imageUrl: '/assets/food-bakery.svg',
+        allergens: ['NONE', 'DAIRY'],
+        dietaryTags: ['VEG'],
+        storageInstructions: 'Keep chilled',
+        collectionInstructions: 'Counter desk',
+      })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .post(`${prefix}/merchant/products`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .send({
+        title: 'Eggless Fish Label Mismatch',
+        description: 'Pure Veg with VEGAN tag and DAIRY allergen fails',
+        category: 'MEALS',
+        listingType: 'MEAL',
+        dietaryType: 'VEG',
+        imageUrl: '/assets/food-meals.svg',
+        allergens: ['DAIRY'],
+        dietaryTags: ['VEGAN'],
+        storageInstructions: 'Keep warm',
+        collectionInstructions: 'Counter desk',
+      })
+      .expect(400);
+
+    // 2. Create reusable Product once
+    const prodRes = await request(app.getHttpServer())
+      .post(`${prefix}/merchant/products`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .send({
+        title: 'Signature Artisian Croissant Box',
+        description: 'Flaky hand-laminated butter croissants fresh from evening bake',
+        category: 'BAKERY',
+        listingType: 'PASTRY',
+        dietaryType: 'VEG',
+        portionLabel: '2 croissants · 180g',
+        imageUrl: '/assets/food-bakery.svg',
+        allergens: ['GLUTEN', 'DAIRY'],
+        dietaryTags: ['VEG'],
+        storageInstructions: 'Store airtight at room temperature',
+        collectionInstructions: 'Show QR at pastry counter',
+      })
+      .expect(201);
+    const productId = prodRes.body.id as string;
+
+    const now = Date.now();
+    // 3. Reject non-1-hour or past slots when publishing from productId
+    await request(app.getHttpServer())
+      .post(`${prefix}/merchant/listings`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .send({
+        productId,
+        locationId: merchant.locationId,
+        originalPricePaise: 30000,
+        discountedPricePaise: 15000,
+        totalQty: 5,
+        pickupStart: new Date(now + 120_000).toISOString(),
+        pickupEnd: new Date(now + 2_700_000).toISOString(), // 43 mins != 60 mins
+        preparedAt: new Date(now - 1800_000).toISOString(),
+        bestBefore: new Date(now + 14_400_000).toISOString(),
+      })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .post(`${prefix}/merchant/listings`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .send({
+        productId,
+        locationId: merchant.locationId,
+        originalPricePaise: 30000,
+        discountedPricePaise: 15000,
+        totalQty: 5,
+        pickupStart: new Date(now - 600_000).toISOString(), // past start
+        pickupEnd: new Date(now + 3_000_000).toISOString(),
+        preparedAt: new Date(now - 1800_000).toISOString(),
+        bestBefore: new Date(now + 14_400_000).toISOString(),
+      })
+      .expect(400);
+
+    // 4. Publish two separate day Listings from the same reusable Product using 1-hour future slots
+    const day1Start = new Date(now + 5 * 60_000); // within 15m QR early window
+    const day1End = new Date(day1Start.getTime() + 3_600_000);
+    const day1Listing = await request(app.getHttpServer())
+      .post(`${prefix}/merchant/listings`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .send({
+        productId,
+        locationId: merchant.locationId,
+        originalPricePaise: 30000,
+        discountedPricePaise: 15000,
+        totalQty: 5,
+        pickupStart: day1Start.toISOString(),
+        pickupEnd: day1End.toISOString(),
+        preparedAt: new Date(now - 1800_000).toISOString(),
+        bestBefore: new Date(day1End.getTime() + 7_200_000).toISOString(),
+      })
+      .expect(201);
+    expect(day1Listing.body.productId).toBe(productId);
+    expect(day1Listing.body.title).toBe('Signature Artisian Croissant Box');
+
+    // Tomorrow 8:45 PM - 9:45 PM IST style 1-hour slot on same productId with different price/qty
+    const day2Start = new Date(now + 24 * 3_600_000);
+    day2Start.setMinutes(45, 0, 0);
+    const day2End = new Date(day2Start.getTime() + 3_600_000);
+    const day2Listing = await request(app.getHttpServer())
+      .post(`${prefix}/merchant/listings`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .send({
+        productId,
+        locationId: merchant.locationId,
+        originalPricePaise: 34000,
+        discountedPricePaise: 17000,
+        totalQty: 8,
+        pickupStart: day2Start.toISOString(),
+        pickupEnd: day2End.toISOString(),
+        preparedAt: new Date(now - 600_000).toISOString(),
+        bestBefore: new Date(day2End.getTime() + 7_200_000).toISOString(),
+      })
+      .expect(201);
+    expect(day2Listing.body.productId).toBe(productId);
+
+    // 5. Place and confirm an order on Day 1
+    const orderRes = await request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${customer.token}`)
+      .send({
+        locationId: merchant.locationId,
+        items: [{ listingId: day1Listing.body.id, quantity: 2 }],
+      })
+      .expect(201);
+    const payRes = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${orderRes.body.id}/payment/simulate`)
+      .set('Authorization', `Bearer ${customer.token}`)
+      .send({ outcome: 'success' })
+      .expect(200);
+
+    // 6. Strict slot lock once CONFIRMED order exists (even shifting/extending fails 409); quantity < reserved fails 409
+    await request(app.getHttpServer())
+      .patch(`${prefix}/merchant/listings/${day1Listing.body.id}`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .send({
+        pickupStart: new Date(day1Start.getTime() + 1800_000).toISOString(),
+        pickupEnd: new Date(day1End.getTime() + 1800_000).toISOString(),
+      })
+      .expect(409);
+    await request(app.getHttpServer())
+      .patch(`${prefix}/merchant/listings/${day1Listing.body.id}`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .send({ totalQty: 1 })
+      .expect(409);
+
+    // 7. Update Product name & photo + update Day 1 price -> existing order snapshot remains immutable
+    await request(app.getHttpServer())
+      .patch(`${prefix}/merchant/products/${productId}`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .send({
+        title: 'Renamed Almond Croissant Box',
+        imageUrl: '/assets/food-cafe.svg',
+      })
+      .expect(200);
+    await request(app.getHttpServer())
+      .patch(`${prefix}/merchant/listings/${day1Listing.body.id}`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .send({ discountedPricePaise: 19000 })
+      .expect(200);
+
+    const custOrderAfter = await request(app.getHttpServer())
+      .get(`${prefix}/orders/${orderRes.body.id}`)
+      .set('Authorization', `Bearer ${customer.token}`)
+      .expect(200);
+    expect(custOrderAfter.body.items[0].title).toBe('Signature Artisian Croissant Box');
+    expect(custOrderAfter.body.items[0].imageUrl).toBe('/assets/food-bakery.svg');
+    expect(custOrderAfter.body.items[0].unitDiscountedPricePaise).toBe(15000);
+    expect(new Date(custOrderAfter.body.pickupSlotStart).getTime()).toBe(day1Start.getTime());
+
+    // 8. Cannot archive/delete Day 1 Listing while CONFIRMED order is uncollected
+    await request(app.getHttpServer())
+      .delete(`${prefix}/merchant/listings/${day1Listing.body.id}`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .expect(409);
+
+    // Collect order via QR, then archive via DELETE (soft archive)
+    await request(app.getHttpServer())
+      .post(`${prefix}/merchant/qr/collect`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .send({ qrToken: payRes.body.qrToken, foodHandedOverConfirmed: true })
+      .expect(200);
+
+    const archDay1 = await request(app.getHttpServer())
+      .delete(`${prefix}/merchant/listings/${day1Listing.body.id}`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .expect(200);
+    expect(archDay1.body.archived).toBe(true);
+    expect(archDay1.body.archivedAt).toBeTruthy();
+
+    // Archived listing is hidden from default merchant & customer discovery, preserved in DB & ?includeArchived=true
+    const merchantList = await request(app.getHttpServer())
+      .get(`${prefix}/merchant/listings`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .expect(200);
+    expect(merchantList.body.some((l: any) => l.id === day1Listing.body.id)).toBe(false);
+
+    const merchantListAll = await request(app.getHttpServer())
+      .get(`${prefix}/merchant/listings?includeArchived=true`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .expect(200);
+    expect(merchantListAll.body.some((l: any) => l.id === day1Listing.body.id)).toBe(true);
+
+    // Archive reusable Product via DELETE; new listing creation fails 409, existing order remains readable
+    const archProd = await request(app.getHttpServer())
+      .delete(`${prefix}/merchant/products/${productId}`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .expect(200);
+    expect(archProd.body.archived).toBe(true);
+
+    await request(app.getHttpServer())
+      .post(`${prefix}/merchant/listings`)
+      .set('Authorization', `Bearer ${merchant.token}`)
+      .send({
+        productId,
+        locationId: merchant.locationId,
+        originalPricePaise: 30000,
+        discountedPricePaise: 15000,
+        totalQty: 5,
+        pickupStart: new Date(now + 48 * 3_600_000).toISOString(),
+        pickupEnd: new Date(now + 49 * 3_600_000).toISOString(),
+        preparedAt: new Date(now - 600_000).toISOString(),
+        bestBefore: new Date(now + 52 * 3_600_000).toISOString(),
+      })
+      .expect(409);
+
+    const custOrderFinal = await request(app.getHttpServer())
+      .get(`${prefix}/orders/${orderRes.body.id}`)
+      .set('Authorization', `Bearer ${customer.token}`)
+      .expect(200);
+    expect(custOrderFinal.body.items[0].title).toBe('Signature Artisian Croissant Box');
   });
 });

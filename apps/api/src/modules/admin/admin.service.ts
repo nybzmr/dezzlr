@@ -4,7 +4,7 @@ import {
 } from '@nestjs/common';
 import { RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
-import { resolveIncidentSchema } from '@dezzlr/shared';
+import { resolveIncidentSchema, ReviewProfileRequestInput } from '@dezzlr/shared';
 import { Errors } from '../../common/errors';
 import { PrivateStorageService } from '../../common/storage.service';
 import { DatabaseService } from '../../database/database.service';
@@ -50,6 +50,7 @@ export class AdminService {
       ticketStats,
       incidentStats,
       jobStats,
+      opsQueueStats,
     ] = await Promise.all([
       this.db.query<RowDataPacket[]>(
         `SELECT
@@ -67,8 +68,8 @@ export class AdminService {
       ),
       this.db.query<RowDataPacket[]>(
         `SELECT
-           COUNT(*) AS total_listings,
-           SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END) AS active_listings,
+           SUM(CASE WHEN archived_at IS NULL THEN 1 ELSE 0 END) AS total_listings,
+           SUM(CASE WHEN archived_at IS NULL AND status = 'ACTIVE' THEN 1 ELSE 0 END) AS active_listings,
            COALESCE(SUM(collected_qty), 0) AS total_rescued_units
          FROM food_listings`,
       ),
@@ -79,6 +80,8 @@ export class AdminService {
            SUM(CASE WHEN status = 'CONFIRMED' THEN 1 ELSE 0 END) AS confirmed_orders,
            SUM(CASE WHEN status = 'EXPIRED' THEN 1 ELSE 0 END) AS expired_orders,
            SUM(CASE WHEN status IN ('REFUNDED', 'REFUND_REQUIRED') THEN 1 ELSE 0 END) AS refunded_orders,
+           SUM(CASE WHEN status = 'REFUND_REQUIRED' THEN 1 ELSE 0 END) AS refund_required_orders,
+           SUM(CASE WHEN status = 'NO_SHOW' AND seller_decision = 'PENDING' THEN 1 ELSE 0 END) AS no_show_pending_orders,
            COALESCE(SUM(CASE WHEN reservation_fee_payment_status = 'PAID' THEN reservation_fee_paise ELSE 0 END), 0) AS reservation_fee_revenue_paise,
            COALESCE(SUM(CASE WHEN reservation_fee_payment_status = 'PAID' THEN reservation_fee_tax_paise ELSE 0 END), 0) AS reservation_fee_tax_paise,
            COALESCE(SUM(CASE WHEN reservation_fee_payment_status = 'REFUNDED' THEN reservation_fee_paise + reservation_fee_tax_paise ELSE 0 END), 0) AS refunded_fee_paise,
@@ -97,6 +100,16 @@ export class AdminService {
            SUM(CASE WHEN status = 'PENDING' THEN 1 ELSE 0 END) AS pending_jobs,
            SUM(CASE WHEN status = 'DEAD_LETTER' THEN 1 ELSE 0 END) AS dead_letter_jobs
          FROM background_jobs`,
+      ),
+      this.db.query<RowDataPacket[]>(
+        `SELECT
+           (SELECT COUNT(*) FROM merchant_profile_requests WHERE status = 'PENDING') AS pending_profile_requests,
+           (SELECT COUNT(*) FROM order_disputes WHERE status = 'OPEN') AS open_disputes,
+           (SELECT COUNT(*) FROM merchant_payables WHERE status = 'ELIGIBLE' AND batch_id IS NULL) AS eligible_payables_count,
+           (SELECT COALESCE(SUM(amount_paise), 0) FROM merchant_payables WHERE status = 'ELIGIBLE' AND batch_id IS NULL) AS eligible_payables_paise,
+           (SELECT COALESCE(SUM(amount_paise), 0) FROM merchant_payables WHERE status = 'PENDING_HOLD') AS pending_hold_paise,
+           (SELECT COUNT(*) FROM merchant_payout_accounts WHERE verified_at IS NULL) AS unverified_payout_accounts,
+           (SELECT COUNT(*) FROM payout_batches WHERE status IN ('DRAFT', 'EXPORTED')) AS open_payout_batches`,
       ),
     ]);
 
@@ -139,12 +152,23 @@ export class AdminService {
         confirmedPendingPickup: Number(orderStats[0]?.confirmed_orders ?? 0),
         expired: Number(orderStats[0]?.expired_orders ?? 0),
         refunded: Number(orderStats[0]?.refunded_orders ?? 0),
+        refundRequired: Number(orderStats[0]?.refund_required_orders ?? 0),
+        noShowPending: Number(orderStats[0]?.no_show_pending_orders ?? 0),
       },
       operations: {
         openTickets: Number(ticketStats[0]?.open_tickets ?? 0),
         openIncidents: Number(incidentStats[0]?.open_incidents ?? 0),
         pendingJobs: Number(jobStats[0]?.pending_jobs ?? 0),
         deadLetterJobs: Number(jobStats[0]?.dead_letter_jobs ?? 0),
+        pendingProfileRequests: Number(opsQueueStats[0]?.pending_profile_requests ?? 0),
+        openDisputes: Number(opsQueueStats[0]?.open_disputes ?? 0),
+        refundRequiredOrders: Number(orderStats[0]?.refund_required_orders ?? 0),
+        noShowPendingOrders: Number(orderStats[0]?.no_show_pending_orders ?? 0),
+        eligiblePayablesCount: Number(opsQueueStats[0]?.eligible_payables_count ?? 0),
+        eligiblePayablesPaise: Number(opsQueueStats[0]?.eligible_payables_paise ?? 0),
+        pendingHoldPayablesPaise: Number(opsQueueStats[0]?.pending_hold_paise ?? 0),
+        unverifiedPayoutAccounts: Number(opsQueueStats[0]?.unverified_payout_accounts ?? 0),
+        openPayoutBatches: Number(opsQueueStats[0]?.open_payout_batches ?? 0),
       },
     };
   }
@@ -254,6 +278,148 @@ export class AdminService {
       mimeType: String(doc.mime_type || 'application/octet-stream'),
       fileName: String(doc.file_name || 'document'),
     };
+  }
+
+  async listProfileRequests(statusFilter?: string) {
+    const normalized = statusFilter ? statusFilter.trim().toUpperCase() : '';
+    const hasFilter = ['PENDING', 'APPROVED', 'REJECTED'].includes(normalized);
+    const rows = await this.db.query<RowDataPacket[]>(
+      `SELECT mpr.*, m.business_name AS current_business_name, m.business_type,
+              m.public_description AS current_public_description, m.logo_url AS current_logo_url,
+              m.cover_image_url AS current_cover_image_url, m.opening_hours_text AS current_opening_hours_text,
+              m.public_contact_phone AS current_public_contact_phone,
+              u.full_name AS requester_name, u.email AS requester_email
+       FROM merchant_profile_requests mpr
+       JOIN merchants m ON m.id = mpr.merchant_id
+       JOIN users u ON u.id = mpr.requested_by_user_id
+       ${hasFilter ? 'WHERE mpr.status = ?' : ''}
+       ORDER BY FIELD(mpr.status, 'PENDING', 'APPROVED', 'REJECTED'), mpr.created_at DESC
+       LIMIT 100`,
+      hasFilter ? [normalized] : [],
+    );
+
+    return rows.map((r) => ({
+      id: String(r.id),
+      merchantId: String(r.merchant_id),
+      businessType: String(r.business_type),
+      requesterName: String(r.requester_name),
+      requesterEmail: String(r.requester_email),
+      status: String(r.status),
+      reviewNotes: r.review_notes ? String(r.review_notes) : null,
+      reviewedAt: r.reviewed_at ?? null,
+      createdAt: r.created_at,
+      current: {
+        businessName: String(r.current_business_name),
+        publicDescription: r.current_public_description ? String(r.current_public_description) : null,
+        logoUrl: r.current_logo_url ? String(r.current_logo_url) : null,
+        coverImageUrl: r.current_cover_image_url ? String(r.current_cover_image_url) : null,
+        openingHoursText: r.current_opening_hours_text ? String(r.current_opening_hours_text) : null,
+        publicContactPhone: r.current_public_contact_phone ? String(r.current_public_contact_phone) : null,
+      },
+      requested: {
+        businessName: r.business_name ? String(r.business_name) : null,
+        publicDescription: r.public_description ? String(r.public_description) : null,
+        logoUrl: r.logo_url ? String(r.logo_url) : null,
+        coverImageUrl: r.cover_image_url ? String(r.cover_image_url) : null,
+        openingHoursText: r.opening_hours_text ? String(r.opening_hours_text) : null,
+        publicContactPhone: r.public_contact_phone ? String(r.public_contact_phone) : null,
+      },
+    }));
+  }
+
+  async reviewProfileRequest(
+    admin: AuthUser,
+    requestId: string,
+    input: ReviewProfileRequestInput,
+    meta?: { ip?: string; requestId?: string },
+  ) {
+    return this.db.withTransaction(async (conn) => {
+      const [rows] = await conn.query<RowDataPacket[]>(
+        `SELECT mpr.*, m.owner_user_id, m.business_name AS current_business_name
+         FROM merchant_profile_requests mpr
+         JOIN merchants m ON m.id = mpr.merchant_id
+         WHERE mpr.id = ?
+         LIMIT 1
+         FOR UPDATE`,
+        [requestId],
+      );
+      const reqRow = rows[0];
+      if (!reqRow) {
+        throw Errors.notFound('PROFILE_REQUEST_NOT_FOUND', 'Store profile request not found');
+      }
+      if (String(reqRow.status) !== 'PENDING') {
+        throw Errors.conflict(
+          'PROFILE_REQUEST_ALREADY_REVIEWED',
+          `This request was already ${String(reqRow.status).toLowerCase()}`,
+        );
+      }
+
+      const nextStatus = input.action === 'APPROVE' ? 'APPROVED' : 'REJECTED';
+      const notes =
+        input.notes?.trim() ||
+        (input.action === 'APPROVE'
+          ? 'Storefront profile changes approved and published.'
+          : 'Storefront profile changes rejected.');
+
+      if (input.action === 'APPROVE') {
+        await conn.execute(
+          `UPDATE merchants
+           SET business_name = COALESCE(?, business_name),
+               public_description = COALESCE(?, public_description),
+               logo_url = COALESCE(?, logo_url),
+               cover_image_url = COALESCE(?, cover_image_url),
+               opening_hours_text = COALESCE(?, opening_hours_text),
+               public_contact_phone = COALESCE(?, public_contact_phone)
+           WHERE id = ?`,
+          [
+            reqRow.business_name ?? null,
+            reqRow.public_description ?? null,
+            reqRow.logo_url ?? null,
+            reqRow.cover_image_url ?? null,
+            reqRow.opening_hours_text ?? null,
+            reqRow.public_contact_phone ?? null,
+            reqRow.merchant_id,
+          ],
+        );
+      }
+
+      await conn.execute(
+        `UPDATE merchant_profile_requests
+         SET status = ?, reviewed_by_admin_id = ?, review_notes = ?, reviewed_at = NOW(3)
+         WHERE id = ?`,
+        [nextStatus, admin.id, notes, requestId],
+      );
+
+      await this.notifications.create(
+        {
+          userId: String(reqRow.owner_user_id),
+          type: 'MERCHANT_PROFILE_REQUEST_REVIEWED',
+          title:
+            input.action === 'APPROVE'
+              ? 'Storefront profile changes approved'
+              : 'Storefront profile changes rejected',
+          body: notes,
+          metadata: { requestId, status: nextStatus },
+        },
+        conn,
+      );
+
+      await this.audit.record(
+        {
+          actorUserId: admin.id,
+          actorRole: admin.role,
+          action: `ADMIN_PROFILE_REQUEST_${nextStatus}`,
+          entityType: 'merchant_profile_request',
+          entityId: requestId,
+          after: { merchantId: reqRow.merchant_id, status: nextStatus, notes },
+          ipAddress: meta?.ip,
+          requestId: meta?.requestId,
+        },
+        conn,
+      );
+
+      return { id: requestId, status: nextStatus, reviewNotes: notes };
+    });
   }
 
   async verifyMerchant(
@@ -366,6 +532,7 @@ export class AdminService {
     );
     return rows.map((r) => ({
       id: String(r.id),
+      productId: r.product_id ? String(r.product_id) : null,
       title: String(r.title),
       businessName: String(r.business_name),
       locationName: String(r.location_name),
@@ -383,6 +550,7 @@ export class AdminService {
       batchCode: r.batch_code,
       status: String(r.status),
       moderationReason: r.moderation_reason,
+      archivedAt: r.archived_at ?? null,
       pickupEnd: r.pickup_end,
       createdAt: r.created_at,
     }));
@@ -449,7 +617,10 @@ export class AdminService {
   async listOrders() {
     const rows = await this.db.query<RowDataPacket[]>(
       `SELECT o.*, c.full_name AS customer_name, c.email AS customer_email,
-              m.business_name, ml.name AS location_name
+              m.business_name, ml.name AS location_name,
+              (SELECT GROUP_CONCAT(CONCAT(oi.quantity, 'x ', oi.title_snapshot) SEPARATOR ', ')
+               FROM order_items oi
+               WHERE oi.order_id = o.id) AS items_summary
        FROM orders o
        JOIN users c ON c.id = o.customer_id
        JOIN merchants m ON m.id = o.merchant_id
@@ -472,12 +643,15 @@ export class AdminService {
       customerEmail: String(r.customer_email),
       businessName: String(r.business_name),
       locationName: String(r.location_name),
+      itemsSummary: r.items_summary ? String(r.items_summary) : null,
       foodSubtotalPaise: Number(r.food_subtotal_paise || r.subtotal_paise),
       reservationFeePaise: Number(r.reservation_fee_paise || 0),
       reservationFeeTaxPaise: Number(r.reservation_fee_tax_paise || 0),
       amountCollectedByDezzlrPaise:
         Number(r.reservation_fee_paise || 0) + Number(r.reservation_fee_tax_paise || 0),
       dezzlrReceiptNumber: r.dezzlr_receipt_number,
+      pickupSlotStart: r.pickup_slot_start ?? null,
+      pickupSlotEnd: r.pickup_slot_end ?? null,
       confirmedAt: r.confirmed_at,
       collectedAt: r.collected_at,
       createdAt: r.created_at,

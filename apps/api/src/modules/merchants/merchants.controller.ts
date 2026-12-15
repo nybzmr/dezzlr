@@ -17,7 +17,15 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiConsumes, ApiTags } from '@nestjs/swagger';
 import { Response } from 'express';
 import { z } from 'zod';
-import { createLocationSchema } from '@dezzlr/shared';
+import {
+  createLocationSchema,
+  merchantProfileRequestSchema,
+  MerchantProfileRequestInput,
+  updateLocationSchema,
+  UpdateLocationInput,
+  updateStaffSchema,
+  UpdateStaffInput,
+} from '@dezzlr/shared';
 import { ZodValidationPipe } from '../../common/zod-pipe';
 import { CurrentUser, Roles } from '../auth/auth.decorators';
 import { AuthUser } from '../auth/auth.types';
@@ -129,6 +137,20 @@ export class MerchantsController {
   }
 
   @Roles('MERCHANT_OWNER')
+  @Patch('locations/:locationId')
+  updateLocation(
+    @CurrentUser() user: AuthUser,
+    @Param('locationId') locationId: string,
+    @Body(new ZodValidationPipe(updateLocationSchema)) body: UpdateLocationInput,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.merchantsService.updateLocation(user, locationId, body, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+  }
+
+  @Roles('MERCHANT_OWNER')
   @Patch('locations/:locationId/status')
   toggleLocation(
     @CurrentUser() user: AuthUser,
@@ -146,6 +168,40 @@ export class MerchantsController {
     @Req() req: RequestWithContext,
   ) {
     return this.merchantsService.createStaffMember(user, body, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+  }
+
+  @Roles('MERCHANT_OWNER')
+  @Patch('staff/:staffId')
+  updateStaff(
+    @CurrentUser() user: AuthUser,
+    @Param('staffId') staffId: string,
+    @Body(new ZodValidationPipe(updateStaffSchema)) body: UpdateStaffInput,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.merchantsService.updateStaffMember(user, staffId, body, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+  }
+
+  @Roles('MERCHANT_OWNER')
+  @Get('profile-requests')
+  listProfileRequests(@CurrentUser() user: AuthUser) {
+    return this.merchantsService.listProfileRequests(user);
+  }
+
+  @Roles('MERCHANT_OWNER')
+  @Post('profile-requests')
+  submitProfileRequest(
+    @CurrentUser() user: AuthUser,
+    @Body(new ZodValidationPipe(merchantProfileRequestSchema))
+    body: MerchantProfileRequestInput,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.merchantsService.submitProfileRequest(user, body, {
       ip: req.ip,
       requestId: req.requestId,
     });

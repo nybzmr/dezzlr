@@ -96,12 +96,12 @@ export async function runSeed(config: AppConfig): Promise<void> {
 
     await conn.execute(
       `INSERT INTO merchants
-        (id, owner_user_id, business_name, legal_name, business_type, fssai_license_no, fssai_valid_until, fssai_status, gst_no, contact_phone, verification_status, verification_notes, verified_by_admin_id, verified_at, commission_bps, is_demo_fixture)
+        (id, owner_user_id, business_name, legal_name, business_type, public_description, cover_image_url, opening_hours_text, public_contact_phone, fssai_license_no, fssai_valid_until, fssai_status, gst_no, contact_phone, verification_status, verification_notes, verified_by_admin_id, verified_at, commission_bps, is_demo_fixture)
        VALUES
-        (?, ?, 'Sadar Artisan Bakehouse', 'Sadar Artisan Bakehouse', 'BAKERY', '12724000000001', ?, 'VERIFIED', NULL, '+919800000010', 'VERIFIED', 'FSSAI license verified', ?, ?, 0, 1),
-        (?, ?, 'Civil Lines Brew & Bites', 'Civil Lines Brew & Bites', 'CAFE', '12724000000002', ?, 'VERIFIED', NULL, '+919800000012', 'VERIFIED', 'FSSAI license verified', ?, ?, 0, 1),
-        (?, ?, 'Station Road Homestyle Kitchen', 'Station Road Homestyle Kitchen', 'RESTAURANT', '12724000000003', ?, 'VERIFIED', NULL, '+919800000013', 'VERIFIED', 'FSSAI license verified', ?, ?, 0, 1),
-        (?, ?, 'Gola Road Fresh Basket', 'Gola Road Fresh Basket', 'GROCERY', '12724000000004', ?, 'PENDING', NULL, '+919800000014', 'PENDING', 'Awaiting FSSAI document review', NULL, NULL, 0, 1)`,
+        (?, ?, 'Sadar Artisan Bakehouse', 'Sadar Artisan Bakehouse', 'BAKERY', 'Neighbourhood bakery crafting sourdough loaves, eggless cream cakes, and fresh pastries daily.', '/assets/food-bakery.svg', 'Daily evening pickup · 5:00 pm – 10:00 pm IST', '+919800000010', '12724000000001', ?, 'VERIFIED', NULL, '+919800000010', 'VERIFIED', 'FSSAI license verified', ?, ?, 0, 1),
+        (?, ?, 'Civil Lines Brew & Bites', 'Civil Lines Brew & Bites', 'CAFE', 'Specialty brew counter serving grilled paninis, cold coffee, and evening cafe combos.', '/assets/food-cafe.svg', 'Daily evening pickup · 5:00 pm – 10:00 pm IST', '+919800000012', '12724000000002', ?, 'VERIFIED', NULL, '+919800000012', 'VERIFIED', 'FSSAI license verified', ?, ?, 0, 1),
+        (?, ?, 'Station Road Homestyle Kitchen', 'Station Road Homestyle Kitchen', 'RESTAURANT', 'Warm North Indian thalis and fresh seasonal produce packs cooked cleanly each day.', '/assets/food-meals.svg', 'Daily evening pickup · 5:00 pm – 10:00 pm IST', '+919800000013', '12724000000003', ?, 'VERIFIED', NULL, '+919800000013', 'VERIFIED', 'FSSAI license verified', ?, ?, 0, 1),
+        (?, ?, 'Gola Road Fresh Basket', 'Gola Road Fresh Basket', 'GROCERY', 'Chilled fresh vegetables, fruits, and daily essentials.', '/assets/food-groceries.svg', 'Daily evening pickup · 5:00 pm – 9:30 pm IST', '+919800000014', '12724000000004', ?, 'PENDING', NULL, '+919800000014', 'PENDING', 'Awaiting FSSAI document review', NULL, NULL, 0, 1)`,
       [
         SEED_IDS.bakeryMerchant, SEED_IDS.bakeryOwnerUser, fssaiValidUntil, SEED_IDS.adminUser, verifiedAt,
         SEED_IDS.cafeMerchant, SEED_IDS.cafeOwnerUser, fssaiValidUntil, SEED_IDS.adminUser, verifiedAt,
@@ -135,12 +135,13 @@ export async function runSeed(config: AppConfig): Promise<void> {
       [SEED_IDS.pendingLocation, SEED_IDS.pendingMerchant, 'Gola Road Store', '9, Gola Road Mandi Stretch', 'Gola Road', 'Lakhimpur', '262701', 27.9574, 80.7689, pointWkt(80.7689, 27.9574), '+919800000014', 'Chilled produce counter', 0.0, 0],
     ];
 
+    const defaultSlotsJson = JSON.stringify(['17:00', '18:00', '19:00', '20:00', '20:45', '21:00']);
     for (const loc of locations) {
       await conn.execute(
         `INSERT INTO merchant_locations
-          (id, merchant_id, name, address_line1, neighborhood, city, postal_code, lat, lng, location, phone, pickup_instructions, is_active, avg_rating, review_count)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ST_GeomFromText(?, 4326, 'axis-order=long-lat'), ?, ?, 1, ?, ?)`,
-        loc,
+          (id, merchant_id, name, address_line1, neighborhood, city, postal_code, lat, lng, location, phone, pickup_instructions, pickup_slots_json, is_active, avg_rating, review_count)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ST_GeomFromText(?, 4326, 'axis-order=long-lat'), ?, ?, ?, 1, ?, ?)`,
+        [...loc.slice(0, 12), defaultSlotsJson, ...loc.slice(12)],
       );
     }
 
@@ -155,12 +156,12 @@ export async function runSeed(config: AppConfig): Promise<void> {
       ],
     );
 
-    const pickupStart = new Date(now.getTime() - 15 * 60_000);
-    const pickupEnd = new Date(now.getTime() + 6 * 3600_000);
+    const pickupStart = new Date(now.getTime() + 10 * 60_000);
+    const pickupEnd = new Date(pickupStart.getTime() + 3_600_000);
     const preparedAt = new Date(now.getTime() - 2 * 3600_000);
     const bestBefore = new Date(now.getTime() + 18 * 3600_000);
 
-    const listings = [
+    const listings: Array<Array<string | number | Date | null>> = [
       [
         SEED_IDS.listingSourdough,
         SEED_IDS.bakeryMerchant,
@@ -359,15 +360,39 @@ export async function runSeed(config: AppConfig): Promise<void> {
       ],
     ];
 
-    for (const l of listings) {
+    for (let idx = 0; idx < listings.length; idx++) {
+      const l = listings[idx]!;
+      const productId = `00000000-0000-4000-8000-00000000040${idx + 1}`;
+      await conn.execute(
+        `INSERT INTO products
+          (id, merchant_id, title, description, category, listing_type, dietary_type,
+           portion_label, image_url, allergens_json, dietary_tags_json,
+           storage_instructions, collection_instructions, is_demo_fixture)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        [
+          productId,
+          l[1] ?? null, // merchant_id
+          l[3] ?? null, // title
+          l[4] ?? null, // description
+          l[5] ?? null, // category
+          l[6] ?? null, // listing_type
+          l[21] ?? null, // dietary_type
+          l[25] ?? null, // portion_label
+          l[7] ?? null, // image_url
+          l[19] ?? null, // allergens_json
+          l[20] ?? null, // dietary_tags_json
+          l[22] ?? null, // storage_instructions
+          l[23] ?? null, // collection_instructions
+        ],
+      );
       await conn.execute(
         `INSERT INTO food_listings
-          (id, merchant_id, location_id, title, description, category, listing_type, image_url,
+          (id, merchant_id, product_id, location_id, title, description, category, listing_type, image_url,
            original_price_paise, discounted_price_paise, total_qty, available_qty, reserved_qty, collected_qty,
            max_per_order, pickup_start, pickup_end, prepared_at, best_before,
            allergens_json, dietary_tags_json, dietary_type, storage_instructions, collection_instructions, batch_code, portion_label, status, is_demo_fixture)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 1)`,
-        l,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 1)`,
+        [l[0] ?? null, l[1] ?? null, productId, ...l.slice(2)],
       );
     }
 
@@ -470,11 +495,11 @@ export async function runSeed(config: AppConfig): Promise<void> {
         crypto.randomUUID(),
         sampleOrderId,
         SEED_IDS.listingSourdough,
-        JSON.stringify({ allergens: ['GLUTEN', 'DAIRY'], dietaryTags: ['VEG'], dietaryType: 'VEG', batchCode: 'BATCH-LMP-BK-01' }),
+        JSON.stringify({ allergens: ['GLUTEN', 'DAIRY'], dietaryTags: ['VEG'], dietaryType: 'VEG', batchCode: 'BATCH-LMP-BK-01', imageUrl: '/assets/food-bakery.svg' }),
         crypto.randomUUID(),
         sampleOrder2Id,
         SEED_IDS.listingSourdough,
-        JSON.stringify({ allergens: ['GLUTEN', 'DAIRY'], dietaryTags: ['VEG'], dietaryType: 'VEG', batchCode: 'BATCH-LMP-BK-01' }),
+        JSON.stringify({ allergens: ['GLUTEN', 'DAIRY'], dietaryTags: ['VEG'], dietaryType: 'VEG', batchCode: 'BATCH-LMP-BK-01', imageUrl: '/assets/food-bakery.svg' }),
       ],
     );
 

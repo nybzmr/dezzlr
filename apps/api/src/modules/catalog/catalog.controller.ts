@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Inject, Param, Patch, Post, Req } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Inject, Param, Patch, Post, Query, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import { createListingSchema } from '@dezzlr/shared';
@@ -18,8 +18,13 @@ export class CatalogController {
   ) {}
 
   @Get()
-  list(@CurrentUser() user: AuthUser) {
-    return this.catalogService.listMerchantListings(user);
+  list(
+    @CurrentUser() user: AuthUser,
+    @Query('includeArchived') includeArchived?: string,
+  ) {
+    return this.catalogService.listMerchantListings(user, {
+      includeArchived: includeArchived === 'true',
+    });
   }
 
   @Post()
@@ -78,6 +83,30 @@ export class CatalogController {
     @Req() req: RequestWithContext,
   ) {
     return this.catalogService.changeStatus(user, id, 'WITHDRAWN', {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+  }
+
+  @Post(':id/archive')
+  archive(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.catalogService.archiveListing(user, id, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+  }
+
+  @Delete(':id')
+  archiveViaDelete(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.catalogService.archiveListing(user, id, {
       ip: req.ip,
       requestId: req.requestId,
     });

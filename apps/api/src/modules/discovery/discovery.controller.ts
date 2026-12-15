@@ -22,6 +22,21 @@ export class DiscoveryController {
     @Inject(DiscoveryService) private readonly discovery: DiscoveryService,
   ) {}
 
+  @Get('stores')
+  searchStores(
+    @Query(new ZodValidationPipe(discoveryQuerySchema)) query: DiscoveryQuery,
+  ) {
+    return this.discovery.searchStores(query);
+  }
+
+  @Get('stores/:locationId')
+  getStorefront(
+    @Param('locationId') locationId: string,
+    @Query(new ZodValidationPipe(discoveryQuerySchema)) query: DiscoveryQuery,
+  ) {
+    return this.discovery.getStorefrontDetail(locationId, query);
+  }
+
   @Get('listings')
   searchListings(
     @Query(new ZodValidationPipe(discoveryQuerySchema)) query: DiscoveryQuery,

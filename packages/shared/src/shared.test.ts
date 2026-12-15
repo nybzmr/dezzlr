@@ -9,9 +9,11 @@ import {
   confirmQrCollectionSchema,
   createListingSchema,
   createOrderDisputeSchema,
+  createProductSchema,
   createWebSessionCoordinator,
   DEFAULT_RESERVATION_FEE_CONFIG,
   evaluateDisputeEligibility,
+  FIXED_PICKUP_SLOT_MS,
   googleSignInSchema,
   isTerminalOrderStatus,
   LISTING_TYPES,
@@ -26,8 +28,12 @@ import {
   sellerNoShowDecisionSchema,
   SETTLEMENT_CALCULATION_OUTCOMES,
   SettlementCalculationOutcome,
+  updateListingSchema,
   updatePlatformSettingsSchema,
+  updateProductSchema,
   updateProfileSchema,
+  validateFoodSafetyConsistency,
+  validatePickupSlot,
   verifyPasswordOtpSchema,
   verifyPhoneOtpSchema,
   changePasswordSchema,
@@ -47,6 +53,14 @@ import {
   formatAllergenLabel,
   formatListingStatusLabel,
   formatJobStatusLabel,
+  formatListingCategoryLabel,
+  formatMaskedPayoutDestination,
+  formatProfileRequestStatusLabel,
+  buildIstPickupSlotsForDate,
+  getIstDateKey,
+  imageUrlSchema,
+  merchantProfileRequestSchema,
+  maskUpiVpa,
 } from './index';
 
 test('calculateReservationFee enforces 5% rounded to nearest rupee clamped [₹5, ₹15]', () => {
@@ -531,7 +545,7 @@ test('dietaryType enforces non-negotiable VEG / EGG / NON_VEG rules and eliminat
     discountedPricePaise: 16000,
     totalQty: 5,
     pickupStart: new Date(now + 1800_000).toISOString(),
-    pickupEnd: new Date(now + 7200_000).toISOString(),
+    pickupEnd: new Date(now + 5400_000).toISOString(),
     preparedAt: new Date(now - 3600_000).toISOString(),
     bestBefore: new Date(now + 10800_000).toISOString(),
     storageInstructions: 'Keep refrigerated at 4°C',
@@ -808,4 +822,179 @@ test('shared IST date, price, and sentence-case label formatters work consistent
   assert.equal(formatListingStatusLabel('ACTIVE'), 'Live');
   assert.equal(formatJobStatusLabel('DEAD_LETTER'), 'Needs manual retry');
   assert.equal(formatSentenceCase('FSSAI_LICENSE_VERIFIED'), 'FSSAI license verified');
+});
+
+test('fixed 1-hour future pickup slots, reusable product schemas, and food-safety rules hold', () => {
+  const now = Date.now();
+  const baseStart = new Date(now + 15 * 60_000);
+  // Simulate an 8:45-9:45 PM style 1-hour future window (60 min exact)
+  const slotStart = new Date(baseStart.getTime());
+  slotStart.setMinutes(45, 0, 0);
+  if (slotStart.getTime() <= now) {
+    slotStart.setHours(slotStart.getHours() + 1);
+  }
+  const slotEnd = new Date(slotStart.getTime() + FIXED_PICKUP_SLOT_MS);
+
+  assert.equal(
+    validatePickupSlot(slotStart, slotEnd, { nowMs: now, requireFuture: true }).length,
+    0,
+  );
+  // 30-min and 90-min windows fail
+  assert.equal(
+    validatePickupSlot(slotStart, new Date(slotStart.getTime() + 1800_000), { nowMs: now }).length > 0,
+    true,
+  );
+  assert.equal(
+    validatePickupSlot(slotStart, new Date(slotStart.getTime() + 5400_000), { nowMs: now }).length > 0,
+    true,
+  );
+  // Past start fails
+  const pastStart = new Date(now - 60_000);
+  assert.equal(
+    validatePickupSlot(pastStart, new Date(pastStart.getTime() + FIXED_PICKUP_SLOT_MS), { nowMs: now }).length > 0,
+    true,
+  );
+
+  // Reusable Product creation
+  assert.equal(
+    createProductSchema.safeParse({
+      title: 'Sourdough Loaf (400g)',
+      description: 'Slow-fermented country sourdough baked fresh every morning',
+      category: 'BAKERY',
+      listingType: 'ITEM',
+      dietaryType: 'VEG',
+      portionLabel: '1 loaf · 400g',
+      imageUrl: '/assets/food-bakery.svg',
+      allergens: ['GLUTEN'],
+      dietaryTags: ['VEGAN', 'DAIRY_FREE'],
+      storageInstructions: 'Keep in paper bag at room temperature',
+      collectionInstructions: 'Ask at bakery desk',
+    }).success,
+    true,
+  );
+
+  // Creating a day's Listing referencing productId requires only slot, qty, pricing, timestamps
+  assert.equal(
+    createListingSchema.safeParse({
+      productId: '11111111-1111-4111-8111-111111111111',
+      locationId: '22222222-2222-4222-8222-222222222222',
+      originalPricePaise: 24000,
+      discountedPricePaise: 12000,
+      totalQty: 6,
+      pickupStart: slotStart.toISOString(),
+      pickupEnd: slotEnd.toISOString(),
+      preparedAt: new Date(now - 3600_000).toISOString(),
+      bestBefore: new Date(slotEnd.getTime() + 3600_000).toISOString(),
+    }).success,
+    true,
+  );
+
+  // Omitting productId without inline details fails
+  assert.equal(
+    createListingSchema.safeParse({
+      locationId: '22222222-2222-4222-8222-222222222222',
+      originalPricePaise: 24000,
+      discountedPricePaise: 12000,
+      totalQty: 6,
+      pickupStart: slotStart.toISOString(),
+      pickupEnd: slotEnd.toISOString(),
+      preparedAt: new Date(now - 3600_000).toISOString(),
+      bestBefore: new Date(slotEnd.getTime() + 3600_000).toISOString(),
+    }).success,
+    false,
+  );
+
+  // Allergen NONE excludes others & contradicts EGG
+  assert.equal(
+    validateFoodSafetyConsistency({ dietaryType: 'VEG', allergens: ['NONE', 'DAIRY'], dietaryTags: ['VEG'] }).length > 0,
+    true,
+  );
+  assert.equal(
+    validateFoodSafetyConsistency({ dietaryType: 'EGG', allergens: ['NONE'], dietaryTags: ['EGG'] }).length > 0,
+    true,
+  );
+
+  // Food type & dietary tag contradictions
+  assert.equal(
+    validateFoodSafetyConsistency({ dietaryType: 'EGG', allergens: ['EGGS'], dietaryTags: ['VEG'] }).length > 0,
+    true,
+  );
+  assert.equal(
+    validateFoodSafetyConsistency({ dietaryType: 'VEG', allergens: ['FISH'], dietaryTags: ['VEG'] }).length > 0,
+    true,
+  );
+  assert.equal(
+    validateFoodSafetyConsistency({ dietaryType: 'VEG', allergens: ['DAIRY'], dietaryTags: ['VEGAN'] }).length > 0,
+    true,
+  );
+  assert.equal(
+    validateFoodSafetyConsistency({ dietaryType: 'VEG', allergens: ['DAIRY'], dietaryTags: ['DAIRY_FREE'] }).length > 0,
+    true,
+  );
+  assert.equal(
+    validateFoodSafetyConsistency({ dietaryType: 'VEG', allergens: ['GLUTEN'], dietaryTags: ['GLUTEN_FREE'] }).length > 0,
+    true,
+  );
+  assert.equal(
+    validateFoodSafetyConsistency({ dietaryType: 'NON_VEG', allergens: ['FISH'], dietaryTags: ['VEGAN'] }).length > 0,
+    true,
+  );
+  assert.equal(
+    updateProductSchema.safeParse({ allergens: ['NONE', 'SOY'] }).success,
+    false,
+  );
+  assert.equal(
+    updateListingSchema.safeParse({
+      pickupStart: slotStart.toISOString(),
+      pickupEnd: new Date(slotStart.getTime() + 5400_000).toISOString(),
+    }).success,
+    false,
+  );
+});
+
+test('IST pickup slot builder, media URL schema, profile requests, and masked destinations work cleanly', () => {
+  // 8:45 pm - 9:45 pm IST on 14 Dec 2026
+  const refNowMs = Date.parse('2026-12-14T14:30:00.000Z'); // 8:00 pm IST
+  assert.equal(getIstDateKey(0, refNowMs), '2026-12-14');
+  assert.equal(getIstDateKey(1, refNowMs), '2026-12-15');
+
+  const slots = buildIstPickupSlotsForDate('2026-12-14', ['19:00', '20:45'], refNowMs);
+  assert.equal(slots.length, 2);
+  assert.equal(slots[0]!.label, '7:00 pm – 8:00 pm IST');
+  assert.equal(slots[0]!.isFuture, false);
+  assert.equal(slots[1]!.label, '8:45 pm – 9:45 pm IST');
+  assert.equal(slots[1]!.isFuture, true);
+  assert.equal(
+    validatePickupSlot(slots[1]!.pickupStart, slots[1]!.pickupEnd, { nowMs: refNowMs }).length,
+    0,
+  );
+
+  assert.equal(imageUrlSchema.safeParse('/api/v1/media/abc-123').success, true);
+  assert.equal(formatListingCategoryLabel('CAFE'), 'Cafe');
+  assert.equal(formatListingCategoryLabel('GROCERIES'), 'Groceries');
+  assert.equal(formatListingCategoryLabel('DESSERTS'), 'Desserts');
+  assert.equal(formatProfileRequestStatusLabel('PENDING'), 'Pending review');
+  assert.equal(maskUpiVpa('6387662960@ptsbi'), '63****60@ptsbi');
+  assert.equal(
+    formatMaskedPayoutDestination({ method: 'BANK', bankIfsc: 'SBIN0001234', bankAccountLast4: '7890' }),
+    'SBIN0001234 / ****7890',
+  );
+
+  assert.equal(merchantProfileRequestSchema.safeParse({}).success, false);
+  assert.equal(
+    merchantProfileRequestSchema.safeParse({
+      businessName: 'Sadar Bakehouse',
+      publicDescription: 'Fresh artisan bakery goods baked daily in Lakhimpur.',
+    }).success,
+    true,
+  );
+  assert.equal(
+    updateProfileSchema.safeParse({
+      preferredAddress: 'Shop 14, Sadar Bazar',
+      preferredCity: 'Lakhimpur',
+      preferredLat: 27.9462,
+      preferredLng: 80.7787,
+    }).success,
+    true,
+  );
 });

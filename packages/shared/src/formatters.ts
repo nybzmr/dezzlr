@@ -260,6 +260,9 @@ const LISTING_STATUS_LABELS: Record<string, string> = {
 const LISTING_CATEGORY_LABELS: Record<string, string> = {
   BAKERY: 'Bakery',
   MEALS: 'Meals',
+  CAFE: 'Cafe',
+  GROCERIES: 'Groceries',
+  DESSERTS: 'Desserts',
   SWEETS: 'Sweets',
   DAIRY: 'Dairy',
   PRODUCE: 'Produce',
@@ -487,6 +490,39 @@ const STAFF_ROLE_LABELS: Record<string, string> = {
   MERCHANT: 'Partner',
 };
 
+const PROFILE_REQUEST_STATUS_LABELS: Record<string, string> = {
+  PENDING: 'Pending review',
+  APPROVED: 'Approved',
+  REJECTED: 'Rejected',
+};
+
+export function maskUpiVpa(vpa: string | null | undefined): string {
+  if (!vpa) return '—';
+  const trimmed = vpa.trim();
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx <= 0) return '****';
+  const user = trimmed.slice(0, atIdx);
+  const handle = trimmed.slice(atIdx);
+  if (user.length <= 2) return `${user[0] ?? '*'}*${handle}`;
+  if (user.length <= 4) return `${user.slice(0, 1)}**${user.slice(-1)}${handle}`;
+  return `${user.slice(0, 2)}****${user.slice(-2)}${handle}`;
+}
+
+export function formatMaskedPayoutDestination(input: {
+  method?: string | null;
+  upiVpa?: string | null;
+  bankIfsc?: string | null;
+  bankAccountLast4?: string | null;
+}): string {
+  if (input.method === 'UPI' || input.upiVpa) {
+    return input.upiVpa ? `UPI · ${maskUpiVpa(input.upiVpa)}` : 'UPI';
+  }
+  if (input.bankIfsc || input.bankAccountLast4) {
+    return `${input.bankIfsc ?? 'Bank'} / ****${input.bankAccountLast4 ?? '****'}`;
+  }
+  return 'Not configured';
+}
+
 export const formatOrderStatusLabel = (v: string | null | undefined, fallback = '—'): string =>
   lookupLabel(ORDER_STATUS_LABELS, v, fallback);
 
@@ -573,3 +609,6 @@ export const formatIncidentStatusLabel = (v: string | null | undefined, fallback
 
 export const formatStaffRoleLabel = (v: string | null | undefined, fallback = '—'): string =>
   lookupLabel(STAFF_ROLE_LABELS, v, fallback);
+
+export const formatProfileRequestStatusLabel = (v: string | null | undefined, fallback = '—'): string =>
+  lookupLabel(PROFILE_REQUEST_STATUS_LABELS, v, fallback);

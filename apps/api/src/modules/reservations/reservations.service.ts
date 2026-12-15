@@ -176,6 +176,12 @@ export class ReservationsService {
               'All items in a reservation must belong to the same merchant pickup location',
             );
           }
+          if (listing.archived_at) {
+            throw Errors.conflict(
+              'LISTING_ARCHIVED',
+              `Listing "${listing.title}" is archived and no longer available`,
+            );
+          }
           if (listing.status !== 'ACTIVE') {
             throw Errors.conflict(
               'LISTING_UNAVAILABLE',
@@ -246,6 +252,9 @@ export class ReservationsService {
               dietaryType: String(listing.dietary_type || 'VEG'),
               listingType: String(listing.listing_type || 'ITEM'),
               portionLabel: listing.portion_label ? String(listing.portion_label) : null,
+              imageUrl: listing.image_url ? String(listing.image_url) : null,
+              pickupStart: listing.pickup_start,
+              pickupEnd: listing.pickup_end,
               storageInstructions: listing.storage_instructions,
               collectionInstructions: listing.collection_instructions,
               batchCode: listing.batch_code ?? null,
@@ -1025,8 +1034,9 @@ export class ReservationsService {
     includeQrForCustomer: boolean,
   ) {
     const status = String(o.status) as OrderStatus;
-    const maxPickupEndMs =
-      items.length > 0
+    const maxPickupEndMs = o.pickup_slot_end
+      ? new Date(o.pickup_slot_end).getTime()
+      : items.length > 0
         ? Math.max(...items.map((i) => new Date(i.pickup_end).getTime()))
         : Date.now() + 3600_000;
 
@@ -1204,7 +1214,7 @@ export class ReservationsService {
           id: String(i.id),
           listingId: String(i.listing_id),
           title: String(i.title_snapshot),
-          imageUrl: i.image_url ? String(i.image_url) : null,
+          imageUrl: (foodSafety?.imageUrl ?? (i.image_url ? String(i.image_url) : null)) as string | null,
           dietaryType: String(foodSafety?.dietaryType ?? i.dietary_type ?? 'VEG'),
           listingType: String(foodSafety?.listingType ?? i.listing_type ?? 'ITEM'),
           portionLabel: (foodSafety?.portionLabel ?? i.portion_label ?? null) as string | null,
@@ -1212,8 +1222,8 @@ export class ReservationsService {
           unitDiscountedPricePaise: Number(i.unit_discounted_price_paise),
           quantity: Number(i.quantity),
           lineTotalPaise: Number(i.line_total_paise),
-          pickupStart: i.pickup_start,
-          pickupEnd: i.pickup_end,
+          pickupStart: foodSafety?.pickupStart ?? o.pickup_slot_start ?? i.pickup_start,
+          pickupEnd: foodSafety?.pickupEnd ?? o.pickup_slot_end ?? i.pickup_end,
           foodSafety,
         };
       }),

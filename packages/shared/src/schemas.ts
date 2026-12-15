@@ -211,25 +211,336 @@ export const createLocationSchema = z.object({
   pickupInstructions: z.string().trim().min(5).max(300),
 });
 
+export const FIXED_PICKUP_SLOT_MINUTES = 60;
+export const FIXED_PICKUP_SLOT_MS = FIXED_PICKUP_SLOT_MINUTES * 60 * 1000;
+
+export const imageUrlSchema = z
+  .string()
+  .trim()
+  .min(5)
+  .max(500)
+  .refine(
+    (v) =>
+      v.startsWith('/assets/') ||
+      v.startsWith('/api/v1/media/') ||
+      /^https?:\/\//.test(v),
+    {
+      message: 'imageUrl must be an http(s) URL, /assets/ path, or /api/v1/media/ path',
+    },
+  );
+
+export const slotStartTimeSchema = z
+  .string()
+  .trim()
+  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Slot start time must be HH:MM (24-hour IST)');
+
+export const DEFAULT_STORE_PICKUP_SLOTS = [
+  '17:00',
+  '18:00',
+  '19:00',
+  '20:00',
+  '20:45',
+  '21:00',
+] as const;
+
+const IST_OFFSET_MS = 330 * 60 * 1000;
+
+export function getIstDateKey(offsetDays = 0, nowMs = Date.now()): string {
+  const istDate = new Date(nowMs + IST_OFFSET_MS + offsetDays * 86_400_000);
+  const y = istDate.getUTCFullYear();
+  const m = String(istDate.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(istDate.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export interface GeneratedIstPickupSlot {
+  startTime: string;
+  pickupStart: string;
+  pickupEnd: string;
+  label: string;
+  isFuture: boolean;
+}
+
+function format12hClockFromMinutes(totalMinutes: number): string {
+  const normalized = ((totalMinutes % 1440) + 1440) % 1440;
+  const h24 = Math.floor(normalized / 60);
+  const mins = normalized % 60;
+  const suffix = h24 >= 12 ? 'pm' : 'am';
+  const h12 = h24 % 12 || 12;
+  return `${h12}:${String(mins).padStart(2, '0')} ${suffix}`;
+}
+
+export function formatSlotTimeRangeLabel(startTime: string): string {
+  const [hh, mm] = startTime.split(':').map(Number);
+  if (hh === undefined || mm === undefined || !Number.isFinite(hh) || !Number.isFinite(mm)) {
+    return startTime;
+  }
+  const startMins = hh * 60 + mm;
+  const endMins = startMins + FIXED_PICKUP_SLOT_MINUTES;
+  return `${format12hClockFromMinutes(startMins)} – ${format12hClockFromMinutes(endMins)} IST`;
+}
+
+export function buildIstPickupSlotsForDate(
+  istDateStr: string,
+  startTimes: readonly string[] = DEFAULT_STORE_PICKUP_SLOTS,
+  nowMs = Date.now(),
+): GeneratedIstPickupSlot[] {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(istDateStr.trim());
+  if (!match) return [];
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const baseUtcMidnight = Date.UTC(year, month - 1, day, 0, 0, 0, 0) - IST_OFFSET_MS;
+
+  const uniqueTimes = [...new Set(startTimes)]
+    .filter((t) => slotStartTimeSchema.safeParse(t).success)
+    .sort();
+
+  return uniqueTimes.map((startTime) => {
+    const [hh, mm] = startTime.split(':').map(Number);
+    const startMs = baseUtcMidnight + (hh! * 60 + mm!) * 60_000;
+    const endMs = startMs + FIXED_PICKUP_SLOT_MS;
+    return {
+      startTime,
+      pickupStart: new Date(startMs).toISOString(),
+      pickupEnd: new Date(endMs).toISOString(),
+      label: formatSlotTimeRangeLabel(startTime),
+      isFuture: startMs > nowMs,
+    };
+  });
+}
+
+export interface SlotValidationIssue {
+  path: 'pickupStart' | 'pickupEnd';
+  message: string;
+}
+
+export function validatePickupSlot(
+  pickupStart: Date | string | number,
+  pickupEnd: Date | string | number,
+  options?: { nowMs?: number; requireFuture?: boolean },
+): SlotValidationIssue[] {
+  const startMs =
+    pickupStart instanceof Date
+      ? pickupStart.getTime()
+      : typeof pickupStart === 'number'
+        ? pickupStart
+        : Date.parse(pickupStart);
+  const endMs =
+    pickupEnd instanceof Date
+      ? pickupEnd.getTime()
+      : typeof pickupEnd === 'number'
+        ? pickupEnd
+        : Date.parse(pickupEnd);
+  const issues: SlotValidationIssue[] = [];
+
+  if (!Number.isFinite(startMs)) {
+    issues.push({ path: 'pickupStart', message: 'Invalid pickupStart timestamp' });
+  }
+  if (!Number.isFinite(endMs)) {
+    issues.push({ path: 'pickupEnd', message: 'Invalid pickupEnd timestamp' });
+  }
+  if (issues.length > 0) return issues;
+
+  if ((options?.requireFuture ?? true) && startMs <= (options?.nowMs ?? Date.now())) {
+    issues.push({
+      path: 'pickupStart',
+      message: 'Pickup slot start time must be in the future',
+    });
+  }
+  if (endMs <= startMs) {
+    issues.push({
+      path: 'pickupEnd',
+      message: 'pickupEnd must be after pickupStart',
+    });
+  } else if (endMs - startMs !== FIXED_PICKUP_SLOT_MS) {
+    issues.push({
+      path: 'pickupEnd',
+      message: `Pickup slot must be a fixed ${FIXED_PICKUP_SLOT_MINUTES}-minute (1-hour) window`,
+    });
+  }
+  return issues;
+}
+
+export interface FoodSafetyIssue {
+  path: 'dietaryType' | 'allergens' | 'dietaryTags';
+  message: string;
+}
+
+export function validateFoodSafetyConsistency(input: {
+  dietaryType?: DietaryType;
+  allergens?: Allergen[];
+  dietaryTags?: DietaryTag[];
+}): FoodSafetyIssue[] {
+  const issues: FoodSafetyIssue[] = [];
+  const allergens = input.allergens ?? [];
+  const dietaryTags = input.dietaryTags ?? [];
+
+  if (allergens.includes('NONE') && allergens.length > 1) {
+    issues.push({
+      path: 'allergens',
+      message: 'NONE cannot be combined with specific allergens',
+    });
+  }
+
+  const hasVegLikeTag =
+    dietaryTags.includes('VEG') ||
+    dietaryTags.includes('VEGAN') ||
+    dietaryTags.includes('JAIN');
+  const hasEggTag = dietaryTags.includes('EGG');
+  const hasNonVegTag = dietaryTags.includes('NON_VEG');
+  const hasFishOrShellfish =
+    allergens.includes('FISH') || allergens.includes('SHELLFISH');
+  const hasDairy = allergens.includes('DAIRY');
+  const hasGluten = allergens.includes('GLUTEN');
+  const hasEggs = allergens.includes('EGGS');
+  const hasNoneAllergen = allergens.includes('NONE');
+
+  if (input.dietaryType === 'VEG') {
+    if (hasEggs) {
+      issues.push({
+        path: 'dietaryType',
+        message:
+          'Pure Veg (Eggless) items cannot include EGGS allergen; select EGG (Contains Egg) instead',
+      });
+    }
+    if (hasFishOrShellfish) {
+      issues.push({
+        path: 'dietaryType',
+        message:
+          'Pure Veg (Eggless) items cannot include FISH or SHELLFISH allergens; select NON_VEG instead',
+      });
+    }
+    if (hasNonVegTag || hasEggTag) {
+      issues.push({
+        path: 'dietaryType',
+        message: 'Pure Veg (Eggless) items cannot carry EGG or NON_VEG dietary tags',
+      });
+    }
+  } else if (input.dietaryType === 'EGG') {
+    if (hasVegLikeTag || hasNonVegTag) {
+      issues.push({
+        path: 'dietaryType',
+        message: 'Contains Egg items cannot carry VEG, VEGAN, JAIN, or NON_VEG tags',
+      });
+    }
+    if (hasFishOrShellfish) {
+      issues.push({
+        path: 'dietaryType',
+        message:
+          'Contains Egg items cannot include FISH or SHELLFISH allergens; select NON_VEG instead',
+      });
+    }
+    if (hasNoneAllergen) {
+      issues.push({
+        path: 'allergens',
+        message: 'Contains Egg items must declare EGGS and cannot select NONE allergen',
+      });
+    }
+  } else if (input.dietaryType === 'NON_VEG') {
+    if (hasVegLikeTag || hasEggTag) {
+      issues.push({
+        path: 'dietaryType',
+        message: 'Non-Veg items cannot carry VEG, EGG, VEGAN, or JAIN tags',
+      });
+    }
+  } else {
+    if (
+      (hasVegLikeTag && (hasEggTag || hasNonVegTag)) ||
+      (hasEggTag && hasNonVegTag)
+    ) {
+      issues.push({
+        path: 'dietaryTags',
+        message: 'Dietary tags cannot mix VEG/VEGAN/JAIN, EGG, and NON_VEG',
+      });
+    }
+    if (hasVegLikeTag && hasEggs) {
+      issues.push({
+        path: 'allergens',
+        message: 'VEG, VEGAN, and JAIN dietary tags cannot include EGGS allergen',
+      });
+    }
+    if (hasVegLikeTag && hasFishOrShellfish) {
+      issues.push({
+        path: 'allergens',
+        message: 'VEG, VEGAN, and JAIN dietary tags cannot include FISH or SHELLFISH allergens',
+      });
+    }
+    if (hasEggTag && hasFishOrShellfish) {
+      issues.push({
+        path: 'allergens',
+        message: 'EGG dietary tag cannot include FISH or SHELLFISH allergens',
+      });
+    }
+    if (hasEggTag && hasNoneAllergen) {
+      issues.push({
+        path: 'allergens',
+        message: 'EGG dietary tag cannot be paired with NONE allergen',
+      });
+    }
+  }
+
+  if (
+    dietaryTags.includes('VEGAN') &&
+    (hasDairy || hasEggs || hasFishOrShellfish)
+  ) {
+    issues.push({
+      path: 'dietaryTags',
+      message: 'VEGAN dietary tag cannot include DAIRY, EGGS, FISH, or SHELLFISH allergens',
+    });
+  }
+  if (dietaryTags.includes('DAIRY_FREE') && hasDairy) {
+    issues.push({
+      path: 'dietaryTags',
+      message: 'DAIRY_FREE dietary tag cannot include DAIRY allergen',
+    });
+  }
+  if (dietaryTags.includes('GLUTEN_FREE') && hasGluten) {
+    issues.push({
+      path: 'dietaryTags',
+      message: 'GLUTEN_FREE dietary tag cannot include GLUTEN allergen',
+    });
+  }
+
+  return issues;
+}
+
+function addFoodSafetyIssues(
+  input: {
+    dietaryType?: DietaryType;
+    allergens?: Allergen[];
+    dietaryTags?: DietaryTag[];
+  },
+  ctx: z.RefinementCtx,
+): void {
+  for (const issue of validateFoodSafetyConsistency(input)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: [issue.path],
+      message: issue.message,
+    });
+  }
+}
+
 export function resolveListingDietary(input: {
   dietaryType?: DietaryType;
-  allergens: Allergen[];
-  dietaryTags: DietaryTag[];
+  allergens?: Allergen[];
+  dietaryTags?: DietaryTag[];
 }): {
   dietaryType: DietaryType;
   allergens: Allergen[];
   dietaryTags: DietaryTag[];
 } {
+  let allergens = [...new Set(input.allergens ?? [])];
+  let dietaryTags = [...new Set(input.dietaryTags ?? [])];
+
   const dietaryType: DietaryType =
     input.dietaryType ??
-    (input.dietaryTags.includes('NON_VEG')
+    (dietaryTags.includes('NON_VEG')
       ? 'NON_VEG'
-      : input.dietaryTags.includes('EGG') || input.allergens.includes('EGGS')
+      : dietaryTags.includes('EGG') || allergens.includes('EGGS')
         ? 'EGG'
         : 'VEG');
-
-  let allergens = [...new Set(input.allergens)];
-  let dietaryTags = [...new Set(input.dietaryTags)];
 
   if (dietaryType === 'EGG') {
     allergens = allergens.filter((a) => a !== 'NONE');
@@ -262,7 +573,60 @@ export const updateProfileSchema = z.object({
   dietPreference: z.enum(USER_DIET_PREFERENCES).optional(),
   preferredCity: z.string().trim().min(2).max(80).nullable().optional(),
   preferredLocalityId: z.string().trim().min(2).max(64).nullable().optional(),
+  preferredAddress: z.string().trim().min(2).max(240).nullable().optional(),
+  preferredLat: z.number().min(-90).max(90).nullable().optional(),
+  preferredLng: z.number().min(-180).max(180).nullable().optional(),
   notificationsEnabled: z.boolean().optional(),
+});
+
+export const updateLocationSchema = z.object({
+  name: z.string().trim().min(2).max(120).optional(),
+  addressLine1: z.string().trim().min(4).max(240).optional(),
+  neighborhood: z.string().trim().min(2).max(100).optional(),
+  city: z.string().trim().min(2).max(80).optional(),
+  postalCode: z.string().trim().min(4).max(16).optional(),
+  lat: z.number().min(-90).max(90).optional(),
+  lng: z.number().min(-180).max(180).optional(),
+  phone: z.string().trim().min(8).max(20).nullable().optional(),
+  pickupInstructions: z.string().trim().min(5).max(300).optional(),
+  pickupSlots: z.array(slotStartTimeSchema).min(1).max(16).optional(),
+  isActive: z.boolean().optional(),
+});
+
+export const updateStaffSchema = z.object({
+  staffRole: z.enum(['MANAGER', 'COUNTER_STAFF']).optional(),
+  locationId: z.string().uuid().nullable().optional(),
+  isActive: z.boolean().optional(),
+});
+
+export const merchantProfileRequestSchema = z
+  .object({
+    businessName: z.string().trim().min(2).max(160).optional(),
+    publicDescription: z.string().trim().min(10).max(1000).optional(),
+    logoUrl: imageUrlSchema.nullable().optional(),
+    coverImageUrl: imageUrlSchema.nullable().optional(),
+    openingHoursText: z.string().trim().min(3).max(200).nullable().optional(),
+    publicContactPhone: z.string().trim().min(8).max(20).nullable().optional(),
+  })
+  .superRefine((v, ctx) => {
+    const hasAny =
+      v.businessName !== undefined ||
+      v.publicDescription !== undefined ||
+      v.logoUrl !== undefined ||
+      v.coverImageUrl !== undefined ||
+      v.openingHoursText !== undefined ||
+      v.publicContactPhone !== undefined;
+    if (!hasAny) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Provide at least one public store profile change to submit',
+      });
+    }
+  });
+
+export const reviewProfileRequestSchema = z.object({
+  action: z.enum(['APPROVE', 'REJECT']),
+  notes: z.string().trim().min(3).max(400).optional(),
 });
 
 export const redeemReferralSchema = z.object({
@@ -274,23 +638,55 @@ export const redeemReferralSchema = z.object({
     .transform((s) => s.toUpperCase()),
 });
 
+const baseProductShape = {
+  title: z.string().trim().min(3).max(140),
+  description: z.string().trim().min(10).max(1000),
+  category: z.enum(LISTING_CATEGORIES),
+  listingType: z.enum(LISTING_TYPES).default('ITEM'),
+  dietaryType: z.enum(DIETARY_TYPES).optional(),
+  portionLabel: z.string().trim().min(2).max(100).optional(),
+  imageUrl: imageUrlSchema,
+  allergens: z.array(z.enum(ALLERGENS)).min(1),
+  dietaryTags: z.array(z.enum(DIETARY_TAGS)).min(1),
+  storageInstructions: z.string().trim().min(5).max(300),
+  collectionInstructions: z.string().trim().min(5).max(300),
+};
+
+export const createProductSchema = z
+  .object(baseProductShape)
+  .superRefine((val, ctx) => {
+    addFoodSafetyIssues(val, ctx);
+  });
+
+export const updateProductSchema = z
+  .object({
+    title: baseProductShape.title.optional(),
+    description: baseProductShape.description.optional(),
+    category: baseProductShape.category.optional(),
+    listingType: z.enum(LISTING_TYPES).optional(),
+    dietaryType: z.enum(DIETARY_TYPES).optional(),
+    portionLabel: z.string().trim().min(2).max(100).nullable().optional(),
+    imageUrl: imageUrlSchema.optional(),
+    allergens: baseProductShape.allergens.optional(),
+    dietaryTags: baseProductShape.dietaryTags.optional(),
+    storageInstructions: baseProductShape.storageInstructions.optional(),
+    collectionInstructions: baseProductShape.collectionInstructions.optional(),
+  })
+  .superRefine((val, ctx) => {
+    addFoodSafetyIssues(val, ctx);
+  });
+
 export const createListingSchema = z
   .object({
+    productId: z.string().uuid().optional(),
     locationId: z.string().uuid(),
-    title: z.string().trim().min(3).max(140),
-    description: z.string().trim().min(10).max(1000),
-    category: z.enum(LISTING_CATEGORIES),
-    listingType: z.enum(LISTING_TYPES).default('ITEM'),
+    title: baseProductShape.title.optional(),
+    description: baseProductShape.description.optional(),
+    category: baseProductShape.category.optional(),
+    listingType: z.enum(LISTING_TYPES).optional(),
     dietaryType: z.enum(DIETARY_TYPES).optional(),
     portionLabel: z.string().trim().min(2).max(100).optional(),
-    imageUrl: z
-      .string()
-      .trim()
-      .min(5)
-      .max(500)
-      .refine((v) => v.startsWith('/assets/') || /^https?:\/\//.test(v), {
-        message: 'imageUrl must be an http(s) URL or /assets/ path',
-      }),
+    imageUrl: imageUrlSchema.optional(),
     originalPricePaise: z.number().int().positive().max(100_000_00),
     discountedPricePaise: z.number().int().positive().max(100_000_00),
     totalQty: z.number().int().min(1).max(1000),
@@ -299,14 +695,35 @@ export const createListingSchema = z
     pickupEnd: z.string().datetime(),
     preparedAt: z.string().datetime(),
     bestBefore: z.string().datetime(),
-    allergens: z.array(z.enum(ALLERGENS)).min(1),
-    dietaryTags: z.array(z.enum(DIETARY_TAGS)).min(1),
-    storageInstructions: z.string().trim().min(5).max(300),
-    collectionInstructions: z.string().trim().min(5).max(300),
+    allergens: baseProductShape.allergens.optional(),
+    dietaryTags: baseProductShape.dietaryTags.optional(),
+    storageInstructions: baseProductShape.storageInstructions.optional(),
+    collectionInstructions: baseProductShape.collectionInstructions.optional(),
     batchCode: z.string().trim().max(80).optional(),
     publishImmediately: z.boolean().default(true),
   })
   .superRefine((val, ctx) => {
+    if (!val.productId) {
+      const requiredInlineFields = [
+        'title',
+        'description',
+        'category',
+        'imageUrl',
+        'allergens',
+        'dietaryTags',
+        'storageInstructions',
+        'collectionInstructions',
+      ] as const;
+      for (const field of requiredInlineFields) {
+        if (val[field] === undefined) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [field],
+            message: `${field} is required when productId is omitted`,
+          });
+        }
+      }
+    }
     if (val.discountedPricePaise >= val.originalPricePaise) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -314,74 +731,85 @@ export const createListingSchema = z
         message: 'Discounted price must be strictly lower than original price',
       });
     }
-    const pStart = Date.parse(val.pickupStart);
-    const pEnd = Date.parse(val.pickupEnd);
-    const bestBefore = Date.parse(val.bestBefore);
-    if (pEnd <= pStart) {
+    for (const slotIssue of validatePickupSlot(val.pickupStart, val.pickupEnd, {
+      requireFuture: true,
+    })) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ['pickupEnd'],
-        message: 'pickupEnd must be after pickupStart',
+        path: [slotIssue.path],
+        message: slotIssue.message,
       });
     }
-    if (bestBefore < pEnd) {
+    const pEnd = Date.parse(val.pickupEnd);
+    const bestBefore = Date.parse(val.bestBefore);
+    if (Number.isFinite(pEnd) && Number.isFinite(bestBefore) && bestBefore < pEnd) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['bestBefore'],
         message: 'bestBefore cannot be earlier than pickupEnd',
       });
     }
-    if (val.allergens.includes('NONE') && val.allergens.length > 1) {
+    addFoodSafetyIssues(val, ctx);
+  });
+
+export const updateListingSchema = z
+  .object({
+    title: baseProductShape.title.optional(),
+    description: baseProductShape.description.optional(),
+    category: baseProductShape.category.optional(),
+    listingType: z.enum(LISTING_TYPES).optional(),
+    dietaryType: z.enum(DIETARY_TYPES).optional(),
+    portionLabel: z.string().trim().min(2).max(100).optional(),
+    imageUrl: imageUrlSchema.optional(),
+    originalPricePaise: z.number().int().positive().max(100_000_00).optional(),
+    discountedPricePaise: z.number().int().positive().max(100_000_00).optional(),
+    totalQty: z.number().int().min(1).max(1000).optional(),
+    maxPerOrder: z.number().int().min(1).max(20).optional(),
+    pickupStart: z.string().datetime().optional(),
+    pickupEnd: z.string().datetime().optional(),
+    preparedAt: z.string().datetime().optional(),
+    bestBefore: z.string().datetime().optional(),
+    allergens: baseProductShape.allergens.optional(),
+    dietaryTags: baseProductShape.dietaryTags.optional(),
+    storageInstructions: baseProductShape.storageInstructions.optional(),
+    collectionInstructions: baseProductShape.collectionInstructions.optional(),
+    batchCode: z.string().trim().max(80).optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (
+      val.originalPricePaise !== undefined &&
+      val.discountedPricePaise !== undefined &&
+      val.discountedPricePaise >= val.originalPricePaise
+    ) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ['allergens'],
-        message: 'NONE cannot be combined with specific allergens',
+        path: ['discountedPricePaise'],
+        message: 'Discounted price must be strictly lower than original price',
       });
     }
-    if (val.dietaryType === 'VEG') {
-      if (val.allergens.includes('EGGS')) {
+    if (val.pickupStart !== undefined && val.pickupEnd !== undefined) {
+      for (const slotIssue of validatePickupSlot(val.pickupStart, val.pickupEnd, {
+        requireFuture: true,
+      })) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ['dietaryType'],
-          message:
-            'Pure Veg (Eggless) items cannot include EGGS allergen; select EGG (Contains Egg) instead',
+          path: [slotIssue.path],
+          message: slotIssue.message,
         });
       }
-      if (val.dietaryTags.includes('NON_VEG') || val.dietaryTags.includes('EGG')) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['dietaryType'],
-          message: 'Pure Veg (Eggless) items cannot carry EGG or NON_VEG dietary tags',
-        });
-      }
-    }
-    if (val.dietaryType === 'EGG') {
-      if (
-        val.dietaryTags.includes('VEGAN') ||
-        val.dietaryTags.includes('JAIN') ||
-        val.dietaryTags.includes('NON_VEG')
-      ) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['dietaryType'],
-          message: 'Contains Egg items cannot carry VEGAN, JAIN, or NON_VEG tags',
-        });
+      if (val.bestBefore !== undefined) {
+        const pEnd = Date.parse(val.pickupEnd);
+        const bestBefore = Date.parse(val.bestBefore);
+        if (Number.isFinite(pEnd) && Number.isFinite(bestBefore) && bestBefore < pEnd) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['bestBefore'],
+            message: 'bestBefore cannot be earlier than pickupEnd',
+          });
+        }
       }
     }
-    if (val.dietaryType === 'NON_VEG') {
-      if (
-        val.dietaryTags.includes('VEG') ||
-        val.dietaryTags.includes('VEGAN') ||
-        val.dietaryTags.includes('JAIN') ||
-        val.dietaryTags.includes('EGG')
-      ) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['dietaryType'],
-          message: 'Non-Veg items cannot carry VEG, EGG, VEGAN, or JAIN tags',
-        });
-      }
-    }
+    addFoodSafetyIssues(val, ctx);
   });
 
 export const createReservationSchema = z.object({
@@ -584,11 +1012,18 @@ export const resolveOrderDisputeSchema = z.object({
 });
 
 export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
+export type UpdateLocationInput = z.infer<typeof updateLocationSchema>;
+export type UpdateStaffInput = z.infer<typeof updateStaffSchema>;
+export type MerchantProfileRequestInput = z.infer<typeof merchantProfileRequestSchema>;
+export type ReviewProfileRequestInput = z.infer<typeof reviewProfileRequestSchema>;
 export type RedeemReferralInput = z.infer<typeof redeemReferralSchema>;
 export type RegisterCustomerInput = z.infer<typeof registerCustomerSchema>;
 export type RegisterMerchantInput = z.infer<typeof registerMerchantSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
+export type CreateProductInput = z.infer<typeof createProductSchema>;
+export type UpdateProductInput = z.infer<typeof updateProductSchema>;
 export type CreateListingInput = z.infer<typeof createListingSchema>;
+export type UpdateListingInput = z.infer<typeof updateListingSchema>;
 export type CreateReservationInput = z.infer<typeof createReservationSchema>;
 export type InspectQrInput = z.infer<typeof inspectQrSchema>;
 export type ConfirmQrCollectionInput = z.infer<typeof confirmQrCollectionSchema>;

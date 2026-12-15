@@ -2,14 +2,33 @@ import crypto from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
-import { DOCUMENT_TYPES } from '@dezzlr/shared';
+import {
+  createLocationSchema,
+  DEFAULT_STORE_PICKUP_SLOTS,
+  DOCUMENT_TYPES,
+  MerchantProfileRequestInput,
+  UpdateLocationInput,
+  UpdateStaffInput,
+} from '@dezzlr/shared';
 import { hashPassword } from '../../common/crypto';
 import { Errors } from '../../common/errors';
 import { PrivateStorageService } from '../../common/storage.service';
 import { DatabaseService, pointWkt } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../auth/auth.types';
-import { createLocationSchema } from '@dezzlr/shared';
+
+function parsePickupSlotsJson(val: unknown): string[] {
+  if (Array.isArray(val)) return val.map(String);
+  if (typeof val === 'string') {
+    try {
+      const parsed = JSON.parse(val);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed.map(String);
+    } catch {
+      return [...DEFAULT_STORE_PICKUP_SLOTS];
+    }
+  }
+  return [...DEFAULT_STORE_PICKUP_SLOTS];
+}
 
 export const createStaffSchema = z.object({
   email: z.string().email().max(190),
@@ -96,7 +115,7 @@ export class MerchantsService {
 
   async getMerchantDashboardProfile(user: AuthUser) {
     const merchantId = await this.resolveMerchantIdForUser(user);
-    const [merchantRows, locations, documents, staff] = await Promise.all([
+    const [merchantRows, locations, documents, staff, profileRequests] = await Promise.all([
       this.db.query<RowDataPacket[]>(
         'SELECT * FROM merchants WHERE id = ? LIMIT 1',
         [merchantId],
@@ -104,7 +123,8 @@ export class MerchantsService {
       this.db.query<RowDataPacket[]>(
         `SELECT id, merchant_id, name, address_line1, neighborhood, city, postal_code,
                 CAST(lat AS DOUBLE) AS lat, CAST(lng AS DOUBLE) AS lng,
-                phone, pickup_instructions, is_active, CAST(avg_rating AS DOUBLE) AS avg_rating, review_count, created_at
+                phone, pickup_instructions, pickup_slots_json, is_active,
+                CAST(avg_rating AS DOUBLE) AS avg_rating, review_count, created_at
          FROM merchant_locations WHERE merchant_id = ? ORDER BY created_at ASC`,
         [merchantId],
       ),
@@ -122,6 +142,13 @@ export class MerchantsService {
          ORDER BY ms.created_at ASC`,
         [merchantId],
       ),
+      this.db.query<RowDataPacket[]>(
+        `SELECT * FROM merchant_profile_requests
+         WHERE merchant_id = ?
+         ORDER BY created_at DESC
+         LIMIT 20`,
+        [merchantId],
+      ),
     ]);
 
     const m = merchantRows[0];
@@ -133,6 +160,11 @@ export class MerchantsService {
         businessName: m.business_name,
         legalName: m.legal_name,
         businessType: m.business_type,
+        publicDescription: m.public_description ?? null,
+        logoUrl: m.logo_url ?? null,
+        coverImageUrl: m.cover_image_url ?? null,
+        openingHoursText: m.opening_hours_text ?? null,
+        publicContactPhone: m.public_contact_phone ?? m.contact_phone ?? null,
         fssaiLicenseNo: m.fssai_license_no,
         fssaiValidUntil: m.fssai_valid_until,
         fssaiStatus: m.fssai_status,
@@ -154,6 +186,7 @@ export class MerchantsService {
         lng: Number(l.lng),
         phone: l.phone,
         pickupInstructions: l.pickup_instructions,
+        pickupSlots: parsePickupSlotsJson(l.pickup_slots_json),
         isActive: Boolean(l.is_active),
         avgRating: Number(l.avg_rating),
         reviewCount: Number(l.review_count),
@@ -181,6 +214,19 @@ export class MerchantsService {
         locationId: s.location_id,
         locationName: s.location_name,
         isActive: Boolean(s.is_active),
+      })),
+      profileRequests: profileRequests.map((pr) => ({
+        id: String(pr.id),
+        businessName: pr.business_name ? String(pr.business_name) : null,
+        publicDescription: pr.public_description ? String(pr.public_description) : null,
+        logoUrl: pr.logo_url ? String(pr.logo_url) : null,
+        coverImageUrl: pr.cover_image_url ? String(pr.cover_image_url) : null,
+        openingHoursText: pr.opening_hours_text ? String(pr.opening_hours_text) : null,
+        publicContactPhone: pr.public_contact_phone ? String(pr.public_contact_phone) : null,
+        status: String(pr.status),
+        reviewNotes: pr.review_notes ? String(pr.review_notes) : null,
+        reviewedAt: pr.reviewed_at ?? null,
+        createdAt: pr.created_at,
       })),
     };
   }
@@ -331,8 +377,8 @@ export class MerchantsService {
     const locationId = crypto.randomUUID();
     await this.db.execute(
       `INSERT INTO merchant_locations
-        (id, merchant_id, name, address_line1, neighborhood, city, postal_code, lat, lng, location, phone, pickup_instructions, is_active)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ST_GeomFromText(?, 4326, 'axis-order=long-lat'), ?, ?, 1)`,
+        (id, merchant_id, name, address_line1, neighborhood, city, postal_code, lat, lng, location, phone, pickup_instructions, pickup_slots_json, is_active)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ST_GeomFromText(?, 4326, 'axis-order=long-lat'), ?, ?, ?, 1)`,
       [
         locationId,
         merchantId,
@@ -346,6 +392,7 @@ export class MerchantsService {
         pointWkt(input.lng, input.lat),
         input.phone ?? null,
         input.pickupInstructions,
+        JSON.stringify([...DEFAULT_STORE_PICKUP_SLOTS]),
       ],
     );
 
@@ -361,6 +408,79 @@ export class MerchantsService {
     });
 
     return { id: locationId };
+  }
+
+  async updateLocation(
+    user: AuthUser,
+    locationId: string,
+    input: UpdateLocationInput,
+    meta?: { ip?: string; requestId?: string },
+  ) {
+    const merchantId = await this.resolveMerchantIdForUser(user);
+    const existing = await this.assertLocationBelongsToMerchant(merchantId, locationId);
+
+    const nextName = input.name ?? String(existing.name);
+    const nextAddress = input.addressLine1 ?? String(existing.address_line1);
+    const nextNeighborhood = input.neighborhood ?? String(existing.neighborhood);
+    const nextCity = input.city ?? String(existing.city);
+    const nextPostal = input.postalCode ?? String(existing.postal_code);
+    const nextLat = input.lat ?? Number(existing.lat);
+    const nextLng = input.lng ?? Number(existing.lng);
+    const nextPhone =
+      input.phone !== undefined
+        ? input.phone
+        : existing.phone
+          ? String(existing.phone)
+          : null;
+    const nextInstructions =
+      input.pickupInstructions ?? String(existing.pickup_instructions);
+    const nextSlots = input.pickupSlots
+      ? [...new Set(input.pickupSlots)].sort()
+      : parsePickupSlotsJson(existing.pickup_slots_json);
+    const nextActive =
+      input.isActive !== undefined ? (input.isActive ? 1 : 0) : Number(existing.is_active);
+
+    await this.db.execute(
+      `UPDATE merchant_locations
+       SET name = ?, address_line1 = ?, neighborhood = ?, city = ?, postal_code = ?,
+           lat = ?, lng = ?, location = ST_GeomFromText(?, 4326, 'axis-order=long-lat'),
+           phone = ?, pickup_instructions = ?, pickup_slots_json = ?, is_active = ?
+       WHERE id = ? AND merchant_id = ?`,
+      [
+        nextName,
+        nextAddress,
+        nextNeighborhood,
+        nextCity,
+        nextPostal,
+        nextLat,
+        nextLng,
+        pointWkt(nextLng, nextLat),
+        nextPhone,
+        nextInstructions,
+        JSON.stringify(nextSlots),
+        nextActive,
+        locationId,
+        merchantId,
+      ],
+    );
+
+    await this.audit.record({
+      actorUserId: user.id,
+      actorRole: user.role,
+      action: 'LOCATION_UPDATED',
+      entityType: 'merchant_location',
+      entityId: locationId,
+      after: { name: nextName, pickupSlots: nextSlots, isActive: Boolean(nextActive) },
+      ipAddress: meta?.ip,
+      requestId: meta?.requestId,
+    });
+
+    return {
+      id: locationId,
+      name: nextName,
+      pickupSlots: nextSlots,
+      isActive: Boolean(nextActive),
+    };
   }
 
   async toggleLocationActive(
@@ -440,6 +560,210 @@ export class MerchantsService {
     return { id: membershipId, userId: staffUserId, email, staffRole: input.staffRole };
   }
 
+  async updateStaffMember(
+    user: AuthUser,
+    staffId: string,
+    input: UpdateStaffInput,
+    meta?: { ip?: string; requestId?: string },
+  ) {
+    const merchantId = await this.resolveMerchantIdForUser(user);
+    const rows = await this.db.query<RowDataPacket[]>(
+      `SELECT ms.*, u.role AS user_role
+       FROM merchant_staff ms
+       JOIN users u ON u.id = ms.user_id
+       WHERE ms.id = ? AND ms.merchant_id = ?
+       LIMIT 1`,
+      [staffId, merchantId],
+    );
+    const existing = rows[0];
+    if (!existing) {
+      throw Errors.notFound('STAFF_NOT_FOUND', 'Staff member not found');
+    }
+    if (String(existing.user_id) === user.id && input.isActive === false) {
+      throw Errors.badRequest(
+        'CANNOT_DEACTIVATE_SELF',
+        'You cannot deactivate your own store owner access',
+      );
+    }
+    if (input.locationId) {
+      await this.assertLocationBelongsToMerchant(merchantId, input.locationId);
+    }
+
+    const nextRole = input.staffRole ?? String(existing.staff_role);
+    const nextLocationId =
+      input.locationId !== undefined
+        ? input.locationId
+        : existing.location_id
+          ? String(existing.location_id)
+          : null;
+    const nextActive =
+      input.isActive !== undefined ? (input.isActive ? 1 : 0) : Number(existing.is_active);
+
+    await this.db.execute(
+      `UPDATE merchant_staff
+       SET staff_role = ?, location_id = ?, is_active = ?
+       WHERE id = ? AND merchant_id = ?`,
+      [nextRole, nextLocationId, nextActive, staffId, merchantId],
+    );
+
+    await this.audit.record({
+      actorUserId: user.id,
+      actorRole: user.role,
+      action: 'MERCHANT_STAFF_UPDATED',
+      entityType: 'merchant_staff',
+      entityId: staffId,
+      after: { staffRole: nextRole, locationId: nextLocationId, isActive: Boolean(nextActive) },
+      ipAddress: meta?.ip,
+      requestId: meta?.requestId,
+    });
+
+    return {
+      id: staffId,
+      staffRole: nextRole,
+      locationId: nextLocationId,
+      isActive: Boolean(nextActive),
+    };
+  }
+
+  async listProfileRequests(user: AuthUser) {
+    const merchantId = await this.resolveMerchantIdForUser(user);
+    const rows = await this.db.query<RowDataPacket[]>(
+      `SELECT * FROM merchant_profile_requests
+       WHERE merchant_id = ?
+       ORDER BY created_at DESC
+       LIMIT 20`,
+      [merchantId],
+    );
+    return rows.map((pr) => ({
+      id: String(pr.id),
+      businessName: pr.business_name ? String(pr.business_name) : null,
+      publicDescription: pr.public_description ? String(pr.public_description) : null,
+      logoUrl: pr.logo_url ? String(pr.logo_url) : null,
+      coverImageUrl: pr.cover_image_url ? String(pr.cover_image_url) : null,
+      openingHoursText: pr.opening_hours_text ? String(pr.opening_hours_text) : null,
+      publicContactPhone: pr.public_contact_phone ? String(pr.public_contact_phone) : null,
+      status: String(pr.status),
+      reviewNotes: pr.review_notes ? String(pr.review_notes) : null,
+      reviewedAt: pr.reviewed_at ?? null,
+      createdAt: pr.created_at,
+    }));
+  }
+
+  async submitProfileRequest(
+    user: AuthUser,
+    input: MerchantProfileRequestInput,
+    meta?: { ip?: string; requestId?: string },
+  ) {
+    const merchantId = await this.resolveMerchantIdForUser(user);
+
+    return this.db.withTransaction(async (conn) => {
+      const [mRows] = await conn.query<RowDataPacket[]>(
+        'SELECT * FROM merchants WHERE id = ? LIMIT 1 FOR UPDATE',
+        [merchantId],
+      );
+      const merchant = mRows[0];
+      if (!merchant) {
+        throw Errors.notFound('MERCHANT_NOT_FOUND', 'Merchant profile not found');
+      }
+
+      const requiresApproval = String(merchant.verification_status) === 'VERIFIED';
+      const requestId = crypto.randomUUID();
+
+      if (requiresApproval) {
+        await conn.execute(
+          `UPDATE merchant_profile_requests
+           SET status = 'REJECTED',
+               review_notes = 'Superseded by a newer profile update request',
+               reviewed_at = NOW(3)
+           WHERE merchant_id = ? AND status = 'PENDING'`,
+          [merchantId],
+        );
+
+        await conn.execute(
+          `INSERT INTO merchant_profile_requests
+            (id, merchant_id, requested_by_user_id, business_name, public_description, logo_url, cover_image_url, opening_hours_text, public_contact_phone, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
+          [
+            requestId,
+            merchantId,
+            user.id,
+            input.businessName ?? null,
+            input.publicDescription ?? null,
+            input.logoUrl ?? null,
+            input.coverImageUrl ?? null,
+            input.openingHoursText ?? null,
+            input.publicContactPhone ?? null,
+          ],
+        );
+      } else {
+        await conn.execute(
+          `UPDATE merchants
+           SET business_name = COALESCE(?, business_name),
+               public_description = COALESCE(?, public_description),
+               logo_url = ?,
+               cover_image_url = ?,
+               opening_hours_text = ?,
+               public_contact_phone = ?
+           WHERE id = ?`,
+          [
+            input.businessName ?? null,
+            input.publicDescription ?? null,
+            input.logoUrl !== undefined ? input.logoUrl : merchant.logo_url,
+            input.coverImageUrl !== undefined
+              ? input.coverImageUrl
+              : merchant.cover_image_url,
+            input.openingHoursText !== undefined
+              ? input.openingHoursText
+              : merchant.opening_hours_text,
+            input.publicContactPhone !== undefined
+              ? input.publicContactPhone
+              : merchant.public_contact_phone,
+            merchantId,
+          ],
+        );
+
+        await conn.execute(
+          `INSERT INTO merchant_profile_requests
+            (id, merchant_id, requested_by_user_id, business_name, public_description, logo_url, cover_image_url, opening_hours_text, public_contact_phone, status, review_notes, reviewed_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'APPROVED', 'Applied directly prior to store verification approval', NOW(3))`,
+          [
+            requestId,
+            merchantId,
+            user.id,
+            input.businessName ?? null,
+            input.publicDescription ?? null,
+            input.logoUrl ?? null,
+            input.coverImageUrl ?? null,
+            input.openingHoursText ?? null,
+            input.publicContactPhone ?? null,
+          ],
+        );
+      }
+
+      await this.audit.record(
+        {
+          actorUserId: user.id,
+          actorRole: user.role,
+          action: requiresApproval
+            ? 'MERCHANT_PROFILE_REQUEST_SUBMITTED'
+            : 'MERCHANT_PROFILE_APPLIED_DRAFT',
+          entityType: 'merchant_profile_request',
+          entityId: requestId,
+          after: { merchantId, requiresApproval, ...input },
+          ipAddress: meta?.ip,
+          requestId: meta?.requestId,
+        },
+        conn,
+      );
+
+      return {
+        id: requestId,
+        status: requiresApproval ? 'PENDING' : 'APPROVED',
+        requiresApproval,
+      };
+    });
+  }
+
   async getAnalytics(user: AuthUser) {
     const merchantId = await this.resolveMerchantIdForUser(user);
     const [orderStatsRows, inventoryRows, topListings] = await Promise.all([
@@ -470,23 +794,38 @@ export class MerchantsService {
       ),
       this.db.query<RowDataPacket[]>(
         `SELECT
-           COUNT(*) AS total_listings,
-           SUM(CASE WHEN status = 'ACTIVE' AND pickup_end > NOW(3) AND best_before > NOW(3) THEN 1 ELSE 0 END) AS active_listings,
-           COALESCE(SUM(CASE WHEN status NOT IN ('EXPIRED', 'WITHDRAWN', 'MODERATED_BLOCKED') AND pickup_end > NOW(3) AND best_before > NOW(3) THEN total_qty ELSE 0 END), 0) AS total_units_listed,
-           COALESCE(SUM(CASE WHEN status NOT IN ('EXPIRED', 'WITHDRAWN', 'MODERATED_BLOCKED') AND pickup_end > NOW(3) AND best_before > NOW(3) THEN available_qty ELSE 0 END), 0) AS available_units,
-           COALESCE(SUM(CASE WHEN status NOT IN ('EXPIRED', 'WITHDRAWN', 'MODERATED_BLOCKED') AND pickup_end > NOW(3) AND best_before > NOW(3) THEN reserved_qty ELSE 0 END), 0) AS reserved_units,
+           SUM(CASE WHEN archived_at IS NULL THEN 1 ELSE 0 END) AS total_listings,
+           SUM(CASE WHEN archived_at IS NULL AND status = 'ACTIVE' AND pickup_end > NOW(3) AND best_before > NOW(3) THEN 1 ELSE 0 END) AS active_listings,
+           SUM(CASE WHEN archived_at IS NULL AND status = 'ACTIVE' AND pickup_end > NOW(3) AND best_before > NOW(3) AND available_qty <= 2 THEN 1 ELSE 0 END) AS low_stock_listings,
+           SUM(CASE WHEN archived_at IS NULL AND status = 'ACTIVE' AND pickup_end > NOW(3) AND pickup_end <= DATE_ADD(NOW(3), INTERVAL 60 MINUTE) THEN 1 ELSE 0 END) AS ending_soon_listings,
+           SUM(CASE WHEN archived_at IS NULL AND status IN ('PAUSED', 'DRAFT', 'MODERATED_BLOCKED') AND pickup_end > NOW(3) THEN 1 ELSE 0 END) AS paused_or_draft_listings,
+           COALESCE(SUM(CASE WHEN archived_at IS NULL AND status NOT IN ('EXPIRED', 'WITHDRAWN', 'MODERATED_BLOCKED') AND pickup_end > NOW(3) AND best_before > NOW(3) THEN total_qty ELSE 0 END), 0) AS total_units_listed,
+           COALESCE(SUM(CASE WHEN archived_at IS NULL AND status NOT IN ('EXPIRED', 'WITHDRAWN', 'MODERATED_BLOCKED') AND pickup_end > NOW(3) AND best_before > NOW(3) THEN available_qty ELSE 0 END), 0) AS available_units,
+           COALESCE(SUM(CASE WHEN archived_at IS NULL AND status NOT IN ('EXPIRED', 'WITHDRAWN', 'MODERATED_BLOCKED') AND pickup_end > NOW(3) AND best_before > NOW(3) THEN reserved_qty ELSE 0 END), 0) AS reserved_units,
            COALESCE(SUM(collected_qty), 0) AS rescued_units
          FROM food_listings
          WHERE merchant_id = ?`,
         [merchantId],
       ),
       this.db.query<RowDataPacket[]>(
-        `SELECT fl.id, fl.title, fl.category, fl.total_qty, fl.available_qty, fl.reserved_qty, fl.collected_qty,
-                fl.discounted_price_paise, fl.original_price_paise, fl.status
+        `SELECT fl.id, fl.product_id, fl.location_id, ml.name AS location_name,
+                fl.title, fl.category, fl.total_qty, fl.available_qty, fl.reserved_qty, fl.collected_qty,
+                fl.discounted_price_paise, fl.original_price_paise, fl.status,
+                fl.pickup_start, fl.pickup_end, fl.best_before, fl.updated_at
          FROM food_listings fl
+         LEFT JOIN merchant_locations ml ON ml.id = fl.location_id
          WHERE fl.merchant_id = ?
-         ORDER BY fl.collected_qty DESC, fl.created_at DESC
-         LIMIT 10`,
+           AND fl.archived_at IS NULL
+         ORDER BY
+           CASE
+             WHEN fl.status = 'ACTIVE' AND fl.pickup_end > NOW(3) AND fl.best_before > NOW(3) THEN 0
+             WHEN fl.status IN ('PAUSED', 'SOLD_OUT', 'DRAFT', 'MODERATED_BLOCKED') AND fl.pickup_end > NOW(3) THEN 1
+             ELSE 2
+           END,
+           fl.pickup_end ASC,
+           fl.collected_qty DESC,
+           fl.created_at DESC
+         LIMIT 20`,
         [merchantId],
       ),
     ]);
@@ -529,6 +868,9 @@ export class MerchantsService {
       inventory: {
         totalListings: Number(inv.total_listings ?? 0),
         activeListings: Number(inv.active_listings ?? 0),
+        lowStockListings: Number(inv.low_stock_listings ?? 0),
+        endingSoonListings: Number(inv.ending_soon_listings ?? 0),
+        pausedOrDraftListings: Number(inv.paused_or_draft_listings ?? 0),
         totalUnitsListed: Number(inv.total_units_listed ?? 0),
         availableUnits: Number(inv.available_units ?? 0),
         reservedUnits: Number(inv.reserved_units ?? 0),
@@ -538,6 +880,9 @@ export class MerchantsService {
       },
       topListings: topListings.map((l) => ({
         id: l.id,
+        productId: l.product_id ? String(l.product_id) : null,
+        locationId: l.location_id ? String(l.location_id) : null,
+        locationName: l.location_name ? String(l.location_name) : null,
         title: l.title,
         category: l.category,
         totalQty: Number(l.total_qty),
@@ -547,6 +892,10 @@ export class MerchantsService {
         discountedPricePaise: Number(l.discounted_price_paise),
         originalPricePaise: Number(l.original_price_paise),
         status: l.status,
+        pickupStart: l.pickup_start ?? null,
+        pickupEnd: l.pickup_end ?? null,
+        bestBefore: l.best_before ?? null,
+        updatedAt: l.updated_at ?? null,
       })),
     };
   }

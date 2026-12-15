@@ -7,6 +7,7 @@ import {
   calculateDiscountPercent,
   calculateOrderTotals,
   calculateReservationFee,
+  DEFAULT_STORE_PICKUP_SLOTS,
   DIETARY_TAGS,
   DIETARY_TYPES,
   LISTING_CATEGORIES,
@@ -64,6 +65,11 @@ function parseJsonArray(val: unknown): string[] {
   return [];
 }
 
+function parsePickupSlots(val: unknown): string[] {
+  const arr = parseJsonArray(val);
+  return arr.length > 0 ? arr : [...DEFAULT_STORE_PICKUP_SLOTS];
+}
+
 @Injectable()
 export class DiscoveryService {
   constructor(
@@ -71,6 +77,435 @@ export class DiscoveryService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(PlatformSettingsService) private readonly settings: PlatformSettingsService,
   ) {}
+
+  async searchStores(query: DiscoveryQuery) {
+    const feeConfig = await this.settings.getSettings();
+    const lat = query.lat ?? this.config.DEFAULT_LAT;
+    const lng = query.lng ?? this.config.DEFAULT_LNG;
+    const radiusKm = query.radiusKm ?? this.config.DEFAULT_RADIUS_KM;
+
+    const polygon = boundingPolygonWkt(lat, lng, radiusKm);
+    const originPoint = pointWkt(lng, lat);
+    const radiusMeters = radiusKm * 1000;
+
+    const where: string[] = [
+      "m.verification_status = 'VERIFIED'",
+      "m.fssai_status = 'VERIFIED'",
+      '(m.fssai_valid_until IS NULL OR m.fssai_valid_until >= CURDATE())',
+      'ml.is_active = 1',
+      "fl.status = 'ACTIVE'",
+      'fl.archived_at IS NULL',
+      'fl.available_qty > 0',
+      'fl.pickup_end > NOW(3)',
+      'fl.best_before > NOW(3)',
+      "MBRContains(ST_GeomFromText(?, 4326, 'axis-order=long-lat'), ml.location)",
+      "ST_Distance_Sphere(ml.location, ST_GeomFromText(?, 4326, 'axis-order=long-lat')) <= ?",
+    ];
+    const params: unknown[] = [polygon, originPoint, radiusMeters];
+
+    if (query.city && query.city.length > 0) {
+      where.push('LOWER(ml.city) = LOWER(?)');
+      params.push(query.city);
+    }
+    if (query.q && query.q.length > 0) {
+      const like = `%${query.q}%`;
+      where.push(
+        '(fl.title LIKE ? OR fl.description LIKE ? OR m.business_name LIKE ? OR ml.name LIKE ? OR ml.neighborhood LIKE ?)',
+      );
+      params.push(like, like, like, like, like);
+    }
+    if (query.category) {
+      where.push('fl.category = ?');
+      params.push(query.category);
+    }
+    if (query.listingType) {
+      where.push('fl.listing_type = ?');
+      params.push(query.listingType);
+    }
+    if (query.dietaryType) {
+      where.push('fl.dietary_type = ?');
+      params.push(query.dietaryType);
+    }
+    if (query.dietPreference === 'VEG') {
+      where.push("fl.dietary_type = 'VEG'");
+    } else if (query.dietPreference === 'EGG') {
+      where.push("fl.dietary_type IN ('VEG', 'EGG')");
+    }
+    if (query.dietary) {
+      where.push('JSON_CONTAINS(fl.dietary_tags_json, ?)');
+      params.push(JSON.stringify(query.dietary));
+    }
+    if (query.excludeAllergen) {
+      const requested = query.excludeAllergen
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter((s) => (ALLERGENS as readonly string[]).includes(s) && s !== 'NONE');
+      for (const allergen of requested) {
+        where.push('NOT JSON_CONTAINS(fl.allergens_json, ?)');
+        params.push(JSON.stringify(allergen));
+      }
+    }
+    if (query.maxPricePaise !== undefined) {
+      where.push('fl.discounted_price_paise <= ?');
+      params.push(query.maxPricePaise);
+    }
+    if (query.pickupWithinHours !== undefined) {
+      where.push('fl.pickup_start <= DATE_ADD(NOW(3), INTERVAL ? MINUTE)');
+      params.push(Math.round(query.pickupWithinHours * 60));
+    }
+
+    const rows = await this.db.query<RowDataPacket[]>(
+      `SELECT
+         fl.id AS listing_id, fl.category, fl.dietary_type, fl.discounted_price_paise, fl.original_price_paise,
+         fl.available_qty, fl.pickup_start, fl.pickup_end, fl.image_url,
+         m.id AS merchant_id, m.business_name, m.business_type, m.public_description,
+         m.logo_url, m.cover_image_url, m.opening_hours_text,
+         ml.id AS location_id, ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.city,
+         ml.pickup_slots_json, CAST(ml.lat AS DOUBLE) AS lat, CAST(ml.lng AS DOUBLE) AS lng,
+         CAST(ml.avg_rating AS DOUBLE) AS avg_rating, ml.review_count,
+         ROUND(ST_Distance_Sphere(ml.location, ST_GeomFromText(?, 4326, 'axis-order=long-lat'))) AS distance_meters
+       FROM food_listings fl
+       JOIN merchants m ON m.id = fl.merchant_id
+       JOIN merchant_locations ml ON ml.id = fl.location_id
+       WHERE ${where.join(' AND ')}
+       ORDER BY distance_meters ASC, fl.pickup_end ASC`,
+      [originPoint, ...params],
+    );
+
+    const storeMap = new Map<
+      string,
+      {
+        locationId: string;
+        merchantId: string;
+        businessName: string;
+        locationName: string;
+        businessType: string;
+        publicDescription: string | null;
+        logoUrl: string | null;
+        coverImageUrl: string;
+        openingHoursText: string | null;
+        addressLine1: string;
+        neighborhood: string;
+        city: string;
+        lat: number;
+        lng: number;
+        distanceMeters: number;
+        avgRating: number;
+        reviewCount: number;
+        pickupSlots: string[];
+        activeListingCount: number;
+        totalAvailableUnits: number;
+        minDiscountedPaise: number;
+        maxDiscountPercent: number;
+        nextPickupStart: Date;
+        nextPickupEnd: Date;
+        categories: Set<string>;
+        dietaryTypes: Set<string>;
+      }
+    >();
+
+    for (const r of rows) {
+      const locId = String(r.location_id);
+      const discPaise = Number(r.discounted_price_paise);
+      const origPaise = Number(r.original_price_paise);
+      const discPct = calculateDiscountPercent(origPaise, discPaise);
+      const pStart = new Date(r.pickup_start);
+      const pEnd = new Date(r.pickup_end);
+      const existing = storeMap.get(locId);
+
+      if (!existing) {
+        storeMap.set(locId, {
+          locationId: locId,
+          merchantId: String(r.merchant_id),
+          businessName: String(r.business_name),
+          locationName: String(r.location_name),
+          businessType: String(r.business_type),
+          publicDescription: r.public_description ? String(r.public_description) : null,
+          logoUrl: r.logo_url ? String(r.logo_url) : null,
+          coverImageUrl: r.cover_image_url
+            ? String(r.cover_image_url)
+            : String(r.image_url || '/assets/food-bakery.svg'),
+          openingHoursText: r.opening_hours_text ? String(r.opening_hours_text) : null,
+          addressLine1: String(r.address_line1),
+          neighborhood: String(r.neighborhood),
+          city: String(r.city),
+          lat: Number(r.lat),
+          lng: Number(r.lng),
+          distanceMeters: Number(r.distance_meters),
+          avgRating: Number(r.avg_rating ?? 0),
+          reviewCount: Number(r.review_count ?? 0),
+          pickupSlots: parsePickupSlots(r.pickup_slots_json),
+          activeListingCount: 1,
+          totalAvailableUnits: Number(r.available_qty),
+          minDiscountedPaise: discPaise,
+          maxDiscountPercent: discPct,
+          nextPickupStart: pStart,
+          nextPickupEnd: pEnd,
+          categories: new Set([String(r.category)]),
+          dietaryTypes: new Set([String(r.dietary_type || 'VEG')]),
+        });
+      } else {
+        existing.activeListingCount += 1;
+        existing.totalAvailableUnits += Number(r.available_qty);
+        existing.minDiscountedPaise = Math.min(existing.minDiscountedPaise, discPaise);
+        existing.maxDiscountPercent = Math.max(existing.maxDiscountPercent, discPct);
+        if (pEnd.getTime() < existing.nextPickupEnd.getTime()) {
+          existing.nextPickupStart = pStart;
+          existing.nextPickupEnd = pEnd;
+        }
+        existing.categories.add(String(r.category));
+        existing.dietaryTypes.add(String(r.dietary_type || 'VEG'));
+      }
+    }
+
+    const stores = [...storeMap.values()].map((s) => {
+      const startingTotals = calculateOrderTotals(s.minDiscountedPaise, feeConfig);
+      return {
+        locationId: s.locationId,
+        merchantId: s.merchantId,
+        businessName: s.businessName,
+        locationName: s.locationName,
+        businessType: s.businessType,
+        publicDescription: s.publicDescription,
+        logoUrl: s.logoUrl,
+        coverImageUrl: s.coverImageUrl,
+        openingHoursText: s.openingHoursText,
+        addressLine1: s.addressLine1,
+        neighborhood: s.neighborhood,
+        city: s.city,
+        lat: s.lat,
+        lng: s.lng,
+        distanceMeters: s.distanceMeters,
+        avgRating: s.avgRating,
+        reviewCount: s.reviewCount,
+        pickupSlots: s.pickupSlots,
+        activeListingCount: s.activeListingCount,
+        totalAvailableUnits: s.totalAvailableUnits,
+        startingFromTotalPaise: startingTotals.totalPayablePaise,
+        maxDiscountPercent: s.maxDiscountPercent,
+        nextPickupStart: s.nextPickupStart.toISOString(),
+        nextPickupEnd: s.nextPickupEnd.toISOString(),
+        categories: [...s.categories],
+        dietaryTypes: [...s.dietaryTypes],
+      };
+    });
+
+    stores.sort((a, b) => {
+      if (query.sort === 'rating') {
+        return b.avgRating - a.avgRating || a.distanceMeters - b.distanceMeters;
+      }
+      if (query.sort === 'price_asc') {
+        return a.startingFromTotalPaise - b.startingFromTotalPaise || a.distanceMeters - b.distanceMeters;
+      }
+      if (query.sort === 'discount') {
+        return b.maxDiscountPercent - a.maxDiscountPercent || a.distanceMeters - b.distanceMeters;
+      }
+      if (query.sort === 'pickup_soonest') {
+        return (
+          new Date(a.nextPickupEnd).getTime() - new Date(b.nextPickupEnd).getTime() ||
+          a.distanceMeters - b.distanceMeters
+        );
+      }
+      return a.distanceMeters - b.distanceMeters;
+    });
+
+    const sliced = stores.slice(query.offset, query.offset + query.limit);
+
+    return {
+      center: {
+        city: this.config.DEFAULT_CITY,
+        state: this.config.DEFAULT_STATE,
+        lat,
+        lng,
+        radiusKm,
+      },
+      count: sliced.length,
+      totalCount: stores.length,
+      items: sliced,
+    };
+  }
+
+  async getStorefrontDetail(locationId: string, query: DiscoveryQuery) {
+    const feeConfig = await this.settings.getSettings();
+    const useLat = query.lat ?? this.config.DEFAULT_LAT;
+    const useLng = query.lng ?? this.config.DEFAULT_LNG;
+
+    const locRows = await this.db.query<RowDataPacket[]>(
+      `SELECT
+         ml.id, ml.merchant_id, ml.name, ml.address_line1, ml.neighborhood, ml.city, ml.postal_code,
+         ml.pickup_instructions, ml.pickup_slots_json,
+         CAST(ml.lat AS DOUBLE) AS lat, CAST(ml.lng AS DOUBLE) AS lng,
+         CAST(ml.avg_rating AS DOUBLE) AS avg_rating, ml.review_count,
+         ROUND(ST_Distance_Sphere(ml.location, ST_GeomFromText(?, 4326, 'axis-order=long-lat'))) AS distance_meters,
+         m.business_name, m.business_type, m.public_description, m.logo_url, m.cover_image_url,
+         m.opening_hours_text, m.public_contact_phone, m.contact_phone,
+         m.fssai_license_no, m.fssai_valid_until, m.verified_at
+       FROM merchant_locations ml
+       JOIN merchants m ON m.id = ml.merchant_id
+       WHERE ml.id = ?
+         AND ml.is_active = 1
+         AND m.verification_status = 'VERIFIED'
+         AND m.fssai_status = 'VERIFIED'
+         AND (m.fssai_valid_until IS NULL OR m.fssai_valid_until >= CURDATE())
+       LIMIT 1`,
+      [pointWkt(useLng, useLat), locationId],
+    );
+
+    const loc = locRows[0];
+    if (!loc) {
+      throw Errors.notFound('STORE_NOT_FOUND', 'Verified store location not found');
+    }
+
+    const where: string[] = [
+      'fl.location_id = ?',
+      "fl.status = 'ACTIVE'",
+      'fl.archived_at IS NULL',
+      'fl.available_qty > 0',
+      'fl.pickup_end > NOW(3)',
+      'fl.best_before > NOW(3)',
+    ];
+    const params: unknown[] = [locationId];
+
+    if (query.q && query.q.length > 0) {
+      const like = `%${query.q}%`;
+      where.push('(fl.title LIKE ? OR fl.description LIKE ?)');
+      params.push(like, like);
+    }
+    if (query.category) {
+      where.push('fl.category = ?');
+      params.push(query.category);
+    }
+    if (query.dietaryType) {
+      where.push('fl.dietary_type = ?');
+      params.push(query.dietaryType);
+    }
+    if (query.dietPreference === 'VEG') {
+      where.push("fl.dietary_type = 'VEG'");
+    } else if (query.dietPreference === 'EGG') {
+      where.push("fl.dietary_type IN ('VEG', 'EGG')");
+    }
+    if (query.excludeAllergen) {
+      const requested = query.excludeAllergen
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter((s) => (ALLERGENS as readonly string[]).includes(s) && s !== 'NONE');
+      for (const allergen of requested) {
+        where.push('NOT JSON_CONTAINS(fl.allergens_json, ?)');
+        params.push(JSON.stringify(allergen));
+      }
+    }
+    if (query.maxPricePaise !== undefined) {
+      where.push('fl.discounted_price_paise <= ?');
+      params.push(query.maxPricePaise);
+    }
+
+    const [listingRows, otherLocations, reviews] = await Promise.all([
+      this.db.query<RowDataPacket[]>(
+        `SELECT fl.*
+         FROM food_listings fl
+         WHERE ${where.join(' AND ')}
+         ORDER BY fl.pickup_end ASC, fl.discounted_price_paise ASC`,
+        params,
+      ),
+      this.db.query<RowDataPacket[]>(
+        `SELECT id, name, neighborhood, city,
+                ROUND(ST_Distance_Sphere(location, ST_GeomFromText(?, 4326, 'axis-order=long-lat'))) AS distance_meters
+         FROM merchant_locations
+         WHERE merchant_id = ? AND is_active = 1
+         ORDER BY distance_meters ASC`,
+        [pointWkt(useLng, useLat), loc.merchant_id],
+      ),
+      this.db.query<RowDataPacket[]>(
+        `SELECT rv.id, rv.rating, rv.comment, rv.created_at, u.full_name AS customer_name
+         FROM reviews rv
+         JOIN users u ON u.id = rv.customer_id
+         WHERE rv.location_id = ?
+         ORDER BY rv.created_at DESC
+         LIMIT 15`,
+        [locationId],
+      ),
+    ]);
+
+    return {
+      store: {
+        merchantId: String(loc.merchant_id),
+        businessName: String(loc.business_name),
+        businessType: String(loc.business_type),
+        publicDescription: loc.public_description ? String(loc.public_description) : null,
+        logoUrl: loc.logo_url ? String(loc.logo_url) : null,
+        coverImageUrl: loc.cover_image_url ? String(loc.cover_image_url) : '/assets/food-bakery.svg',
+        openingHoursText: loc.opening_hours_text ? String(loc.opening_hours_text) : null,
+        publicContactPhone: loc.public_contact_phone
+          ? String(loc.public_contact_phone)
+          : loc.contact_phone
+            ? String(loc.contact_phone)
+            : null,
+        fssaiLicenseNo: String(loc.fssai_license_no),
+        fssaiValidUntil: loc.fssai_valid_until,
+        verifiedAt: loc.verified_at,
+      },
+      location: {
+        id: String(loc.id),
+        name: String(loc.name),
+        addressLine1: String(loc.address_line1),
+        neighborhood: String(loc.neighborhood),
+        city: String(loc.city),
+        postalCode: String(loc.postal_code),
+        lat: Number(loc.lat),
+        lng: Number(loc.lng),
+        distanceMeters: Number(loc.distance_meters),
+        pickupInstructions: String(loc.pickup_instructions),
+        pickupSlots: parsePickupSlots(loc.pickup_slots_json),
+        avgRating: Number(loc.avg_rating ?? 0),
+        reviewCount: Number(loc.review_count ?? 0),
+      },
+      otherLocations: otherLocations.map((ol) => ({
+        id: String(ol.id),
+        name: String(ol.name),
+        neighborhood: String(ol.neighborhood),
+        city: String(ol.city),
+        distanceMeters: Number(ol.distance_meters),
+      })),
+      listings: listingRows.map((r) => {
+        const discountedPaise = Number(r.discounted_price_paise);
+        const totals = calculateOrderTotals(discountedPaise, feeConfig);
+        return {
+          id: String(r.id),
+          merchantId: String(r.merchant_id),
+          productId: r.product_id ? String(r.product_id) : null,
+          locationId: String(r.location_id),
+          title: String(r.title),
+          description: String(r.description),
+          category: String(r.category),
+          listingType: String(r.listing_type),
+          dietaryType: String(r.dietary_type || 'VEG'),
+          portionLabel: r.portion_label ? String(r.portion_label) : null,
+          imageUrl: String(r.image_url),
+          originalPricePaise: Number(r.original_price_paise),
+          discountedPricePaise: discountedPaise,
+          discountPercent: calculateDiscountPercent(
+            Number(r.original_price_paise),
+            discountedPaise,
+          ),
+          estimatedTotalPayablePaise: totals.totalPayablePaise,
+          availableQty: Number(r.available_qty),
+          soldTonightCount: Number(r.reserved_qty ?? 0) + Number(r.collected_qty ?? 0),
+          maxPerOrder: Number(r.max_per_order),
+          pickupStart: r.pickup_start,
+          pickupEnd: r.pickup_end,
+          allergens: parseJsonArray(r.allergens_json),
+          dietaryTags: parseJsonArray(r.dietary_tags_json),
+        };
+      }),
+      reviews: reviews.map((rv) => ({
+        id: String(rv.id),
+        rating: Number(rv.rating),
+        comment: String(rv.comment),
+        customerName: String(rv.customer_name),
+        createdAt: rv.created_at,
+      })),
+    };
+  }
 
   async searchListings(query: DiscoveryQuery) {
     const feeConfig = await this.settings.getSettings();
@@ -88,6 +523,7 @@ export class DiscoveryService {
       '(m.fssai_valid_until IS NULL OR m.fssai_valid_until >= CURDATE())',
       'ml.is_active = 1',
       "fl.status = 'ACTIVE'",
+      'fl.archived_at IS NULL',
       'fl.available_qty > 0',
       'fl.pickup_end > NOW(3)',
       'fl.best_before > NOW(3)',
@@ -157,7 +593,7 @@ export class DiscoveryService {
 
     const sql = `
       SELECT
-        fl.id, fl.merchant_id, fl.location_id, fl.title, fl.description,
+        fl.id, fl.merchant_id, fl.product_id, fl.location_id, fl.title, fl.description,
         fl.category, fl.listing_type, fl.image_url,
         fl.original_price_paise, fl.discounted_price_paise, fl.currency,
         ROUND(((fl.original_price_paise - fl.discounted_price_paise) * 100.0) / fl.original_price_paise) AS discount_pct,
@@ -201,6 +637,7 @@ export class DiscoveryService {
         return {
           id: String(r.id),
           merchantId: String(r.merchant_id),
+          productId: r.product_id ? String(r.product_id) : null,
           locationId: String(r.location_id),
           title: String(r.title),
           description: String(r.description),
@@ -272,7 +709,8 @@ export class DiscoveryService {
     const rows = await this.db.query<RowDataPacket[]>(
       `SELECT
          fl.*,
-         m.business_name, m.business_type, m.fssai_license_no, m.fssai_valid_until, m.fssai_status, m.contact_phone, m.verification_status,
+         m.business_name, m.business_type, m.public_description, m.logo_url, m.cover_image_url, m.opening_hours_text,
+         m.fssai_license_no, m.fssai_valid_until, m.fssai_status, m.contact_phone, m.verification_status,
          ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.city, ml.postal_code, ml.phone AS location_phone,
          CAST(ml.lat AS DOUBLE) AS lat, CAST(ml.lng AS DOUBLE) AS lng,
          ml.pickup_instructions, CAST(ml.avg_rating AS DOUBLE) AS avg_rating, ml.review_count,
@@ -280,7 +718,7 @@ export class DiscoveryService {
        FROM food_listings fl
        JOIN merchants m ON m.id = fl.merchant_id
        JOIN merchant_locations ml ON ml.id = fl.location_id
-       WHERE fl.id = ? AND m.verification_status = 'VERIFIED' AND m.fssai_status = 'VERIFIED'
+       WHERE fl.id = ? AND fl.archived_at IS NULL AND m.verification_status = 'VERIFIED' AND m.fssai_status = 'VERIFIED'
        LIMIT 1`,
       [pointWkt(useLng, useLat), listingId],
     );
@@ -307,6 +745,7 @@ export class DiscoveryService {
     return {
       id: String(r.id),
       merchantId: String(r.merchant_id),
+      productId: r.product_id ? String(r.product_id) : null,
       locationId: String(r.location_id),
       title: String(r.title),
       description: String(r.description),
@@ -344,6 +783,10 @@ export class DiscoveryService {
       merchant: {
         businessName: String(r.business_name),
         businessType: String(r.business_type),
+        publicDescription: r.public_description ? String(r.public_description) : null,
+        logoUrl: r.logo_url ? String(r.logo_url) : null,
+        coverImageUrl: r.cover_image_url ? String(r.cover_image_url) : null,
+        openingHoursText: r.opening_hours_text ? String(r.opening_hours_text) : null,
         fssaiLicenseNo: String(r.fssai_license_no),
         fssaiValidUntil: r.fssai_valid_until,
         fssaiStatus: String(r.fssai_status),
@@ -388,12 +831,14 @@ export class DiscoveryService {
                FROM food_listings fl
                WHERE fl.location_id = ml.id
                  AND fl.status = 'ACTIVE'
+                 AND fl.archived_at IS NULL
                  AND fl.available_qty > 0
                  AND fl.pickup_end > NOW(3)) AS active_listing_count,
               (SELECT MIN(fl.discounted_price_paise)
                FROM food_listings fl
                WHERE fl.location_id = ml.id
                  AND fl.status = 'ACTIVE'
+                 AND fl.archived_at IS NULL
                  AND fl.available_qty > 0
                  AND fl.pickup_end > NOW(3)) AS min_price_paise
        FROM user_favorites uf

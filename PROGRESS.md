@@ -25,7 +25,7 @@
 - **Components (`src/components/`)**: `MerchantAccountSecurityCard` (modal).
 - **Merchant APIs (`/api/v1/...`)**:
   - Store & team: `POST /auth/register/merchant`, `GET|PATCH /merchant/me`, `POST /merchant/documents/upload`, `POST /merchant/documents` (disabled stub), `GET /merchant/documents/:docId/file`, `POST /merchant/locations`, `PATCH /merchant/locations/:locationId/status`, `POST /merchant/staff`, `GET /merchant/analytics`.
-  - Listings & orders: `GET|POST /merchant/listings`, `PATCH /merchant/listings/:id`, `POST /merchant/listings/:id/pause|resume|withdraw`, `GET /merchant/orders`, `POST /merchant/orders/:id/cancel`.
+  - Listings & products: `GET|POST /merchant/products`, `GET|PATCH|DELETE /merchant/products/:id`, `POST /merchant/products/:id/archive`; `GET|POST /merchant/listings`, `PATCH|DELETE /merchant/listings/:id`, `POST /merchant/listings/:id/pause|resume|withdraw|archive`, `GET /merchant/orders`, `POST /merchant/orders/:id/cancel`.
   - Handover, no-shows & payouts: `POST /merchant/qr/inspect|collect|verify`, `GET /merchant/no-shows`, `POST /merchant/no-shows/:orderId/decision`, `GET|PUT /merchant/payout-account`, `GET /merchant/payouts` (legacy alias `GET /merchant/settlements`).
 
 ## 3. Admin (`apps/admin`)
@@ -58,6 +58,15 @@
 - **Other filtering**: A collected order also has no payout line in a merchant's view if it belongs to a different merchant, or `createPayableInTx` skipped it (`refunded_paise > 0` or `food_subtotal_paise <= 0`).
 
 ## 6. Current Rollout Status
-- **Done**: Shared formatters & `ConfirmDialog`; confirm-before-sign-out across all 4 apps; all-inclusive pricing on customer cards with checkout-only breakdown; merchant overview trimmed (no sustainability/platform fee cards); expired stock excluded from inventory and actions disabled; developer/demo text removed; Admin payouts all-lines table (`On hold` + release date), payout hold/batch bugs fixed, and seeded demo orders backfilled with `payment_attempts` & `merchant_payables`.
-- **Verified**: `npm run build`, `npm run typecheck` (all 6 workspaces), and `npm run test:unit` (`@dezzlr/shared` 17/17, `@dezzlr/api` 47/47, `@dezzlr/customer-web` 7/7). Integration tests (`npm run test:integration`) not run (`scripts/dev-db.sh` stopped).
-- **Next**: Run `npm run db:migrate` against local MySQL when started to apply migration `012_backfill_seeded_payables.sql`.
+- **Done**:
+  - Frontend & payouts cleanup: Shared formatters & `ConfirmDialog`, confirm-before-sign-out across portals, all-inclusive pricing on customer cards, merchant overview trim, expired stock exclusion/action disable, Admin payouts all-lines table + hold/batch/seed backfill fixes.
+  - Backend Batch 4 (`@dezzlr/api` tests): Added `catalog-products-slots.spec.ts` (`6` tests); updated `marketplace.spec.ts` slot fixtures and E2E Test `19`.
+  - UX Overhaul Batch 1 (`@dezzlr/shared` & `@dezzlr/shared-ui`): Added IST predefined 1-hour slot builder (`buildIstPickupSlotsForDate`, `getIstDateKey`), media URL & customer location schemas, merchant storefront profile request/review/location/staff schemas, category/profile-request/masked-payout formatters, and shared `ActionDialog` (`19/19` shared unit tests, 6-workspace typecheck passing).
+  - UX Overhaul Batch 2 (`@dezzlr/api` schema & media foundation): Added migration `014_storefronts_media_slots_location.sql`, SHA-256 deduplicated public image storage + `POST /merchant/media/upload`, `GET /merchant/media`, `@Public() GET /media/:id`, user `preferredAddress`/`preferredLat`/`preferredLng` persistence, and storefront/slot seed defaults (`@dezzlr/api` build + `53/53` unit tests + 6-workspace typecheck passing).
+  - UX Overhaul Batch 3 (`@dezzlr/api` discovery, merchant & admin APIs): Added store-first discovery (`GET /discovery/stores`, `GET /discovery/stores/:locationId`), merchant location/slot/staff/profile-request endpoints, approval-gated profile changes, actionable analytics & masked payout line visibility, admin profile request review & ops queue counts, plus `storefront-media-payouts.spec.ts` (`61/61` unit tests).
+- **Left**:
+  - Batches 4–5: Merchant Portal UI/UX overhaul (Dashboard, Listings + Editor/Product reuse/1h slots, Payouts lifecycle, split Store Profile / KYC / Staff / Security pages).
+  - Batches 6–7: Customer Web UI/UX overhaul (Store-first discovery, filters sheet/panel, Storefront & Product pages, Checkout breakdown, dedicated Account/Location/Security/Delete/Legal pages).
+  - Batch 8: Admin Portal UI/UX overhaul (Grouped sidebar, actionable Dashboard, Profile Requests review, unified Dezzlr theme & `ActionDialog` modals).
+  - Batch 9: Full DB migration, integration tests, unit tests, and production build verification.
+- **Next**: Start Batch 4 (`apps/merchant` theme, grouped navigation, Overview operational dashboard, Listings filters/tabs & dedicated ListingEditorPage).

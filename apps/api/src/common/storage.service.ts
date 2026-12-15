@@ -14,6 +14,12 @@ const ALLOWED_MIME_TYPES = new Set([
   'image/webp',
 ]);
 
+const ALLOWED_IMAGE_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+]);
+
 function detectMagicMime(buf: Buffer): string | null {
   if (buf.length >= 4 && buf[0] === 0x25 && buf[1] === 0x50 && buf[2] === 0x44 && buf[3] === 0x46) {
     return 'application/pdf'; // %PDF
@@ -43,11 +49,83 @@ function detectMagicMime(buf: Buffer): string | null {
 @Injectable()
 export class PrivateStorageService {
   private readonly baseDir: string;
+  private readonly publicMediaDir: string;
 
   constructor(@Inject(APP_CONFIG) private readonly config: AppConfig) {
     this.baseDir = path.isAbsolute(config.PRIVATE_UPLOAD_DIR)
       ? config.PRIVATE_UPLOAD_DIR
       : path.resolve(process.cwd(), config.PRIVATE_UPLOAD_DIR);
+    this.publicMediaDir = path.resolve(this.baseDir, '../public-media');
+  }
+
+  async savePublicImage(input: {
+    merchantId: string;
+    originalName: string;
+    buffer: Buffer;
+  }): Promise<{
+    storageKey: string;
+    mimeType: string;
+    fileSizeBytes: number;
+    sha256Hex: string;
+  }> {
+    if (input.buffer.length === 0) {
+      throw Errors.badRequest('EMPTY_FILE', 'Uploaded image file is empty');
+    }
+    if (input.buffer.length > this.config.MAX_UPLOAD_BYTES) {
+      throw Errors.badRequest(
+        'FILE_TOO_LARGE',
+        `Image exceeds maximum size of ${Math.round(this.config.MAX_UPLOAD_BYTES / (1024 * 1024))} MB`,
+      );
+    }
+
+    const detectedMime = detectMagicMime(input.buffer);
+    if (!detectedMime || !ALLOWED_IMAGE_MIME_TYPES.has(detectedMime)) {
+      throw Errors.badRequest(
+        'UNSUPPORTED_FILE_TYPE',
+        'Only valid JPEG, PNG, or WebP images are permitted',
+      );
+    }
+
+    const ext =
+      detectedMime === 'image/png'
+        ? 'png'
+        : detectedMime === 'image/webp'
+          ? 'webp'
+          : 'jpg';
+
+    const sha256Hex = crypto.createHash('sha256').update(input.buffer).digest('hex');
+    const safeMerchantDir = input.merchantId.replace(/[^a-zA-Z0-9_-]/g, '');
+    const storageKey = `${safeMerchantDir}/${sha256Hex}.${ext}`;
+    const fullPath = path.resolve(this.publicMediaDir, storageKey);
+    if (!fullPath.startsWith(this.publicMediaDir)) {
+      throw Errors.badRequest('INVALID_STORAGE_PATH', 'Invalid storage key');
+    }
+
+    await fs.mkdir(path.dirname(fullPath), { recursive: true });
+    try {
+      await fs.access(fullPath);
+    } catch {
+      await fs.writeFile(fullPath, input.buffer, { mode: 0o644 });
+    }
+
+    return {
+      storageKey,
+      mimeType: detectedMime,
+      fileSizeBytes: input.buffer.length,
+      sha256Hex,
+    };
+  }
+
+  async readPublicImage(storageKey: string): Promise<Buffer> {
+    const fullPath = path.resolve(this.publicMediaDir, storageKey);
+    if (!fullPath.startsWith(this.publicMediaDir)) {
+      throw Errors.forbidden('INVALID_STORAGE_PATH', 'Access denied');
+    }
+    try {
+      return await fs.readFile(fullPath);
+    } catch {
+      throw Errors.notFound('MEDIA_FILE_MISSING', 'Image file not found in storage');
+    }
   }
 
   async savePrivateDocument(input: {

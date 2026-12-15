@@ -60,6 +60,9 @@ export interface AuthTokenResponse {
     dietPreference: UserDietPreference;
     preferredCity: string | null;
     preferredLocalityId: string | null;
+    preferredAddress?: string | null;
+    preferredLat?: number | null;
+    preferredLng?: number | null;
     notificationsEnabled: boolean;
     referralCode: string | null;
     hasPasswordSet?: boolean;
@@ -158,6 +161,15 @@ export class AuthService {
       preferredLocalityId: row.preferred_locality_id
         ? String(row.preferred_locality_id)
         : null,
+      preferredAddress: row.preferred_address ? String(row.preferred_address) : null,
+      preferredLat:
+        row.preferred_lat !== null && row.preferred_lat !== undefined
+          ? Number(row.preferred_lat)
+          : null,
+      preferredLng:
+        row.preferred_lng !== null && row.preferred_lng !== undefined
+          ? Number(row.preferred_lng)
+          : null,
       notificationsEnabled:
         row.notifications_enabled === undefined
           ? true
@@ -382,7 +394,7 @@ export class AuthService {
     const email = input.email.toLowerCase().trim();
     const rows = await this.db.query<RowDataPacket[]>(
       `SELECT u.id, u.email, u.email_verified_at, u.google_sub, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale,
-              u.diet_preference, u.preferred_city, u.preferred_locality_id, u.notifications_enabled, u.referral_code,
+              u.diet_preference, u.preferred_city, u.preferred_locality_id, u.preferred_address, u.preferred_lat, u.preferred_lng, u.notifications_enabled, u.referral_code,
               u.password_hash, u.has_password_set, u.full_name, u.role, u.status, u.created_at,
               COALESCE(m.id, ms.merchant_id) AS merchant_id,
               COALESCE(m.verification_status, m2.verification_status) AS verification_status
@@ -453,7 +465,7 @@ export class AuthService {
 
       const [userRows] = await conn.query<RowDataPacket[]>(
         `SELECT u.id, u.email, u.email_verified_at, u.google_sub, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale,
-                u.diet_preference, u.preferred_city, u.preferred_locality_id, u.notifications_enabled, u.referral_code,
+                u.diet_preference, u.preferred_city, u.preferred_locality_id, u.preferred_address, u.preferred_lat, u.preferred_lng, u.notifications_enabled, u.referral_code,
                 u.has_password_set, u.full_name, u.role, u.status, u.created_at,
                 COALESCE(m.id, ms.merchant_id) AS merchant_id,
                 COALESCE(m.verification_status, m2.verification_status) AS verification_status
@@ -741,6 +753,9 @@ export class AuthService {
              phone_verified_at = NULL,
              preferred_city = NULL,
              preferred_locality_id = NULL,
+             preferred_address = NULL,
+             preferred_lat = NULL,
+             preferred_lng = NULL,
              notifications_enabled = 0,
              password_hash = '!DELETED_ACCOUNT',
              status = 'SUSPENDED'
@@ -797,7 +812,7 @@ export class AuthService {
 
     await this.db.withTransaction(async (conn) => {
       const [rows] = await conn.query<RowDataPacket[]>(
-        'SELECT id, email, email_verified_at, full_name, role, preferred_locale, diet_preference, preferred_city, preferred_locality_id, notifications_enabled FROM users WHERE id = ? LIMIT 1 FOR UPDATE',
+        'SELECT id, email, email_verified_at, full_name, role, preferred_locale, diet_preference, preferred_city, preferred_locality_id, preferred_address, preferred_lat, preferred_lng, notifications_enabled FROM users WHERE id = ? LIMIT 1 FOR UPDATE',
         [userId],
       );
       const current = rows[0];
@@ -844,6 +859,24 @@ export class AuthService {
           : current.preferred_locality_id
             ? String(current.preferred_locality_id)
             : null;
+      const nextAddress =
+        input.preferredAddress !== undefined
+          ? input.preferredAddress
+          : current.preferred_address
+            ? String(current.preferred_address)
+            : null;
+      const nextLat =
+        input.preferredLat !== undefined
+          ? input.preferredLat
+          : current.preferred_lat !== null && current.preferred_lat !== undefined
+            ? Number(current.preferred_lat)
+            : null;
+      const nextLng =
+        input.preferredLng !== undefined
+          ? input.preferredLng
+          : current.preferred_lng !== null && current.preferred_lng !== undefined
+            ? Number(current.preferred_lng)
+            : null;
       const nextNotifications =
         input.notificationsEnabled !== undefined
           ? input.notificationsEnabled
@@ -860,6 +893,9 @@ export class AuthService {
              diet_preference = ?,
              preferred_city = ?,
              preferred_locality_id = ?,
+             preferred_address = ?,
+             preferred_lat = ?,
+             preferred_lng = ?,
              notifications_enabled = ?
          WHERE id = ?`,
         [
@@ -870,6 +906,9 @@ export class AuthService {
           nextDiet,
           nextCity,
           nextLocalityId,
+          nextAddress,
+          nextLat,
+          nextLng,
           nextNotifications,
           userId,
         ],
@@ -1021,7 +1060,7 @@ export class AuthService {
   async getProfile(userId: string) {
     const rows = await this.db.query<RowDataPacket[]>(
       `SELECT u.id, u.email, u.email_verified_at, u.google_sub, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale,
-              u.diet_preference, u.preferred_city, u.preferred_locality_id, u.notifications_enabled,
+              u.diet_preference, u.preferred_city, u.preferred_locality_id, u.preferred_address, u.preferred_lat, u.preferred_lng, u.notifications_enabled,
               u.referral_code, u.referred_by_user_id, u.referred_at, u.has_password_set,
               u.full_name, u.role, u.status, u.created_at,
               ref_u.full_name AS referred_by_name,
@@ -1086,6 +1125,15 @@ export class AuthService {
       preferredLocalityId: r.preferred_locality_id
         ? String(r.preferred_locality_id)
         : null,
+      preferredAddress: r.preferred_address ? String(r.preferred_address) : null,
+      preferredLat:
+        r.preferred_lat !== null && r.preferred_lat !== undefined
+          ? Number(r.preferred_lat)
+          : null,
+      preferredLng:
+        r.preferred_lng !== null && r.preferred_lng !== undefined
+          ? Number(r.preferred_lng)
+          : null,
       notificationsEnabled:
         r.notifications_enabled === undefined
           ? true
@@ -1130,7 +1178,7 @@ export class AuthService {
     return this.db.withTransaction(async (conn) => {
       const [rows] = await conn.query<RowDataPacket[]>(
         `SELECT u.id, u.email, u.email_verified_at, u.google_sub, u.avatar_url, u.phone, u.verified_phone, u.phone_verified_at,
-                u.preferred_locale, u.diet_preference, u.preferred_city, u.preferred_locality_id,
+                u.preferred_locale, u.diet_preference, u.preferred_city, u.preferred_locality_id, u.preferred_address, u.preferred_lat, u.preferred_lng,
                 u.notifications_enabled, u.referral_code, u.has_password_set, u.full_name, u.role, u.status, u.created_at,
                 COALESCE(m.id, ms.merchant_id) AS merchant_id,
                 COALESCE(m.verification_status, m2.verification_status) AS verification_status
@@ -2091,7 +2139,7 @@ export class AuthService {
     const outcome = await this.db.withTransaction(async (conn) => {
       const [rows] = await conn.query<RowDataPacket[]>(
         `SELECT u.id, u.email, u.email_verified_at, u.google_sub, u.avatar_url, u.phone, u.verified_phone, u.phone_verified_at,
-                u.preferred_locale, u.diet_preference, u.preferred_city, u.preferred_locality_id,
+                u.preferred_locale, u.diet_preference, u.preferred_city, u.preferred_locality_id, u.preferred_address, u.preferred_lat, u.preferred_lng,
                 u.notifications_enabled, u.referral_code, u.password_hash, u.has_password_set,
                 u.full_name, u.role, u.status, u.created_at,
                 COALESCE(m.id, ms.merchant_id) AS merchant_id,

@@ -18,6 +18,8 @@ import { z } from 'zod';
 import {
   resolveIncidentSchema,
   resolveOrderDisputeSchema,
+  reviewProfileRequestSchema,
+  ReviewProfileRequestInput,
 } from '@dezzlr/shared';
 import { ZodValidationPipe } from '../../common/zod-pipe';
 import { CurrentUser, Roles } from '../auth/auth.decorators';
@@ -50,6 +52,26 @@ export class AdminController {
   @Get('merchants')
   listMerchants() {
     return this.admin.listMerchants();
+  }
+
+  @Get('profile-requests')
+  listProfileRequests(@Query('status') status?: string) {
+    return this.admin.listProfileRequests(status);
+  }
+
+  @HttpCode(200)
+  @Post('profile-requests/:id/review')
+  reviewProfileRequest(
+    @CurrentUser() user: AuthUser,
+    @Param('id') requestId: string,
+    @Body(new ZodValidationPipe(reviewProfileRequestSchema))
+    body: ReviewProfileRequestInput,
+    @Req() req: RequestWithContext,
+  ) {
+    return this.admin.reviewProfileRequest(user, requestId, body, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
   }
 
   @Get('merchants/:id/no-show-stats')

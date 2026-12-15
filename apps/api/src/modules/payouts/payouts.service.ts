@@ -3,6 +3,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import {
   CreatePayoutBatchInput,
+  formatMaskedPayoutDestination,
   MarkPayoutBatchPaidInput,
   UpsertPayoutAccountInput,
 } from '@dezzlr/shared';
@@ -526,7 +527,11 @@ export class PayoutsService {
         [merchantId],
       ),
       this.db.query<RowDataPacket[]>(
-        `SELECT verified_at FROM merchant_payout_accounts WHERE merchant_id = ? LIMIT 1`,
+        `SELECT verified_at, account_holder_name, upi_vpa, bank_ifsc, bank_account_last4,
+                (SELECT payout_hold_hours FROM platform_settings LIMIT 1) AS hold_hours
+         FROM merchant_payout_accounts
+         WHERE merchant_id = ?
+         LIMIT 1`,
         [merchantId],
       ),
     ]);
@@ -548,11 +553,29 @@ export class PayoutsService {
     const heldDisputePaise = byStatus.HELD_DISPUTE!;
     const inFlightPaise = byStatus.BATCHED!;
     const paidPaise = byStatus.PAID!;
+    const acct = accountRows[0];
+    const payoutMethod = acct ? (acct.upi_vpa ? ('UPI' as const) : ('BANK' as const)) : null;
 
     return {
       merchantId,
       accountConfigured: accountRows.length > 0,
-      accountVerified: Boolean(accountRows[0]?.verified_at),
+      accountVerified: Boolean(acct?.verified_at),
+      accountVerifiedAt: acct?.verified_at ? new Date(acct.verified_at).toISOString() : null,
+      accountHolderName: acct?.account_holder_name ? String(acct.account_holder_name) : null,
+      payoutMethod,
+      accountMaskedDestination: acct
+        ? formatMaskedPayoutDestination({
+            method: payoutMethod,
+            upiVpa: acct.upi_vpa ? String(acct.upi_vpa) : null,
+            bankIfsc: acct.bank_ifsc ? String(acct.bank_ifsc) : null,
+            bankAccountLast4: acct.bank_account_last4 ? String(acct.bank_account_last4) : null,
+          })
+        : null,
+      holdHours:
+        acct?.hold_hours !== undefined && acct?.hold_hours !== null
+          ? Number(acct.hold_hours)
+          : 24,
+      payoutScheduleMode: 'MANUAL_BATCH_TRANSFER',
       totals: {
         pendingHoldPaise,
         eligiblePaise,
@@ -915,7 +938,8 @@ export class PayoutsService {
                 mp.eligible_at, mp.batch_id, mp.created_at,
                 m.business_name,
                 o.order_number, o.status AS order_status, o.settlement_outcome, o.dispute_status,
-                mpa.verified_at AS account_verified_at,
+                mpa.id AS payout_account_id, mpa.account_holder_name, mpa.upi_vpa, mpa.bank_ifsc, mpa.bank_account_last4, mpa.verified_at AS account_verified_at,
+                (SELECT payout_hold_hours FROM platform_settings LIMIT 1) AS hold_hours,
                 pbi.utr, pbi.paid_at
          FROM merchant_payables mp
          JOIN merchants m ON m.id = mp.merchant_id
@@ -976,25 +1000,43 @@ export class PayoutsService {
         totalCount,
         countsByStatus,
       },
-      lines: lineRows.map((r) => ({
-        payableId: String(r.id),
-        orderId: String(r.order_id),
-        orderNumber: String(r.order_number),
-        merchantId: String(r.merchant_id),
-        merchantName: String(r.business_name),
-        kind: String(r.kind ?? 'PAYABLE'),
-        amountPaise: Number(r.amount_paise),
-        status: String(r.status),
-        eligibleAt: new Date(r.eligible_at).toISOString(),
-        orderStatus: String(r.order_status),
-        settlementOutcome: r.settlement_outcome ? String(r.settlement_outcome) : null,
-        disputeStatus: String(r.dispute_status ?? 'NONE'),
-        accountVerified: Boolean(r.account_verified_at),
-        batchId: r.batch_id ? String(r.batch_id) : null,
-        utr: r.utr ? String(r.utr) : null,
-        paidAt: r.paid_at ? new Date(r.paid_at).toISOString() : null,
-        createdAt: new Date(r.created_at).toISOString(),
-      })),
+      lines: lineRows.map((r) => {
+        const hasAccount = Boolean(
+          r.payout_account_id || r.upi_vpa || r.bank_ifsc || r.bank_account_last4 || r.account_verified_at,
+        );
+        const payoutMethod = r.upi_vpa ? ('UPI' as const) : r.bank_ifsc || r.bank_account_last4 ? ('BANK' as const) : null;
+        return {
+          payableId: String(r.id),
+          orderId: String(r.order_id),
+          orderNumber: String(r.order_number),
+          merchantId: String(r.merchant_id),
+          merchantName: String(r.business_name),
+          kind: String(r.kind ?? 'PAYABLE'),
+          amountPaise: Number(r.amount_paise),
+          status: String(r.status),
+          holdHours:
+            r.hold_hours !== undefined && r.hold_hours !== null ? Number(r.hold_hours) : 24,
+          eligibleAt: new Date(r.eligible_at).toISOString(),
+          orderStatus: String(r.order_status),
+          settlementOutcome: r.settlement_outcome ? String(r.settlement_outcome) : null,
+          disputeStatus: String(r.dispute_status ?? 'NONE'),
+          accountConfigured: hasAccount,
+          accountVerified: Boolean(r.account_verified_at),
+          payoutMethod,
+          destinationMasked: hasAccount
+            ? formatMaskedPayoutDestination({
+                method: payoutMethod,
+                upiVpa: r.upi_vpa ? String(r.upi_vpa) : null,
+                bankIfsc: r.bank_ifsc ? String(r.bank_ifsc) : null,
+                bankAccountLast4: r.bank_account_last4 ? String(r.bank_account_last4) : null,
+              })
+            : 'Not configured',
+          batchId: r.batch_id ? String(r.batch_id) : null,
+          utr: r.utr ? String(r.utr) : null,
+          paidAt: r.paid_at ? new Date(r.paid_at).toISOString() : null,
+          createdAt: new Date(r.created_at).toISOString(),
+        };
+      }),
     };
   }
 
