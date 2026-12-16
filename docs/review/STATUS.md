@@ -1,10 +1,42 @@
-# Phase 2 · local checks passed, security sign-off pending
+# Phase 2 · follow-up checks passed, two gaps remain
 
 16 December 2026 · hardening. Read [FINDINGS](FINDINGS.md) next. Leave the user's untracked DEZZLR_CODEX_PROMPT.md in place. Phase 0 evidence is in [BASELINE](BASELINE.md), [MAP](MAP.md) and [ROUTES](ROUTES.md). The old benchmark still fails on missing product_id.
 
 ## Scope and decisions
 
 The user approved customer web, merchant, admin and Expo mobile for launch, with SMS only for verification. Existing email/password login remains. No email provider or Google client IDs are wired. The user approved 200 paid SMS requests across all flows per IST day. Migrations 016 and 017 add SMS usage and a push receipt job type. No live deployment, provider activation, domain purchase, pricing or refund changes. Caddy is the Compose HTTPS gateway. Hosting choice remains open for Phase 6.
+
+## Current handoff · 16 December 2026
+
+**Phase 3 is paused at the owner's request.** Obtain independent verification of per-record isolation and current dependency advisories before closing Phase 2. I recommend completing these checks before refactoring so that authorization behavior has a baseline. No other known issue needs to hold up Phase 3.
+
+| Request | Result | Outstanding |
+|---|---|---|
+| 1. Per-record authorization | [Route, test and result](ROUTES.md#route-test-and-result) identifies 56 explicit record-reference routes among 134. a2a0fb9 exercises 375 permitted actor contexts. Two shops, their staff and two customers completed separate simulated order flows with independent state. Selected existing HTTP isolation cases passed. | **Partial.** Full cross-account read and write coverage for every handler was not performed. Guard success cannot establish record ownership. |
+| 2. Dependency audit | Fresh offline installation and production dependency tree checks succeeded. See output below. | **Open.** No new vulnerability scan or advisory count. Independent dependency review remains necessary. |
+| 3. SMS alerts | 715f057 adds a persistent admin dashboard alert and optional HTTPS callback. Synthetic tests passed for warning at 150, critical at 200, reset at 00:00 IST and independent attempts on two IST days. | **Locally verified.** No live recipient contacted. Owner configuration is optional for an external destination. See [deployment](../DEPLOYMENT.md#sms-and-push-delivery). |
+| 4. Jest and email recovery | The worker warning did not recur. 3b01248 corrected the three forgot-password screens and the merchant reset route. | **Known risks.** Original warning cause remains unknown. Separate signed-in email verification and password-change prompts still need alignment before launch. |
+
+### Latest checks
+
+Used a fresh Git export without the local .env and compared changed files using cmp. Node 26.4.0, npm 12.0.2, eight available CPUs. Only synthetic SMS and notification requests were used. No live service changes.
+
+- `npm ci --offline --ignore-scripts --no-audit` installed 1170 packages and printed deprecation warnings for inflight, glob, node-abort-controller and text-encoding. `npm ls --all --omit=dev` exited 0. Selected output from `npm ls --omit=dev zod css-what minimatch` follows. These commands describe resolved packages only.
+  - @dezzlr/api and @dezzlr/shared resolved zod@4.6.7. @hookform/resolvers@7.0.10 reused it.
+  - expo@58.1.1 → @expo/fingerprint@0.22.0 → minimatch@11.0.13 overridden.
+  - react-native-svg@15.16.0 → css-select@5.2.2 → css-what@8.1.0 overridden.
+- Before changes, `npm run test:unit -w @dezzlr/api` passed 81/81 five times in 8.176, 5.671, 4.497, 6.385 and 4.700 s. The same suite passed with `--runInBand --detectOpenHandles` in 6.490 s and with `--maxWorkers=2` in 2.140 s. Jest's installed worker pool gives processes 500 ms to exit (node_modules/jest-worker/build/base/BaseWorkerPool.js:27,124–140). This explains what triggers that warning. The specific original delay is unknown. No warning suppression or forced exit was added.
+- Final `npm run test:unit` passed 22 shared, 86 API, 13 customer-web and 9 portal tests (130 total). The portal tests use jsdom with native component stand-ins. The final serial API diagnostic passed 86/86 in 6.163 s with no open handle reported. `node --test scripts/mobile-dependencies.test.mjs` passed 2/2.
+- `npm run test:integration` passed 34/34 in 20.081 s against disposable MySQL 8.4.13, dezzlr_test, loopback port 63339. SQL confirmed two synthetic threshold days with 200 requests each, and a separate midnight fixture with 200 then 1. Container stopped. Only run this suite on an empty disposable database.
+- `npm run build` and `npm run typecheck` exited 0. Vite chunk warnings remain. Both offline Expo exports with two workers succeeded. `node scripts/production.test.mjs --boot` passed 5/5 in 106683.783792 ms, including disabled email in public configuration through HTTPS. No native-device or live webhook delivery claim.
+
+### Known risks and owner dependencies
+
+- **Independent verification needed** for the two open requests, full file validation and signed-in hosted checkout. Keep findings 04–11, 13 and 15–17 tracked. The two temporary dependency overrides exceed the parent ranges. See [SECURITY](SECURITY.md).
+- **Owner or environment dependent** work includes optional outgoing webhook configuration, delivery on live MSG91 and Expo devices, Razorpay activation and settlement, DNS/TLS, native builds, populated upgrades and backup restoration. No outbound alert URL was configured in the reviewed launch setup. The admin dashboard works without one.
+- Preserve conditional stock reclaim after expiry and the inclusive cancellation cutoff until the owner decides 06–07. Hosting selection remains for Phase 6. No Phase 3 changes made.
+
+## Earlier evidence
 
 ## Phase 1 evidence
 
@@ -59,9 +91,3 @@ Used isolated exports without the developer .env. Compared changed non-documenta
 | `node scripts/phase2-browser.mjs --boot` | One-off temporary harness before the mobile pins. Chrome 158 rendered customer, merchant and admin entry pages at 390 and 1280 pixels via local Caddy HTTP with no page errors or CSP warnings. Remote requests blocked. TLS checked separately. Harness excluded from the repository. |
 | `npm ls --omit=dev zod css-what minimatch` and `node --test scripts/mobile-dependencies.test.mjs` | Zod 4.6.7, css-what 8.1.0 and minimatch 11.0.13. Both matcher checks passed. |
 | `npm run export:android -w @dezzlr/customer-mobile -- --max-workers 2`, equivalent iOS export and `npm run prebuild -w @dezzlr/customer-mobile -- --platform all` | Both exports and project generation passed offline in the trial export using the same public API URL as above. Android still warned about expo-system-ui. From apps/customer-mobile, `../../node_modules/.bin/fingerprint fingerprint:generate --concurrent-io-limit 2` completed before and after prebuild with hash 4ddd8f38439351f0ad31d3a4bb23f801aea5dd2a. |
-
-### Pending and open questions
-
-**Phase 3 has not started.** The local defensive work above is complete. Full Phase 2 sign-off remains outstanding. No offensive testing or fresh dependency audit was performed. Record-level authorization coverage is selective. Full file validation, signed-in browser payment, native device behavior and live SMS, payment and push provider results remain unverified. No full Xcode or adb was available. See [SECURITY](SECURITY.md) for coverage limits. Wait for the owner's go-ahead before changing phases.
-
-Keep 04–11, 13 and 15–17 tracked. Finding 14 still needs device confirmation. In particular, some recovery screens still offer email despite the SMS-only launch choice. Public DNS/TLS, Razorpay activation and settlement, backup and restore, and populated upgrades remain unverified. Before changing money policy ask whether to preserve conditional stock reclaim after expiry (recommended when fulfillable, refund otherwise) and the inclusive cancellation cutoff (recommended to preserve behavior). See 06–07. Leave hosting selection for Phase 6.

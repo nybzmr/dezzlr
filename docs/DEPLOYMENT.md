@@ -27,7 +27,7 @@ docker compose --env-file .env.production exec -T -e ADMIN_EMAIL -e ADMIN_FULL_N
 unset ADMIN_EMAIL ADMIN_FULL_NAME ADMIN_PASSWORD
 ```
 
-Open each portal and fetch `/api/v1/config/public` on all four hosts. Check for Razorpay mode and disabled Google auth. This deployment uses existing email/password credentials with SMS verification and SMS recovery for eligible verified phones. Email OTP and Google sign-in are off. Some account screens still show unavailable options.
+Open each portal and fetch `/api/v1/config/public` on all four hosts. Check for Razorpay mode and disabled Google auth. This deployment uses existing email/password credentials with SMS verification and SMS recovery for eligible verified phones. Email OTP and Google sign-in are off. Forgot-password screens default to phone and use the public email availability flag. Some signed-in account screens still show unavailable options.
 
 Inside the API container, use `/health` for liveness and `/ready` for database readiness on port 3001. Send X-Metrics-Token to `/ready` and `/metrics` when METRICS_TOKEN is set. These probe endpoints are internal. Caddy proxies API paths and food illustrations. It serves Vite assets and SPA routes on the web origins.
 
@@ -36,6 +36,16 @@ Inside the API container, use `/health` for liveness and `/ready` for database r
 Migration 016 adds `sms_daily_usage`. Phone verification, password reset and password change share **200 paid MSG91 requests per IST calendar day**. The API reserves each request in MySQL before sending. Provider errors and timeouts consume a slot. After 200, legitimate requests also receive HTTP 429 until midnight IST (18:30 UTC). Console previews are excluded. Keep the host clock synchronized. The limit covers this installation's requests, with no guarantee about message segments, external sends or rupee charges.
 
 The migration cannot reconstruct earlier sends. For an existing installation, stop old writers and switch over before the first paid send of a new IST day. After a restore, reconcile the current day's count with provider records before resuming sends. Check `SELECT ist_day, requests FROM sms_daily_usage ORDER BY ist_day DESC LIMIT 2` for durable usage. Process counters `dezzlr_sms_dispatch_total`, `dezzlr_sms_accepted_total` and `dezzlr_sms_limit_reached_total` reset on restart.
+
+**Admin dashboard.** Signed-in admins see the current count on every tab. The display refreshes every minute while visible and on focus. A warning appears at 150–199. At 200, a critical notice explains that SMS codes are paused. Both show the next reset date at 00:00 IST. An unavailable reading is flagged, and any previous reading is marked as last known. The dashboard reads durable usage and needs no outgoing webhook.
+
+**Optional HTTPS notification.** Set `SMS_ALERT_WEBHOOK_URL` on the API to a private HTTPS receiver that accepts JSON. Keep the URL in protected configuration. Leave it empty for dashboard-only delivery. The Razorpay webhook secret is for incoming payment events and has no role in SMS alerts. Each qualifying counter update makes at most one independent POST for that threshold on that IST day. The body contains only the event name, IST date, request count, limit, severity and reset timestamp.
+
+```json
+{"event":"sms_daily_usage","istDay":"2030-01-01","requests":150,"limit":200,"severity":"warning","resetsAt":"2030-01-02T00:00:00+05:30"}
+```
+
+At 200 the severity is `critical`. The sender refuses redirects, times out after five seconds and never waits for the receiver before sending an OTP. Check `dezzlr_sms_alert_sent_total` for HTTP acceptance and `dezzlr_sms_alert_failed_total` for failures. Delivery is best effort. There are no automatic retries or historical sends. A process exit or network failure can lose a notification. A receiver's 2xx response does not establish human receipt. The dashboard remains available if the receiver fails.
 
 Migration 017 adds `CHECK_PUSH_RECEIPTS` to the job types. Deploy the API and worker together. New [Expo tickets](https://docs.expo.dev/push-notifications/sending-notifications/) with IDs get a receipt check after 15 minutes. Compare `dezzlr_push_tickets_total` and `dezzlr_push_receipts_total` by outcome. Investigate unknown results, failed jobs and any increase in `dezzlr_push_untracked_total` (receipt scheduling failed). A successful receipt confirms handoff only. Avoid resending solely because a receipt is missing.
 
