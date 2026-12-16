@@ -468,12 +468,8 @@ export class PaymentsService {
       return {
         redirectUrl: `dezzlr://payment-result?orderId=${encodeURIComponent(orderId)}&status=success`,
       };
-    } catch (err) {
-      this.obs.log('warn', 'hosted_checkout_verify_failed', {
-        attemptId,
-        orderId,
-        error: err instanceof Error ? err.message : String(err),
-      });
+    } catch {
+      this.obs.log('warn', 'hosted_checkout_verify_failed');
       return {
         redirectUrl: `dezzlr://payment-result?orderId=${encodeURIComponent(orderId)}&status=failed`,
       };
@@ -2010,11 +2006,8 @@ export class PaymentsService {
         ) {
           reconciled++;
         }
-      } catch (err) {
-        this.obs.log('warn', 'reconcile_gateway_order_failed', {
-          orderId,
-          error: err instanceof Error ? err.message : String(err),
-        });
+      } catch {
+        this.obs.log('warn', 'reconcile_gateway_order_failed');
       }
     }
 

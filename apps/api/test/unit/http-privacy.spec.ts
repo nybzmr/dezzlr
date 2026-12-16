@@ -52,3 +52,24 @@ it('uses a constant for unmatched routes including framework-generated messages'
   expect(res.status).toHaveBeenCalledWith(404);
   expect(JSON.stringify([logs.mock.calls, res.json.mock.calls])).not.toContain('sample-');
 });
+
+it('retains operational fields while dropping personal and free-form provider data from structured logs', () => {
+  const output = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  const obs = new ObservabilityService();
+  try {
+    const privateFields = {
+      body: 'sample-body', error: 'sample-error', userId: 'sample-user',
+      phone: 'sample-phone', extra: { provider: 'sample-provider' },
+    };
+    obs.log('warn', 'expo_push_http_error', { ...privateFields, status: 503 });
+    obs.log('warn', 'hosted_checkout_verify_failed', { ...privateFields, orderId: 'sample-order' });
+    obs.log('warn', 'job_worker_tick_error', privateFields);
+    expect(output).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(output.mock.calls[0]![0])).toMatchObject({
+      event: 'expo_push_http_error', status: 503, service: 'dezzlr-api',
+    });
+    expect(JSON.stringify(output.mock.calls)).not.toContain('sample-');
+  } finally {
+    output.mockRestore();
+  }
+});
