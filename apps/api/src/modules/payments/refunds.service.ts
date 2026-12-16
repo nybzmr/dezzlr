@@ -687,7 +687,7 @@ export class RefundsService {
   ) {
     const req = await this.db.withTransaction(async (conn) => {
       const [orderRows] = await conn.query<RowDataPacket[]>(
-        'SELECT status FROM orders WHERE id = ? FOR UPDATE',
+        'SELECT status, dispute_status, no_show_at FROM orders WHERE id = ? FOR UPDATE',
         [orderId],
       );
       const order = orderRows[0];
@@ -696,6 +696,13 @@ export class RefundsService {
       }
 
       const status = String(order.status);
+      if (order.dispute_status === 'OPEN' || order.dispute_status === 'RESOLVED_MERCHANT' ||
+          (order.no_show_at && order.dispute_status !== 'RESOLVED_CUSTOMER')) {
+        throw Errors.conflict('DISPUTE_REQUIRED', 'Use dispute review to resolve contested pickups');
+      }
+      if (order.dispute_status === 'RESOLVED_CUSTOMER' && input.kind !== 'FULL') {
+        throw Errors.conflict('FULL_REFUND_REQUIRED', 'Customer resolutions include the platform fee');
+      }
       if (
         status === 'FEE_PENDING' ||
         status === 'RESERVED' ||

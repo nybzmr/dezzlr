@@ -2360,6 +2360,9 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       }
     }
     const missedId = missedOrder.body.id;
+    await request(app.getHttpServer()).post(`${prefix}/orders/${missedId}/refund`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ kind: 'FULL', reason: 'Missed pickup alone' }).expect(409);
     for (const type of ['SELLER_DECISION_REMINDER', 'SELLER_DECISION_TIMEOUT']) {
       expect(await db.query('SELECT id FROM background_jobs WHERE job_type = ?', [type])).toHaveLength(0);
       await expect(jobsWorker.executeJob(type, { orderId: missedId })).rejects.toThrow('Unsupported job type');
@@ -2843,12 +2846,23 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       m1VoidedDispute.orderId,
     ]);
     await payoutsService.holdForDispute(m1VoidedDispute.orderId);
-    await payoutsService.releaseAfterDispute(m1VoidedDispute.orderId, 'RESOLVED_CUSTOMER');
     await request(app.getHttpServer())
       .post(`${prefix}/orders/${m1VoidedDispute.orderId}/refund`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ kind: 'FOOD_ONLY', reason: 'Dispute resolved in customer favour' })
+      .send({ kind: 'FOOD_ONLY', reason: 'Open dispute' }).expect(409);
+    await payoutsService.releaseAfterDispute(m1VoidedDispute.orderId, 'RESOLVED_CUSTOMER');
+    await db.execute("UPDATE orders SET dispute_status = 'RESOLVED_CUSTOMER' WHERE id = ?", [m1VoidedDispute.orderId]);
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${m1VoidedDispute.orderId}/refund`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ kind: 'FOOD_ONLY', reason: 'Dispute resolved in customer favour' }).expect(409);
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${m1VoidedDispute.orderId}/refund`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ kind: 'FULL', reason: 'Dispute resolved in customer favour' })
       .expect(201);
+    expect(await db.query('SELECT id FROM orders WHERE id = ? AND refunded_paise = total_paise', [m1VoidedDispute.orderId]))
+      .toHaveLength(1);
     await jobsWorker.runOnce();
 
     const [voidPayable] = await db.query<any[]>(
@@ -3473,7 +3487,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     await request(app.getHttpServer())
       .post(`${prefix}/orders/${earlyCancelOrd.orderId}/dispute`)
       .set('Authorization', `Bearer ${cust.token}`)
-      .send({ kind: 'OTHER', description: 'Cannot dispute early cancel' })
+      .send({ kind: 'OTHER', description: 'Cannot dispute a confirmed order' })
       .expect(409);
 
     const lateCancelOrd = await createPaidOrder(cust.token, m1.locationId, l1.id);
@@ -3498,7 +3512,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .send({ kind: 'STORE_CLOSED', description: 'Shop closed when I arrived' })
       .expect(201);
 
-    // At 1 lost dispute (forfeitedA) and 4 decisions, m1 is NOT flagged yet
+    // At 1 lost dispute (forfeitedA) and 4 missed pickups, m1 is NOT flagged yet
     const m1AtOneLost = await request(app.getHttpServer())
       .get(`${prefix}/admin/merchants/${m1.merchantId}/no-show-stats`)
       .set('Authorization', `Bearer ${adminToken}`)
@@ -3533,7 +3547,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .send({ qrToken: collectedPaidOrd.qrToken, foodHandedOverConfirmed: true })
       .expect(200);
 
-    // COLLECTED order rejects kind !== WRONG_FOOD
+    // Collected orders only allow wrong or unsafe food disputes
     await request(app.getHttpServer())
       .post(`${prefix}/orders/${collectedPaidOrd.orderId}/dispute`)
       .set('Authorization', `Bearer ${cust.token}`)
