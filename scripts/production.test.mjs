@@ -42,3 +42,29 @@ test('missing production credentials prevent startup', () => {
   }
 });
 
+test('separate named volumes cover both storage paths', () => {
+  const mounts = services.api.volumes.filter(v => v.type === 'volume');
+  const paths = ['/var/dezzlr/private-uploads', '/var/dezzlr/public-media'];
+  assert.equal(services.api.environment.PRIVATE_UPLOAD_DIR, paths[0]);
+  assert.deepEqual(paths.map(p => mounts.find(v => v.target === p)?.source),
+    ['dezzlr_private_uploads', 'dezzlr_public_media']);
+});
+
+if (process.argv.includes('--boot')) {
+  test('empty database boots and both upload trees survive API replacement', () => {
+    const exec = (...args) => compose('exec', '-T', 'api', ...args);
+    assert.ok(Object.values(services).every(s => !s.container_name));
+    try {
+      compose('up', '--build', '--wait', '--wait-timeout', '120');
+      assert.equal(exec('id', '-un').trim(), 'node');
+      exec('sh', '-ec', 'echo private > "$PRIVATE_UPLOAD_DIR/probe"; echo public > "$PRIVATE_UPLOAD_DIR/../public-media/probe"');
+      compose('up', '--wait', '--wait-timeout', '90', '--force-recreate', '--no-deps', 'api');
+      assert.equal(exec('sh', '-ec', 'cat "$PRIVATE_UPLOAD_DIR/probe" "$PRIVATE_UPLOAD_DIR/../public-media/probe"'), 'private\npublic\n');
+      exec('node', '-e', `fetch("http://localhost:3001/ready", {
+        headers: {"X-Metrics-Token": process.env.METRICS_TOKEN}
+      }).then(async r => {if ((await r.json()).database !== 'connected') process.exit(1)})`);
+    } finally {
+      compose('down', '--volumes', '--rmi', 'local');
+    }
+  });
+}

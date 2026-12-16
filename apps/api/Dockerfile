@@ -32,6 +32,10 @@ COPY --chown=node:node --from=builder /app/apps/api/dist ./apps/api/dist
 COPY --chown=node:node --from=builder /app/apps/api/public ./apps/api/public
 COPY --chown=node:node --from=builder /app/apps/api/migrations ./apps/api/migrations
 
+RUN mkdir -p /var/dezzlr/private-uploads /var/dezzlr/public-media \
+    && chown node:node /var/dezzlr/private-uploads /var/dezzlr/public-media \
+    && chmod 700 /var/dezzlr/private-uploads /var/dezzlr/public-media
+
 RUN mkdir -p /app/.dev/private-uploads && chown node:node /app /app/.dev /app/.dev/private-uploads /app/apps /app/apps/api /app/packages /app/packages/shared
 
 USER node

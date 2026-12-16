@@ -1,7 +1,6 @@
 services:
   mysql:
     image: mysql:8.4
-    container_name: dezzlr-mysql
     restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set strong MYSQL_ROOT_PASSWORD}
@@ -17,7 +16,7 @@ services:
       - --max-connections=250
       - --default-time-zone=+00:00
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p\"$$MYSQL_ROOT_PASSWORD\""]
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p\"$$MYSQL_ROOT_PASSWORD\""]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -26,7 +25,6 @@ services:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
-    container_name: dezzlr-api
     restart: unless-stopped
     depends_on:
       mysql:
@@ -68,9 +66,18 @@ services:
       JOB_WORKER_ENABLED: "true"
     volumes:
       - dezzlr_private_uploads:/var/dezzlr/private-uploads
-    ports:
-      - "127.0.0.1:3001:3001"
+      - dezzlr_public_media:/var/dezzlr/public-media
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3001/ready', {headers: {'X-Metrics-Token': process.env.METRICS_TOKEN || ''}}).then(r => process.exit(r.ok ? 0 : 1))"
+      interval: 5s
+      timeout: 4s
+      retries: 15
 
 volumes:
   dezzlr_mysql_data:
   dezzlr_private_uploads:
+  dezzlr_public_media:
