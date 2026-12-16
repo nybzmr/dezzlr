@@ -6223,4 +6223,49 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     await check(first, 'COLLECTED');
     await check(second, 'CONFIRMED');
   });
+  it.each(['success', 'failure'])('leaves a reassigned job alone after stale worker %s', async outcome => {
+    const id = crypto.randomUUID();
+    await db.execute(
+      `INSERT INTO background_jobs (id, job_type, payload_json, run_at)
+       VALUES (?, 'EXPIRE_RESERVATION', '{}', '2001-01-01')`, [id],
+    );
+    const execute = jest.spyOn(jobsWorker, 'executeJob').mockImplementationOnce(async () => {
+      await db.execute(
+        `UPDATE background_jobs SET locked_by = 'replacement', attempts = attempts + 1 WHERE id = ?`, [id],
+      );
+      if (outcome === 'failure') throw new Error('Simulated stale failure');
+    });
+    try {
+      const count = await jobsWorker.runOnce(1);
+      expect(await db.query('SELECT status, locked_by, attempts FROM background_jobs WHERE id = ?', [id]))
+        .toEqual([{ status: 'PROCESSING', locked_by: 'replacement', attempts: 2 }]);
+      expect(count).toBe(0);
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
+  it('keeps a single recurring schedule after retry exhaustion', async () => {
+    await jobsWorker.ensurePayoutEligibilityJobScheduled();
+    await db.execute(
+      `UPDATE background_jobs SET max_attempts = 1, run_at = '2000-01-01'
+       WHERE dedupe_key = 'payout-eligibility'`,
+    );
+    const pass = jest.spyOn(payoutsService, 'processPayoutEligibilityPass')
+      .mockRejectedValueOnce(new Error('Simulated payout outage'));
+    try {
+      await jobsWorker.runOnce(1);
+      expect(pass).toHaveBeenCalledTimes(1);
+      expect(await db.query(
+        `SELECT status, dedupe_key FROM background_jobs WHERE job_type = 'PAYOUT_ELIGIBILITY'
+         AND status IN ('PENDING', 'DEAD_LETTER') ORDER BY status`,
+      )).toEqual([
+        { status: 'PENDING', dedupe_key: 'payout-eligibility' },
+        { status: 'DEAD_LETTER', dedupe_key: null },
+      ]);
+    } finally {
+      pass.mockRestore();
+    }
+  });
+
 });

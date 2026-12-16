@@ -5,7 +5,7 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
-import { RowDataPacket } from 'mysql2/promise';
+import { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { AppConfig } from '../../config/env';
 import { APP_CONFIG, DatabaseService } from '../../database/database.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -17,6 +17,12 @@ import { RefundsService } from '../payments/refunds.service';
 import { PAYOUT_ELIGIBILITY_DEDUPE_KEY } from '../payouts/payouts.jobs';
 import { PayoutsService } from '../payouts/payouts.service';
 import { ReservationsService } from '../reservations/reservations.service';
+
+const recurring = {
+  RECONCILE_GATEWAY: { key: 'reconcile-gateway', seconds: 300 },
+  DETECT_NO_SHOWS: { key: DETECT_NO_SHOWS_DEDUPE_KEY, seconds: 60 },
+  PAYOUT_ELIGIBILITY: { key: PAYOUT_ELIGIBILITY_DEDUPE_KEY, seconds: 600 },
+};
 
 @Injectable()
 export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
@@ -57,75 +63,62 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
     this.timer.unref();
   }
 
-  async ensureReconcileGatewayJobScheduled(): Promise<void> {
-    const existing = await this.db.query<RowDataPacket[]>(
-      `SELECT id FROM background_jobs
-       WHERE job_type = 'RECONCILE_GATEWAY'
-         AND status IN ('PENDING', 'PROCESSING')
-       LIMIT 1`,
-    );
-    if (existing.length > 0) {
-      return;
-    }
-    await this.db.execute(
-      `UPDATE background_jobs
-       SET dedupe_key = NULL
-       WHERE dedupe_key = 'reconcile-gateway'
-         AND status NOT IN ('PENDING', 'PROCESSING')`,
-    );
-    await this.db.execute(
-      `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
-       VALUES (?, 'RECONCILE_GATEWAY', 'reconcile-gateway', '{}', 'PENDING', NOW(3))`,
-      [crypto.randomUUID()],
-    );
+  ensureReconcileGatewayJobScheduled() {
+    return this.ensureRecurring('RECONCILE_GATEWAY');
   }
 
-  async ensureDetectNoShowsJobScheduled(): Promise<void> {
-    const existing = await this.db.query<RowDataPacket[]>(
-      `SELECT id FROM background_jobs
-       WHERE job_type = 'DETECT_NO_SHOWS'
-         AND status IN ('PENDING', 'PROCESSING')
-       LIMIT 1`,
-    );
-    if (existing.length > 0) {
-      return;
-    }
-    await this.db.execute(
-      `UPDATE background_jobs
-       SET dedupe_key = NULL
-       WHERE dedupe_key = ?
-         AND status NOT IN ('PENDING', 'PROCESSING')`,
-      [DETECT_NO_SHOWS_DEDUPE_KEY],
-    );
-    await this.db.execute(
-      `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
-       VALUES (?, 'DETECT_NO_SHOWS', ?, '{}', 'PENDING', NOW(3))`,
-      [crypto.randomUUID(), DETECT_NO_SHOWS_DEDUPE_KEY],
-    );
+  ensureDetectNoShowsJobScheduled() {
+    return this.ensureRecurring('DETECT_NO_SHOWS');
   }
 
-  async ensurePayoutEligibilityJobScheduled(): Promise<void> {
-    const existing = await this.db.query<RowDataPacket[]>(
-      `SELECT id FROM background_jobs
-       WHERE job_type = 'PAYOUT_ELIGIBILITY'
-         AND status IN ('PENDING', 'PROCESSING')
-       LIMIT 1`,
-    );
-    if (existing.length > 0) {
-      return;
-    }
-    await this.db.execute(
-      `UPDATE background_jobs
-       SET dedupe_key = NULL
-       WHERE dedupe_key = ?
-         AND status NOT IN ('PENDING', 'PROCESSING')`,
-      [PAYOUT_ELIGIBILITY_DEDUPE_KEY],
-    );
-    await this.db.execute(
-      `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
-       VALUES (?, 'PAYOUT_ELIGIBILITY', ?, '{}', 'PENDING', NOW(3))`,
-      [crypto.randomUUID(), PAYOUT_ELIGIBILITY_DEDUPE_KEY],
-    );
+  ensurePayoutEligibilityJobScheduled() {
+    return this.ensureRecurring('PAYOUT_ELIGIBILITY');
+  }
+
+  private async ensureRecurring(type: keyof typeof recurring): Promise<void> {
+    const { key } = recurring[type];
+    await this.db.withTransaction(async conn => {
+      await conn.execute(
+        `UPDATE background_jobs SET dedupe_key = NULL
+         WHERE dedupe_key = ? AND status NOT IN ('PENDING', 'PROCESSING')`,
+        [key],
+      );
+      await conn.execute(
+        `INSERT INTO background_jobs (id, job_type, dedupe_key, payload_json, run_at)
+         VALUES (?, ?, ?, '{}', NOW(3)) ON DUPLICATE KEY UPDATE id = id`,
+        [crypto.randomUUID(), type, key],
+      );
+    });
+  }
+
+  // Only the current lease can publish the result or hand off a recurring schedule.
+  private async finish(job: RowDataPacket, error: string | null): Promise<boolean> {
+    const attempts = Number(job.attempts) + 1;
+    const retry = error !== null && attempts < Number(job.max_attempts);
+    const status = error === null ? 'COMPLETED' : retry ? 'PENDING' : 'DEAD_LETTER';
+    const schedule = recurring[job.job_type as keyof typeof recurring];
+    const reschedule = !retry && schedule && schedule.key === job.dedupe_key;
+    const backoff = retry ? Math.min(300, 2 ** attempts * 5) : 0;
+    return this.db.withTransaction(async conn => {
+      const [result] = await conn.execute<ResultSetHeader>(
+        `UPDATE background_jobs
+         SET status = ?, last_error = ?, locked_by = NULL, locked_at = NULL,
+             completed_at = IF(? = 'COMPLETED', NOW(3), NULL),
+             run_at = IF(? > 0, DATE_ADD(NOW(3), INTERVAL ? SECOND), run_at),
+             dedupe_key = IF(?, NULL, dedupe_key)
+         WHERE id = ? AND status = 'PROCESSING' AND locked_by = ? AND attempts = ?`,
+        [status, error, status, backoff, backoff, Boolean(reschedule), job.id, this.workerId, attempts],
+      );
+      if (!result.affectedRows) return false;
+      if (reschedule) {
+        await conn.execute(
+          `INSERT INTO background_jobs (id, job_type, dedupe_key, payload_json, run_at)
+           VALUES (?, ?, ?, '{}', DATE_ADD(NOW(3), INTERVAL ? SECOND))`,
+          [crypto.randomUUID(), job.job_type, schedule.key, schedule.seconds],
+        );
+      }
+      return true;
+    });
   }
 
   onModuleDestroy(): void {
@@ -177,7 +170,7 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
 
       const claimedJobs = await this.db.withTransaction(async (conn) => {
         const [rows] = await conn.query<RowDataPacket[]>(
-          `SELECT id, job_type, payload_json, attempts, max_attempts
+          `SELECT id, job_type, dedupe_key, payload_json, attempts, max_attempts
            FROM background_jobs
            WHERE status = 'PENDING' AND run_at <= NOW(3)
            ORDER BY run_at ASC
@@ -202,48 +195,32 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
       });
 
       for (const job of claimedJobs) {
-        const jobId = String(job.id);
-        const attempts = Number(job.attempts) + 1;
-        const maxAttempts = Number(job.max_attempts);
-        const payload =
-          typeof job.payload_json === 'string'
+        const jobType = String(job.job_type);
+        // A slow earlier job may have let another worker reclaim this batch entry.
+        const lease = await this.db.execute(
+          `UPDATE background_jobs SET locked_at = NOW(3)
+           WHERE id = ? AND status = 'PROCESSING' AND locked_by = ? AND attempts = ?`,
+          [job.id, this.workerId, Number(job.attempts) + 1],
+        );
+        if (!lease.affectedRows) continue;
+        let error: string | null = null;
+        try {
+          const payload = typeof job.payload_json === 'string'
             ? JSON.parse(job.payload_json)
             : job.payload_json;
-
-        try {
-          await this.executeJob(String(job.job_type), payload);
-          await this.db.execute(
-            `UPDATE background_jobs
-             SET status = 'COMPLETED', completed_at = NOW(3), locked_by = NULL, last_error = NULL
-             WHERE id = ?`,
-            [jobId],
-          );
-          this.obs.inc('dezzlr_jobs_completed_total', {
-            jobType: String(job.job_type),
-          });
-          processedCount++;
+          await this.executeJob(jobType, payload);
         } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          const dead = attempts >= maxAttempts;
-          const backoffSeconds = Math.min(300, Math.pow(2, attempts) * 5);
-          await this.db.execute(
-            `UPDATE background_jobs
-             SET status = ?,
-                 last_error = ?,
-                 locked_by = NULL,
-                 locked_at = NULL,
-                 run_at = DATE_ADD(NOW(3), INTERVAL ? SECOND)
-             WHERE id = ?`,
-            [
-              dead ? 'DEAD_LETTER' : 'PENDING',
-              message.slice(0, 1000),
-              backoffSeconds,
-              jobId,
-            ],
-          );
+          error = (err instanceof Error ? err.message : String(err)).slice(0, 1000);
+        }
+
+        if (!await this.finish(job, error)) continue;
+        if (error === null) {
+          this.obs.inc('dezzlr_jobs_completed_total', { jobType });
+          processedCount++;
+        } else {
           this.obs.inc('dezzlr_jobs_failed_total', {
-            jobType: String(job.job_type),
-            dead: String(dead),
+            jobType,
+            dead: String(Number(job.attempts) + 1 >= Number(job.max_attempts)),
           });
         }
       }
@@ -296,16 +273,6 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
     }
     if (jobType === 'RECONCILE_GATEWAY') {
       await this.payments.reconcileStaleGatewayAttempts(50);
-      await this.db.execute(
-        `UPDATE background_jobs
-         SET dedupe_key = NULL
-         WHERE dedupe_key = 'reconcile-gateway'`,
-      );
-      await this.db.execute(
-        `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
-         VALUES (?, 'RECONCILE_GATEWAY', 'reconcile-gateway', '{}', 'PENDING', DATE_ADD(NOW(3), INTERVAL 5 MINUTE))`,
-        [crypto.randomUUID()],
-      );
       return;
     }
     if (jobType === 'PICKUP_REMINDER') {
@@ -331,17 +298,6 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
     }
     if (jobType === 'DETECT_NO_SHOWS') {
       await this.noShows.detectAndMarkNoShows(50);
-      await this.db.execute(
-        `UPDATE background_jobs
-         SET dedupe_key = NULL
-         WHERE dedupe_key = ?`,
-        [DETECT_NO_SHOWS_DEDUPE_KEY],
-      );
-      await this.db.execute(
-        `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
-         VALUES (?, 'DETECT_NO_SHOWS', ?, '{}', 'PENDING', DATE_ADD(NOW(3), INTERVAL 60 SECOND))`,
-        [crypto.randomUUID(), DETECT_NO_SHOWS_DEDUPE_KEY],
-      );
       return;
     }
     if (jobType === 'SELLER_DECISION_REMINDER') {
@@ -360,17 +316,6 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
     }
     if (jobType === 'PAYOUT_ELIGIBILITY') {
       await this.payouts.processPayoutEligibilityPass();
-      await this.db.execute(
-        `UPDATE background_jobs
-         SET dedupe_key = NULL
-         WHERE dedupe_key = ?`,
-        [PAYOUT_ELIGIBILITY_DEDUPE_KEY],
-      );
-      await this.db.execute(
-        `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
-         VALUES (?, 'PAYOUT_ELIGIBILITY', ?, '{}', 'PENDING', DATE_ADD(NOW(3), INTERVAL 10 MINUTE))`,
-        [crypto.randomUUID(), PAYOUT_ELIGIBILITY_DEDUPE_KEY],
-      );
       return;
     }
 
