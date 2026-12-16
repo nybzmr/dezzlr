@@ -355,7 +355,7 @@ export class AuthController {
   @ApiBearerAuth()
   @Get('me')
   me(@CurrentUser() user: AuthUser) {
-    return this.authService.getProfile(user.id);
+    return this.authService.accounts.getProfile(user.id);
   }
 
   @ApiBearerAuth()
@@ -366,7 +366,7 @@ export class AuthController {
     body: z.infer<typeof updateProfileSchema>,
     @Req() req: RequestWithContext,
   ) {
-    return this.authService.updateProfile(user.id, body, {
+    return this.authService.accounts.updateProfile(user.id, body, {
       ip: req.ip,
       requestId: req.requestId,
     });
@@ -382,7 +382,7 @@ export class AuthController {
     body: z.infer<typeof redeemReferralSchema>,
     @Req() req: RequestWithContext,
   ) {
-    return this.authService.redeemReferralCode(user.id, body.code, {
+    return this.authService.accounts.redeemReferralCode(user.id, body.code, {
       ip: req.ip,
       requestId: req.requestId,
     });
@@ -446,7 +446,7 @@ export class AuthController {
     @Body(new ZodValidationPipe(preferencesSchema))
     body: z.infer<typeof preferencesSchema>,
   ) {
-    return this.authService.updatePreferences(user.id, body.preferredLocale);
+    return this.authService.accounts.updatePreferences(user.id, body.preferredLocale);
   }
 
   @ApiBearerAuth()
@@ -457,7 +457,7 @@ export class AuthController {
     @Req() req: RequestWithContext,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const result = await this.authService.deleteCustomerAccount(user.id, {
+    const result = await this.authService.accounts.deleteCustomerAccount(user.id, {
       ip: req.ip,
       requestId: req.requestId,
     });
