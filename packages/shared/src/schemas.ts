@@ -313,7 +313,7 @@ export interface IstEndTimeOption {
   isNextDay: boolean;
 }
 
-function parseIstDateBaseUtcMs(istDateStr: string): number | null {
+export function parseIstDateBaseUtcMs(istDateStr: string): number | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(istDateStr.trim());
   if (!match) return null;
   const year = Number(match[1]);

@@ -6223,4 +6223,16 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(await db.query('SELECT available_qty, reserved_qty FROM food_listings WHERE id = ?', [listing.id]))
       .toEqual([{ available_qty: 5, reserved_qty: 0 }]);
   });
+
+  it('uses calendar-valid IST finance ranges and rejects ambiguous timestamps', async () => {
+    const range = (from: string, to = from) => request(app.getHttpServer())
+      .get(`${prefix}/admin/finance/summary`).query({ from, to }).set('Authorization', `Bearer ${adminToken}`);
+    expect((await range('2028-02-29').expect(200)).body).toMatchObject({
+      from: '2028-02-28T18:30:00.000Z', to: '2028-02-29T18:29:59.999Z',
+    });
+    await range('2027-02-29').expect(400);
+    await range('2026-12-17T12:00:00').expect(400);
+    await range('2026-12-17T12:00:00+05:30').expect(200);
+    await range('2026-12-17', '2026-12-16').expect(400);
+  });
 });

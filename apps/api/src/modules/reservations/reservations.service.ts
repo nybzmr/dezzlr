@@ -1,3 +1,4 @@
+import { parseDateRange } from '../../common/date-range';
 import crypto from 'node:crypto';
 import { forwardRef, Inject, Injectable } from '@nestjs/common';
 import { PoolConnection, RowDataPacket } from 'mysql2/promise';
@@ -26,14 +27,6 @@ function formatOrderNumber(): string {
   const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
   return `DZ-${datePart}-${rand}`;
-}
-
-function parseIstDateBoundary(dateStr: string | undefined, endOfDay: boolean): Date | null {
-  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) return null;
-  const parsed = new Date(
-    `${dateStr.trim()}${endOfDay ? 'T23:59:59.999+05:30' : 'T00:00:00.000+05:30'}`,
-  );
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
 @Injectable()
@@ -958,12 +951,11 @@ export class ReservationsService {
       where.push('(o.order_number LIKE ? OR o.pickup_code LIKE ? OR u.full_name LIKE ?)');
       params.push(like, like, like);
     }
-    const fromBoundary = parseIstDateBoundary(filters.fromDate, false);
+    const { start: fromBoundary, end: toBoundary } = parseDateRange(filters.fromDate, filters.toDate);
     if (fromBoundary) {
       where.push('o.created_at >= ?');
       params.push(fromBoundary);
     }
-    const toBoundary = parseIstDateBoundary(filters.toDate, true);
     if (toBoundary) {
       where.push('o.created_at <= ?');
       params.push(toBoundary);
