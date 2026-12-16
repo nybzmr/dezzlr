@@ -30,5 +30,13 @@
     "test:integration": "npm run test:integration --workspace=@dezzlr/api",
     "test:bench": "npm run test:bench --workspace=@dezzlr/api",
     "typecheck": "npm run typecheck --workspace=@dezzlr/shared && npm run typecheck --workspace=@dezzlr/api && npm run typecheck --workspace=@dezzlr/customer-web && npm run typecheck --workspace=@dezzlr/customer-mobile && npm run typecheck --workspace=@dezzlr/merchant && npm run typecheck --workspace=@dezzlr/admin"
+  },
+  "overrides": {
+    "@expo/fingerprint@0.22.0": {
+      "minimatch": "11.0.13"
+    },
+    "css-select@5.2.2": {
+      "css-what": "8.1.0"
+    }
   }
 }
