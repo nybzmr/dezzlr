@@ -3,6 +3,7 @@ import { forwardRef, Inject, Injectable } from '@nestjs/common';
 import { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import {
   calculateOrderTotals,
+  canOrderTransition,
   CreateReservationInput,
   evaluateDisputeEligibility,
   OrderStatus,
@@ -500,7 +501,7 @@ export class ReservationsService {
       currentStatus === 'RESERVED' ||
       currentStatus === 'PAYMENT_PENDING';
 
-    if (!isUnpaidHold && currentStatus !== 'CONFIRMED') {
+    if (!canOrderTransition(currentStatus, targetStatus)) {
       return { released: false, orderStatus: currentStatus };
     }
 

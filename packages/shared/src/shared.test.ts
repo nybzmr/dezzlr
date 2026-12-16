@@ -1134,3 +1134,8 @@ test('contact change schemas normalize email and Indian phone numbers and requir
     false,
   );
 });
+
+test('a confirmed order no longer has an expirable hold', () => {
+  assert.equal(canOrderTransition('CONFIRMED', 'EXPIRED'), false);
+  assert.equal(canOrderTransition('PAYMENT_PENDING', 'EXPIRED'), true);
+});

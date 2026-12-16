@@ -1,3 +1,4 @@
+import { ReservationsService } from '../../src/modules/reservations/reservations.service';
 import { PaymentsService } from '../../src/modules/payments/payments.service';
 import { METHOD_METADATA } from '@nestjs/common/constants';
 import { ModulesContainer, Reflector } from '@nestjs/core';
@@ -5843,6 +5844,15 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       await conn.rollback();
       conn.release();
     }
+  });
+
+  it('cannot expire a paid hold when a competing capture finishes first', async () => {
+    const { orderId, listingId } = await paidOrder('paidhold');
+    const release = await db.withTransaction(conn => app.get(ReservationsService)
+      .releaseReservationInTx(conn, orderId, 'EXPIRED', 'SYSTEM', null, 'Late capture cleanup'));
+    expect(release).toEqual({ released: false, orderStatus: 'CONFIRMED' });
+    expect(await db.query('SELECT reserved_qty FROM food_listings WHERE id = ?', [listingId]))
+      .toEqual([{ reserved_qty: 1 }]);
   });
 
   it.each(['qrToken', 'pickupCode'] as const)('checks both ends of the collection window with %s', async kind => {
