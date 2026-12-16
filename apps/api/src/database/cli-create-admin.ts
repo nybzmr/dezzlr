@@ -32,16 +32,16 @@ export class AdminAlreadyExistsError extends Error {
 
 const createAdminInputSchema = z.object({
   email: z
-    .string({ required_error: 'ADMIN_EMAIL is required' })
+    .string({ error: 'ADMIN_EMAIL is required' })
     .trim()
     .email('ADMIN_EMAIL must be a valid email address')
     .max(190, 'ADMIN_EMAIL must be at most 190 characters')
     .transform((v) => v.toLowerCase()),
   password: z
-    .string({ required_error: 'ADMIN_PASSWORD is required' })
+    .string({ error: 'ADMIN_PASSWORD is required' })
     .min(12, 'ADMIN_PASSWORD must be at least 12 characters'),
   fullName: z
-    .string({ required_error: 'ADMIN_FULL_NAME is required' })
+    .string({ error: 'ADMIN_FULL_NAME is required' })
     .trim()
     .min(1, 'ADMIN_FULL_NAME is required')
     .max(120, 'ADMIN_FULL_NAME must be at most 120 characters'),

@@ -188,6 +188,16 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     await request(app.getHttpServer()).post(route).type('form').send({}).expect(403);
   });
 
+  it('validates partial refund paise as safe integers before order lookup', async () => {
+    const response = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${crypto.randomUUID()}/refund`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ reason: 'Rounding check', kind: 'PARTIAL', amountPaise: Number.MAX_SAFE_INTEGER + 1 })
+      .expect(400);
+    expect(response.body.code).toBe('VALIDATION_ERROR');
+    expect(response.body.details.fieldErrors.amountPaise).toBeDefined();
+  });
+
   async function registerVerifiedMerchant(
     tag: string,
     lat = 27.9462,

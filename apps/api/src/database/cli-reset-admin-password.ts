@@ -16,13 +16,13 @@ export type AdminResetDbConnection = Pick<
 
 const resetAdminInputSchema = z.object({
   email: z
-    .string({ required_error: 'ADMIN_EMAIL is required' })
+    .string({ error: 'ADMIN_EMAIL is required' })
     .trim()
     .email('ADMIN_EMAIL must be a valid email address')
     .max(190)
     .transform((v) => v.toLowerCase()),
   newPassword: z
-    .string({ required_error: 'ADMIN_NEW_PASSWORD is required' })
+    .string({ error: 'ADMIN_NEW_PASSWORD is required' })
     .min(12, 'ADMIN_NEW_PASSWORD must be at least 12 characters')
     .max(128),
 });
