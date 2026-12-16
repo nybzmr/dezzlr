@@ -5809,6 +5809,42 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     }
   });
 
+  it('enforces settlement uniqueness, money bounds and refund ownership in MySQL', async () => {
+    const { orderId, listingId } = await paidOrder('dbmoney');
+    const other = await paidOrder('dbother');
+    const conn = await db.getPool().getConnection();
+    try {
+      await conn.beginTransaction();
+      const errors: number[] = [];
+      async function probe(sql: string, params: string[]) {
+        await conn.query('SAVEPOINT probe');
+        try {
+          await conn.execute(sql, params);
+          errors.push(0);
+        } catch (error) {
+          errors.push((error as mysql.QueryError).errno ?? -1);
+        }
+        await conn.query('ROLLBACK TO SAVEPOINT probe');
+      }
+      await probe('UPDATE food_listings SET reserved_qty = -1 WHERE id = ?', [listingId]);
+      await probe('UPDATE orders SET refunded_paise = amount_charged_paise + 1 WHERE id = ?', [orderId]);
+      await probe('UPDATE orders SET total_paise = total_paise - 1 WHERE id = ?', [orderId]);
+      await probe('UPDATE payment_attempts SET refunded_paise = amount_paise + 1 WHERE order_id = ?', [orderId]);
+      await probe(`INSERT INTO payment_attempts
+        (id, order_id, provider, idempotency_key, gateway_order_id, gateway_payment_id, amount_paise, status)
+        SELECT UUID(), order_id, provider, UUID(), UUID(), UUID(), amount_paise, 'CAPTURED'
+        FROM payment_attempts WHERE order_id = ?`, [orderId]);
+      const insertRefund = `INSERT INTO refunds (id, order_id, payment_attempt_id, amount_paise, reason)
+        SELECT UUID(), ?, id, ?, 'Integrity probe' FROM payment_attempts WHERE order_id = ?`;
+      await probe(insertRefund, [orderId, '0', orderId]);
+      await probe(insertRefund, [other.orderId, '100', orderId]);
+      expect(errors).toEqual([3819, 3819, 3819, 3819, 1062, 3819, 1452]);
+    } finally {
+      await conn.rollback();
+      conn.release();
+    }
+  });
+
   it.each(['qrToken', 'pickupCode'] as const)('checks both ends of the collection window with %s', async kind => {
     const shop = await registerVerifiedMerchant('timing-' + kind.toLowerCase());
     const listing = await publishListing(shop.token, shop.locationId);
