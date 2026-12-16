@@ -12,6 +12,16 @@ function get(host, path, status = 200) {
       if (res.statusCode !== status) {
         reject(new Error(`${host}${path} returned ${res.statusCode}`));
       }
+      if (status === 200 && res.headers['content-type']?.startsWith('text/html')) {
+        const policy = res.headers['content-security-policy'] ?? '';
+        const scripts = policy.split(';').find(rule => rule.trim().startsWith('script-src '));
+        assert.ok(scripts?.includes("'self'"), host + ' must allow its own application bundle');
+        assert.ok(!scripts.includes("'unsafe-inline'"));
+        assert.equal(scripts.includes('https://checkout.razorpay.com'), host === 'shop.localhost');
+        assert.match(policy, /object-src 'none'/);
+        assert.match(policy, /frame-ancestors 'none'/);
+        assert.equal(res.headers['x-content-type-options'], 'nosniff');
+      }
       let body = '';
       res.setEncoding('utf8');
       res.on('data', chunk => { body += chunk; });
