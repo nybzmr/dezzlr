@@ -31,7 +31,53 @@ function get(host, path, status = 200) {
   });
 }
 
+async function checkRegistration() {
+  const { randomBytes, randomUUID } = require('node:crypto');
+  const { DatabaseService } = require('./apps/api/dist/database/database.service.js');
+  const requestId = randomUUID();
+  const host = 'shop.localhost';
+  const { address, status, headers } = await new Promise((resolve, reject) => {
+    const req = https.request({
+      hostname: 'web', servername: host, ca, method: 'POST', timeout: 10000,
+      path: '/api/v1/auth/register/customer',
+      headers: {
+        Host: host, Origin: 'https://' + host, 'X-Request-Id': requestId,
+        'Content-Type': 'application/json', 'X-Client-Surface': 'customer',
+      },
+    }, res => {
+      const address = res.socket.localAddress;
+      res.resume();
+      res.on('end', () => resolve({ address, status: res.statusCode, headers: res.headers }));
+    });
+    req.on('error', reject).on('timeout', () => req.destroy(new Error('Registration timeout')));
+    req.end(JSON.stringify({
+      email: 'proxy-check@example.invalid', fullName: 'Test Customer',
+      password: randomBytes(24).toString('hex'),
+    }));
+  });
+  assert.equal(status, 201);
+  assert.equal(headers['x-request-id'], requestId);
+  assert.equal(headers['access-control-allow-origin'], 'https://' + host);
+  const cookie = headers['set-cookie']?.find(value => value.startsWith('dezzlr_refresh_customer='));
+  assert.ok(cookie);
+  for (const flag of ['Secure', 'HttpOnly', 'SameSite=Lax', 'Path=/api/v1/auth']) {
+    assert.ok(cookie.split('; ').includes(flag), 'Missing cookie attribute ' + flag);
+  }
+  const db = new DatabaseService();
+  try {
+    const rows = await db.query(
+      "SELECT ip_address FROM audit_logs WHERE action = 'USER_REGISTERED' AND request_id = ?",
+      [requestId],
+    );
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].ip_address, address);
+  } finally {
+    await db.onModuleDestroy();
+  }
+}
+
 async function check() {
+  await checkRegistration();
   for (const [host, title] of [
     ['shop.localhost', 'Dezzlr — Fresh Bakery'],
     ['merchant.localhost', 'Dezzlr Merchant'],
