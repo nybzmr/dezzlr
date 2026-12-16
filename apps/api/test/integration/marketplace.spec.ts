@@ -6141,6 +6141,38 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     })).resolves.toMatchObject({ status: 'CONFIRMED' });
   });
 
+  it.each(['slot', 'stock'])('rechecks %s after gateway capture before confirming recovered stock', async cause => {
+    const { order, attempt, listing } = await authorizedAttempt(cause === 'slot' ? 'clockmove' : 'foodstop');
+    await db.withTransaction(conn => app.get(ReservationsService)
+      .releaseReservationInTx(conn, order.id, 'EXPIRED', 'SYSTEM', null, 'Hold expired'));
+    const payment = 'pay_' + crypto.randomUUID();
+    const capture = jest.spyOn(paymentGateway, 'capturePayment').mockImplementationOnce(async () => {
+      if (cause === 'slot') {
+        await db.execute('UPDATE orders SET pickup_slot_end = NOW(3) WHERE id = ?', [order.id]);
+      } else {
+        await db.execute("UPDATE food_listings SET status = 'MODERATED_BLOCKED' WHERE id = ?", [listing.id]);
+      }
+      return { id: payment, orderId: attempt.gatewayOrderId, status: 'captured',
+        captured: true, amountPaise: attempt.amountPaise, currency: 'INR' };
+    });
+    try {
+      const result = await app.get(PaymentsService).settleGatewayPayment({
+        gatewayOrderId: attempt.gatewayOrderId, gatewayPaymentId: payment,
+        capturedAmountPaise: attempt.amountPaise, capturedCurrency: 'INR', alreadyCaptured: false,
+        actorType: 'WEBHOOK', actorId: null, rawPayload: {},
+      });
+      expect(capture).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ status: 'REFUND_REQUIRED' });
+      await refundsService.processRefund(String('refundId' in result && result.refundId));
+      expect(await db.query('SELECT status, refunded_paise, pickup_code FROM orders WHERE id = ?', [order.id]))
+        .toEqual([{ status: 'REFUNDED', refunded_paise: attempt.amountPaise, pickup_code: null }]);
+      expect(await db.query('SELECT reserved_qty, available_qty FROM food_listings WHERE id = ?', [listing.id]))
+        .toEqual([{ reserved_qty: 0, available_qty: cause === 'stock' ? 4 : 5 }]);
+    } finally {
+      capture.mockRestore();
+    }
+  });
+
   it.each([true, false])('does not recover after the booked slot ends (expiry swept %s)', async (swept) => {
     const { order, attempt, listing } = await authorizedAttempt(swept ? 'swept' : 'unswept');
     await db.execute('UPDATE orders SET pickup_slot_end = NOW(3), reservation_expires_at = NOW(3) WHERE id = ?', [order.id]);

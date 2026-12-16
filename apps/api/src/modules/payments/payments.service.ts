@@ -1,3 +1,4 @@
+import { lockSettlementStock } from './settlement-stock';
 import { claimCaptureEvent, insertReceipt, matchRefundEvent } from './webhook-receipts';
 import { lockSettlement, SettlementInput } from './settlement';
 import crypto from 'node:crypto';
@@ -595,7 +596,7 @@ export class PaymentsService {
     if ('uncapturedAutoRelease' in settled && settled.uncapturedAutoRelease) {
       throw Errors.conflict(
         'RESERVATION_EXPIRED_SOLD_OUT',
-        'Items sold out after your 5-minute hold ended. Your payment was not captured and any bank hold will release automatically within 12 minutes.',
+        'This order could not be fulfilled. Your payment was not captured. Contact your bank if an authorization hold remains.',
       );
     }
     return settled;
@@ -1065,50 +1066,7 @@ export class PaymentsService {
 
     const held = ['FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING'].includes(currentStatus);
     if (held || currentStatus === 'EXPIRED') {
-      // Lock user before food_listings to preserve global lock order:
-      // orders -> payment_attempts -> users -> food_listings.
-      await conn.query<RowDataPacket[]>(
-        'SELECT expired_holds_24h_count FROM users WHERE id = ? FOR UPDATE',
-        [String(order.customer_id)],
-      );
-      const [orderItems] = await conn.query<RowDataPacket[]>(
-        'SELECT listing_id, quantity FROM order_items WHERE order_id = ? ORDER BY listing_id ASC',
-        [orderId],
-      );
-      const listingIds = orderItems.map((i) => String(i.listing_id));
-      let canReclaim = orderItems.length > 0 && new Date(order.pickup_slot_end).getTime() > Date.now();
-      const listingMap = new Map<string, RowDataPacket>();
-
-      if (listingIds.length > 0) {
-        const placeholders = listingIds.map(() => '?').join(',');
-        const [listingRows] = await conn.query<RowDataPacket[]>(
-          `SELECT id, status, archived_at, available_qty, reserved_qty, pickup_end, best_before
-           FROM food_listings
-           WHERE id IN (${placeholders})
-           ORDER BY id ASC
-           FOR UPDATE`,
-          listingIds,
-        );
-        for (const r of listingRows) {
-          listingMap.set(String(r.id), r);
-        }
-        const nowMs = Date.now();
-        for (const item of orderItems) {
-          const listing = listingMap.get(String(item.listing_id));
-          if (
-            !listing ||
-            listing.archived_at ||
-            (listing.status !== 'ACTIVE' && listing.status !== 'SOLD_OUT') ||
-            new Date(listing.pickup_end).getTime() <= nowMs ||
-            new Date(listing.best_before).getTime() <= nowMs ||
-            Number(held ? listing.reserved_qty : listing.available_qty) < Number(item.quantity)
-          ) {
-            canReclaim = false;
-            break;
-          }
-        }
-      }
-
+      const { orderItems, listingMap, canReclaim } = await lockSettlementStock(conn, order, held);
       if (held && canReclaim) {
         return {
           outcome: 'READY', orderId, orderNumber: String(order.order_number),
@@ -1269,8 +1227,8 @@ export class PaymentsService {
       {
         userId: String(order.customer_id),
         type: 'PAYMENT_AUTO_RELEASED',
-        title: `Payment hold released (${order.order_number})`,
-        body: 'Items sold out after the 5-minute hold ended, so your payment was not captured. Any bank hold will release automatically within 12 minutes.',
+        title: `Payment not captured (${order.order_number})`,
+        body: 'This order could not be fulfilled. Your payment was not captured. Contact your bank if an authorization hold remains.',
         metadata: { orderId: input.orderId, gatewayPaymentId: input.gatewayPaymentId },
       },
       conn,
@@ -1280,8 +1238,8 @@ export class PaymentsService {
       {
         userId: String(order.customer_id),
         type: 'PAYMENT_AUTO_RELEASED',
-        title: `Payment hold released (${order.order_number})`,
-        body: 'Payment authorization was not claimed; bank hold auto-releases within 12 minutes.',
+        title: `Payment not captured (${order.order_number})`,
+        body: 'This order could not be fulfilled. Your payment was not captured. Contact your bank if an authorization hold remains.',
         metadata: { orderId: input.orderId, gatewayPaymentId: input.gatewayPaymentId },
         dedupeKey: `notify:uncaptured_release:${input.orderId}:${input.gatewayPaymentId}`,
         notificationId: notifId,
@@ -1379,9 +1337,10 @@ export class PaymentsService {
     conn: PoolConnection,
     input: SettlementInput & { rawPayload: unknown },
   ) {
-    const { orderId, order, attempt, currentStatus, replay, duplicate } =
+    const { orderId, order, attempt, currentStatus: lockedStatus, replay, duplicate } =
       await lockSettlement(conn, this.audit, input, true);
     if (duplicate) return duplicate;
+    let currentStatus = lockedStatus;
     if (replay || currentStatus === 'CONFIRMED' || currentStatus === 'COLLECTED') {
       return {
         orderId,
@@ -1390,6 +1349,16 @@ export class PaymentsService {
         dezzlrReceiptNumber: order.dezzlr_receipt_number,
         ...(replay && attempt.status !== 'CAPTURED' ? { alreadyRefunded: true } : { alreadyConfirmed: true }),
       };
+    }
+
+    if (['FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING'].includes(currentStatus)) {
+      const stock = await lockSettlementStock(conn, order, true);
+      if (!stock.canReclaim) {
+        const release = await this.reservations.releaseReservationInTx(
+          conn, orderId, 'EXPIRED', 'SYSTEM', null, 'Pickup slot or food no longer available',
+        );
+        currentStatus = release.orderStatus;
+      }
     }
 
     // Delayed capture arriving after expiry, cancellation, or any non-confirmable terminal state -> auto-refund unless attempt already refunded
@@ -1483,18 +1452,7 @@ export class PaymentsService {
       };
     }
 
-    const [itemRows] = await conn.query<RowDataPacket[]>(
-      `SELECT fl.pickup_end
-       FROM order_items oi
-       JOIN food_listings fl ON fl.id = oi.listing_id
-       WHERE oi.order_id = ?`,
-      [orderId],
-    );
-    const maxPickupEndMs = order.pickup_slot_end
-      ? new Date(order.pickup_slot_end).getTime()
-      : itemRows.length > 0
-        ? Math.max(...itemRows.map((i) => new Date(i.pickup_end).getTime()))
-        : Date.now() + 4 * 3600_000;
+    const maxPickupEndMs = new Date(order.pickup_slot_end).getTime();
 
     const qrNonce = crypto.randomBytes(16).toString('hex');
     const pickupCode = await this.generateUniquePickupCodeInTx(conn);

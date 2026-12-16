@@ -260,7 +260,7 @@ export const ORDER_FILTER_OPTIONS: readonly OrderFilterOption[] = [
   {
     value: 'EXPIRED',
     label: 'Expired',
-    description: 'Payment was not completed within the 5-minute hold window; stock was released.',
+    description: 'The unpaid hold expired and the reserved stock was released.',
   },
 ];
 

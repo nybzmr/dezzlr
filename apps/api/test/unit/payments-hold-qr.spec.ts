@@ -188,6 +188,7 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
     expect(notifications.create).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'PAYMENT_AUTO_RELEASED',
+        body: expect.not.stringMatching(/5-minute|12 minutes/),
         userId: 'cust-1',
       }),
       conn,
@@ -275,7 +276,13 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
           },
         ],
       ])
-      .mockResolvedValueOnce([[{ pickup_end: futurePickupEnd }]])
+      // A new transaction rechecks the reclaimed reservation after external capture.
+      .mockResolvedValueOnce([[{ expired_holds_24h_count: 0 }]])
+      .mockResolvedValueOnce([[{ listing_id: 'lst-1', quantity: 1 }]])
+      .mockResolvedValueOnce([[{
+        id: 'lst-1', status: 'ACTIVE', reserved_qty: 1, available_qty: 1,
+        pickup_end: futurePickupEnd, best_before: futureBestBefore, archived_at: null,
+      }]])
       // generateUniquePickupCodeInTx: first collides, second is free
       .mockResolvedValueOnce([[{ id: 'other-order' }]])
       .mockResolvedValueOnce([[]]);

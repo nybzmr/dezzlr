@@ -934,7 +934,7 @@ export function OrdersPage() {
 
                       {order.status === 'EXPIRED' && (
                         <div className="rounded-xl border border-stone-200 bg-stone-50 p-2.5 text-xs text-stone-700">
-                          Online payment was not completed within the 5-minute hold window, so held items returned to the store.
+                          {locale === 'hi' ? 'होल्ड की समय सीमा समाप्त हो गई है।' : 'Your unpaid hold expired.'}
                         </div>
                       )}
 
