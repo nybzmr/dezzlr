@@ -3981,6 +3981,19 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(checkoutCsp).toContain('https://api.razorpay.com');
     expect(checkoutCsp).toContain('https://lumberjack.razorpay.com');
 
+    expect(pageRes.headers['cache-control']).toContain('no-store');
+    const scriptPolicy = checkoutCsp.split(';').find(s => s.trim().startsWith('script-src '));
+    expect(scriptPolicy).not.toContain("'unsafe-inline'");
+    const nonce = scriptPolicy?.match(/'nonce-([a-f0-9]{64})'/)?.[1];
+    expect(nonce).toBeDefined();
+    expect(pageRes.text).toContain(`<script nonce="${nonce}">`);
+    const nextPage = await request(app.getHttpServer())
+      .get(`${prefix}/checkout/${attemptId}`)
+      .query({ t: validToken })
+      .expect(200);
+    expect(nextPage.headers['content-security-policy']).not.toContain(nonce);
+    expect(nextPage.text).not.toContain(nonce);
+
     // Other routes retain strict CSP without checkout.razorpay.com
     const publicRes = await request(app.getHttpServer())
       .get(`${prefix}/config/public`)
@@ -3988,6 +4001,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(publicRes.body.providerMode).toBe('simulated');
     const strictCsp = String(publicRes.headers['content-security-policy'] ?? '');
     expect(strictCsp).not.toContain('https://checkout.razorpay.com');
+    expect(strictCsp).not.toContain("'unsafe-inline'");
 
     // Expired token is rejected (401) on GET & POST complete
     const expiredToken = signCheckoutToken(

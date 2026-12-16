@@ -69,12 +69,12 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
       new ObservabilityService(),
     );
 
-    const page = await svc.getHostedCheckoutPage(attemptId, token);
+    const page = await svc.getHostedCheckoutPage(attemptId, token, 'test-nonce');
     expect(page.html).toBeTruthy();
     expect(page.html).toContain('timeout: cfg.timeout');
     expect(page.html).toMatch(/"timeout":16[0-9]|"timeout":17[0-9]/);
 
-    const expiring = await svc.getHostedCheckoutPage(attemptId, token);
+    const expiring = await svc.getHostedCheckoutPage(attemptId, token, 'test-nonce');
     expect(expiring.redirectUrl).toContain('status=failed');
   });
 

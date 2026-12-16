@@ -83,8 +83,9 @@ export class PaymentsController {
     @Query('t') token = '',
     @Res() res: Response,
   ) {
-    const result = await this.payments.getHostedCheckoutPage(attemptId, token);
-    res.setHeader('Cache-Control', 'no-store');
+    const result = await this.payments.getHostedCheckoutPage(
+      attemptId, token, res.locals.cspNonce,
+    );
     if (result.redirectUrl) {
       res.redirect(302, result.redirectUrl);
       return;

@@ -246,6 +246,7 @@ export class PaymentsService {
   async getHostedCheckoutPage(
     attemptId: string,
     token: string,
+    cspNonce: string,
   ): Promise<{ html?: string; redirectUrl?: string }> {
     const payload = verifyCheckoutToken(
       token,
@@ -349,7 +350,7 @@ export class PaymentsService {
     <input type="hidden" name="razorpay_payment_id" id="rzpPaymentId" />
     <input type="hidden" name="razorpay_signature" id="rzpSignature" />
   </form>
-  <script>
+  <script nonce="${cspNonce}">
     (function () {
       var cfg = ${safeJson(checkoutConfig)};
       var submitted = false;
