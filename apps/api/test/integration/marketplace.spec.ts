@@ -294,6 +294,25 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     };
   }
 
+  function futurePickupWindow() {
+    const now = Date.now();
+    return {
+      pickupStart: new Date(now + 2 * 3600_000).toISOString(),
+      pickupEnd: new Date(now + 3 * 3600_000).toISOString(),
+    };
+  }
+
+  it('keeps the one-hour fixture exact across a clock tick', () => {
+    const now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValueOnce(now).mockReturnValue(now + 1);
+    try {
+      const slot = futurePickupWindow();
+      expect(Date.parse(slot.pickupEnd) - Date.parse(slot.pickupStart)).toBe(3600_000);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   async function publishListing(
     merchantToken: string,
     locationId: string,
@@ -836,8 +855,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       originalPricePaise: 60000,
       discountedPricePaise: 30000, // ₹300 -> capped at ₹15 fee (1500 paise)
       totalQty: 4,
-      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
+      ...futurePickupWindow(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
     const cust = await registerCustomer('cancel-c');
@@ -1709,8 +1727,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       originalPricePaise: 30000,
       discountedPricePaise: 15000, // ₹150 food + ₹8 fee = ₹158 (15800 paise)
       totalQty: 10,
-      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
+      ...futurePickupWindow(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
     const cust = await registerCustomer('p4-cust');
@@ -2166,8 +2183,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       discountedPricePaise: 15000, // food = 15000, fee = 800, charged = 15800 per unit
       totalQty: 12,
       maxPerOrder: 4,
-      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
+      ...futurePickupWindow(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
 
@@ -2716,8 +2732,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       discountedPricePaise: 15000, // 15000 food + 800 fee = 15800
       totalQty: 10,
       maxPerOrder: 2,
-      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
+      ...futurePickupWindow(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
     const l2 = await publishListing(m2.token, m2.locationId, {
@@ -2726,8 +2741,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       discountedPricePaise: 20000, // 20000 food + 1000 fee = 21000
       totalQty: 6,
       maxPerOrder: 2,
-      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
+      ...futurePickupWindow(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
 
@@ -3081,8 +3095,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       discountedPricePaise: 15000,
       totalQty: 20,
       maxPerOrder: 2,
-      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
+      ...futurePickupWindow(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
 
@@ -3450,8 +3463,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       discountedPricePaise: 15000, // food 15000 + fee 800 = 15800
       totalQty: 30,
       maxPerOrder: 2,
-      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
+      ...futurePickupWindow(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
     const l2 = await publishListing(m2.token, m2.locationId, {
@@ -3460,8 +3472,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       discountedPricePaise: 20000, // food 20000 + fee 1000 = 21000
       totalQty: 20,
       maxPerOrder: 2,
-      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
+      ...futurePickupWindow(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
 
