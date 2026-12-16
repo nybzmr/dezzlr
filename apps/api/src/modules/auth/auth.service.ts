@@ -154,11 +154,8 @@ export class AuthService {
     if (!provider.sendSecurityNotice) return;
     void provider
       .sendSecurityNotice(email, { fullName, title, body })
-      .catch((err) => {
-        this.obs?.log('warn', 'security_notice_email_failed', {
-          email: maskEmailAddress(email),
-          error: err instanceof Error ? err.message : String(err),
-        });
+      .catch(() => {
+        this.obs?.log('warn', 'security_notice_email_failed');
       });
   }
 
@@ -590,11 +587,8 @@ export class AuthService {
 
     try {
       await this.smsProvider.sendOtp(normalizedPhone, otp);
-    } catch (err) {
-      this.obs?.log('error', 'sms_otp_delivery_failed', {
-        userId,
-        error: err instanceof Error ? err.message : String(err),
-      });
+    } catch {
+      this.obs?.log('error', 'sms_otp_delivery_failed');
       throw Errors.badGateway(
         'SMS_DELIVERY_FAILED',
         'Unable to send verification OTP via SMS; please try again shortly',
@@ -1573,11 +1567,8 @@ export class AuthService {
         expiresInMinutes: 10,
         purpose: 'EMAIL_VERIFICATION',
       });
-    } catch (err) {
-      this.obs?.log('error', 'email_verification_otp_failed', {
-        userId,
-        error: err instanceof Error ? err.message : String(err),
-      });
+    } catch {
+      this.obs?.log('error', 'email_verification_otp_failed');
       throw Errors.badGateway(
         'EMAIL_DELIVERY_FAILED',
         'Unable to send verification code via email; please try again shortly',
@@ -2047,11 +2038,8 @@ export class AuthService {
           expiresInMinutes: 10,
           purpose: 'PASSWORD_CHANGE',
         });
-      } catch (err) {
-        this.obs?.log('error', 'email_password_change_otp_failed', {
-          userId,
-          error: err instanceof Error ? err.message : String(err),
-        });
+      } catch {
+        this.obs?.log('error', 'email_password_change_otp_failed');
         throw Errors.badGateway(
           'EMAIL_DELIVERY_FAILED',
           'Unable to send password change code via email; please try again shortly',
@@ -2060,11 +2048,8 @@ export class AuthService {
     } else {
       try {
         await this.smsProvider.sendOtp(target, otp);
-      } catch (err) {
-        this.obs?.log('error', 'sms_password_change_otp_failed', {
-          userId,
-          error: err instanceof Error ? err.message : String(err),
-        });
+      } catch {
+        this.obs?.log('error', 'sms_password_change_otp_failed');
         throw Errors.badGateway(
           'SMS_DELIVERY_FAILED',
           'Unable to send password change OTP via SMS; please try again shortly',
@@ -2183,11 +2168,8 @@ export class AuthService {
           expiresInMinutes: 10,
           purpose: 'PASSWORD_RESET',
         });
-      } catch (err) {
-        this.obs?.log('error', 'email_password_reset_otp_failed', {
-          userId,
-          error: err instanceof Error ? err.message : String(err),
-        });
+      } catch {
+        this.obs?.log('error', 'email_password_reset_otp_failed');
         throw Errors.badGateway(
           'EMAIL_DELIVERY_FAILED',
           'Unable to send password reset code via email; please try SMS OTP or Google recovery',
@@ -2196,11 +2178,8 @@ export class AuthService {
     } else {
       try {
         await this.smsProvider.sendOtp(target, otp);
-      } catch (err) {
-        this.obs?.log('error', 'sms_password_reset_otp_failed', {
-          userId,
-          error: err instanceof Error ? err.message : String(err),
-        });
+      } catch {
+        this.obs?.log('error', 'sms_password_reset_otp_failed');
         throw Errors.badGateway(
           'SMS_DELIVERY_FAILED',
           'Unable to send password reset OTP via SMS; please try again shortly',

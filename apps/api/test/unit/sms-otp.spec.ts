@@ -6,6 +6,7 @@ import { sha256Hex, verifyPhoneOtpHash } from '../../src/common/crypto';
 import { getAppConfig } from '../../src/config/env';
 import { DatabaseService } from '../../src/database/database.service';
 import { AuditService } from '../../src/modules/audit/audit.service';
+import { ObservabilityService } from '../../src/modules/observability/observability.service';
 import { AuthService } from '../../src/modules/auth/auth.service';
 
 describe('SMS Provider & OTP Hardening Unit Tests', () => {
@@ -68,6 +69,8 @@ describe('SMS Provider & OTP Hardening Unit Tests', () => {
     const execute = jest.fn().mockResolvedValue({ affectedRows: 1 });
     const db = { query, execute } as unknown as DatabaseService;
     const audit = { record: jest.fn() } as unknown as AuditService;
+    const obs = new ObservabilityService();
+    const log = jest.spyOn(obs, 'log').mockImplementation(() => {});
     const smsProvider: SmsProvider = {
       sendOtp: jest.fn().mockRejectedValue(new Error('MSG91 timeout')),
     };
@@ -77,6 +80,7 @@ describe('SMS Provider & OTP Hardening Unit Tests', () => {
       { ...baseConfig, NODE_ENV: 'development' },
       audit,
       smsProvider,
+      obs,
     );
 
     let thrown: unknown;
@@ -89,6 +93,8 @@ describe('SMS Provider & OTP Hardening Unit Tests', () => {
     expect(thrown).toBeInstanceOf(HttpException);
     expect((thrown as HttpException).getStatus()).toBe(HttpStatus.BAD_GATEWAY);
     expect(execute).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith('error', 'sms_otp_delivery_failed');
+    expect(JSON.stringify(log.mock.calls)).not.toContain('MSG91 timeout');
   });
 
   test('AuthService.requestPhoneOtp enforces 30s cooldown, 3/hour, and 8/day limits', async () => {
