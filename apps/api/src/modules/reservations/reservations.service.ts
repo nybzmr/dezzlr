@@ -275,7 +275,7 @@ export class ReservationsService {
         }
 
         if (slotEndMs <= slotStartMs) {
-          slotEndMs = Math.max(...listingRows.map((r) => new Date(r.pickup_end).getTime()));
+          throw Errors.badRequest('INVALID_PICKUP_SLOT', 'Items must have an overlapping pickup window');
         }
 
         let chosenStart = new Date(slotStartMs);
@@ -285,8 +285,8 @@ export class ReservationsService {
           const reqEnd = new Date(input.pickupSlotEnd);
           if (
             reqEnd.getTime() <= reqStart.getTime() ||
-            reqStart.getTime() < slotStartMs - 60_000 ||
-            reqEnd.getTime() > slotEndMs + 60_000
+            reqStart.getTime() < slotStartMs ||
+            reqEnd.getTime() > slotEndMs
           ) {
             throw Errors.badRequest(
               'INVALID_PICKUP_SLOT',

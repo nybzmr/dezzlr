@@ -5846,6 +5846,37 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     }
   });
 
+  it('rolls back inventory for listings with no common pickup window', async () => {
+    const shop = await registerVerifiedMerchant('no-overlap');
+    const customer = await registerCustomer('no-overlap');
+    const first = await publishListing(shop.token, shop.locationId);
+    const second = await publishListing(shop.token, shop.locationId, {
+      ...futurePickupWindow(), title: 'Later pickup',
+    });
+    const { body } = await request(app.getHttpServer()).post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${customer.token}`)
+      .send({ locationId: shop.locationId, items: [first, second].map(l => ({ listingId: l.id, quantity: 1 })) })
+      .expect(400);
+    expect(body.code).toBe('INVALID_PICKUP_SLOT');
+    expect(await db.query('SELECT reserved_qty FROM food_listings WHERE location_id = ?', [shop.locationId]))
+      .toEqual([{ reserved_qty: 0 }, { reserved_qty: 0 }]);
+  });
+
+  it('requires a complete requested window inside the listing to the millisecond', async () => {
+    const shop = await registerVerifiedMerchant('slot-edge');
+    const customer = await registerCustomer('slot-edge');
+    const slot = futurePickupWindow();
+    const listing = await publishListing(shop.token, shop.locationId, slot);
+    const reserve = (pickupSlotStart?: string, pickupSlotEnd?: string) =>
+      request(app.getHttpServer()).post(`${prefix}/reservations`).set('Authorization', `Bearer ${customer.token}`)
+        .send({ locationId: shop.locationId, items: [{ listingId: listing.id, quantity: 1 }], pickupSlotStart, pickupSlotEnd });
+    await reserve(slot.pickupStart).expect(400);
+    await reserve(undefined, slot.pickupEnd).expect(400);
+    await reserve(new Date(Date.parse(slot.pickupStart) - 1).toISOString(), slot.pickupEnd).expect(400);
+    await reserve(slot.pickupStart, new Date(Date.parse(slot.pickupEnd) + 1).toISOString()).expect(400);
+    await reserve(slot.pickupStart, slot.pickupEnd).expect(201);
+  });
+
   it('cannot expire a paid hold when a competing capture finishes first', async () => {
     const { orderId, listingId } = await paidOrder('paidhold');
     const release = await db.withTransaction(conn => app.get(ReservationsService)

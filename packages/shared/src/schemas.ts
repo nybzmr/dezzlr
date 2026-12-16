@@ -320,7 +320,9 @@ function parseIstDateBaseUtcMs(istDateStr: string): number | null {
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  return Date.UTC(year, month - 1, day, 0, 0, 0, 0) - IST_OFFSET_MS;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.toISOString().slice(0, 10) !== match[0]) return null;
+  return date.getTime() - IST_OFFSET_MS;
 }
 
 function format12hClockFromMinutes(totalMinutes: number): string {
@@ -1007,6 +1009,9 @@ export const createReservationSchema = z.object({
     .max(20),
   pickupSlotStart: z.string().datetime().optional(),
   pickupSlotEnd: z.string().datetime().optional(),
+}).refine(v => Boolean(v.pickupSlotStart) === Boolean(v.pickupSlotEnd), {
+  path: ['pickupSlotEnd'],
+  message: 'Provide both pickup window boundaries or neither',
 });
 
 export const initiatePaymentSchema = z.object({

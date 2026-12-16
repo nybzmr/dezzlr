@@ -1140,6 +1140,23 @@ test('a confirmed order no longer has an expirable hold', () => {
   assert.equal(canOrderTransition('PAYMENT_PENDING', 'EXPIRED'), true);
 });
 
+test('IST pickup dates reject calendar rollover and round trip across midnight', () => {
+  const midnight = Date.parse('2028-02-29T18:30:00Z');
+  assert.equal(getIstDateKey(0, midnight - 1), '2028-02-29');
+  assert.equal(getIstDateKey(0, midnight), '2028-03-01');
+  const [slot] = buildIstPickupSlotsForDate('2028-02-29', ['23:45'], midnight - 3600_000);
+  assert.equal(slot!.pickupStart, '2028-02-29T18:15:00.000Z');
+  assert.equal(slot!.pickupEnd, '2028-02-29T19:15:00.000Z');
+  assert.deepEqual(extractIstSlotSelectionFromIso(slot!.pickupStart, slot!.pickupEnd), {
+    dateKey: '2028-02-29', startTime: '23:45', durationMinutes: 60,
+  });
+  for (const day of ['2027-02-29', '2028-04-31', '2028-00-10']) {
+    assert.equal(buildIstPickupSlotsForDate(day).length, 0);
+    assert.equal(buildIstQuarterHourOptions(day).length, 0);
+    assert.equal(buildIstEndTimeOptions(day, '17:00').length, 0);
+  }
+});
+
 test('paise arithmetic rejects unsafe amounts and invalid fee configuration', () => {
   const unsafe = Number.MAX_SAFE_INTEGER + 1;
   assert.throws(() => calculateSettlement({ amountChargedPaise: unsafe, foodSubtotalPaise: 1 }, 'COLLECTED'));
