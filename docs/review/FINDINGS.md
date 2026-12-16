@@ -1,6 +1,6 @@
 # Launch findings · baseline f2b9cd0
 
-01–03 resolved for fresh deployments and 12 resolved in Phase 1. See [STATUS](STATUS.md) for test evidence. Remaining descriptions preserve the original reproduction steps and line references at f2b9cd0. Paths beginning with src/ are relative to apps/api. [Run evidence](BASELINE.md) includes reproduction commands. Static findings identify the source comparison to repeat. P0 blocks launch, P1 needs work before launch, P2 can follow shortly, P3 is optional.
+01–03 resolved for fresh deployments and 12 resolved in Phase 1. See [STATUS](STATUS.md) for test evidence. Findings 01–17 use f2b9cd0 unless otherwise indicated. Findings 18–24 use c47908f before Phase 2 changes. Reproduction refers to running the named new tests against the pre-change implementation in a disposable checkout. See [security scope](SECURITY.md). Paths beginning with src/ are relative to apps/api. [Run evidence](BASELINE.md) includes reproduction commands. Static findings identify the source comparison to repeat. P0 blocks launch, P1 needs work before launch, P2 can follow shortly, P3 is optional.
 
 ## P0 · resolved for clean installations
 
@@ -24,13 +24,23 @@ Phase 1 verification used scripts/production.test.mjs --boot. Commit 0f6d80e wir
 
 **08 · Legacy benchmark cannot establish a baseline.** Reproduced. Run npm run test:bench on the disposable migrated DB. apps/api/test/benchmarks/run-benchmarks.ts:130–137 omits product_id required by migration 013:127–130. MySQL returns 1364 before load starts. BENCHMARKS.md:18–29 also overstates coverage. Inspect lines 183–196,217–222,298–335 of the script. It repeats one query, runs two waves of 100 reservations and prints counts without a ledger reconciliation. Keep the failure record and replace the harness in Phase 7. Require real fixture validation, all response classes, stock and money assertions before citing capacity.
 
-**09 · Dependency check failed.** Repeat npm audit --omit=dev --json against package-lock.json:10127,18162. The registry reported zod high and seven moderate entries (@expo/fingerprint, css-select, css-what, expo, minimatch, react-native-qrcode-svg, react-native-svg). These are package counts, not proof of impact in a deployed app. Review compatible updates and rerun the suite and builds without a forced upgrade.
+**09 · Partially addressed in cd05b4c.** npm ls zod now shows 4.6.7 for the three workspaces and resolver. The [Zod 4 migration](https://zod.dev/v4/changelog) required error option changes in the two admin CLIs. See 23. npm view showed minimatch 10.2.6 and css-what 6.2.2 at the ends of their respective major lines. Expo 58.1.3 still requests @expo/fingerprint ^0.22.0 and react-native-svg 15.16.2 requests css-select ^5.1.0. No forced overrides. No fresh registry audit result or claim of advisory closure.
+
+**Original dependency result.** Repeat npm audit --omit=dev --json against package-lock.json:10127,18162. The registry reported zod high and seven moderate entries (@expo/fingerprint, css-select, css-what, expo, minimatch, react-native-qrcode-svg, react-native-svg). These are package counts, not proof of impact in a deployed app. Review compatible updates and rerun the suite and builds without a forced upgrade.
 
 **10 · CI misses production failures.** Compare .github/workflows/ci.yml:25–end with package.json:21–32. Only shared compilation, typecheck, unit and integration are run after installation. A passing workflow leaves the image, web builds and Compose startup unchecked. Add those checks plus lint, dependency audit and secret checks. Require a clean-machine boot for release.
 
 **11 · Backup scope excludes uploaded files.** Inspect scripts/db-backup.sh:5–35 and src/common/storage.service.ts:55–58. The local SQL dump and checksum omit KYC and public file bytes. Restoring SQL alone leaves unusable references. Plan an off-host backup of DB and both trees with separate key recovery, then demonstrate a restore on a fresh instance. No restore result claimed.
 
 **14 · Push success can be overstated.** Inspect src/modules/notifications/notifications.service.ts:195–225 with a response containing fewer tickets than tokens. The missing-ticket branch increments success. No receipt lookup was found in src. [Expo's delivery guide](https://docs.expo.dev/push-notifications/sending-notifications/) distinguishes provider acceptance from subsequent handoff. Pickup reminders can appear successful despite unknown delivery. Test truncated responses, separate accepted and unknown counts and track receipts before relying on mobile push. Raised to P1 after mobile was confirmed for launch.
+
+**18 · Resolved for HTTP diagnostics and auth delivery failures.** src/modules/observability/request-context.middleware.ts:19–37 and http-exception.filter.ts:47–63 included request values in diagnostics and error paths. This can retain private URL data. Run http-privacy.spec.ts with the original implementation. All three cases failed, including the synthetic query marker appearing in output. In src/modules/auth/auth.service.ts:594–596, the sms-otp.spec.ts failure case also recorded a provider message and user ID. b2b0d76 and 4eea08e limit these fields. Other log categories remain outside this result.
+
+**19 · Resolved for auth POST source checks.** src/app.bootstrap.ts:105–119 and src/modules/auth/auth.controller.ts:323–352. The integration case for configured browser origins returned 200 instead of 403 on the logout policy check. The application lacked an explicit browser source check before cookie changes. 4eca582 applies the configured origins and preserves JSON clients without browser headers. Verified allowed preflight, permitted browser and mobile requests, and denial without a Set-Cookie response.
+
+**20 · Resolved for script policies.** src/app.bootstrap.ts:33,63, src/modules/payments/payments.service.ts:338–352 and deploy/Caddyfile:10–20. The checkout integration assertion found unsafe-inline for scripts. The HTTPS portal test found no script directive, leaving no browser script allowlist for portal HTML. f71a534 and b07cc50 add a per-response checkout nonce and separate portal policies. Inline styles remain permitted where required for compatibility. Browser payment testing remains open.
+
+**21 · Resolved for raw webhook handling.** src/modules/payments/payments.controller.ts:154–160. In webhook-body.spec.ts the controller delegated without the original request buffer. Reconstructed JSON can differ from the bytes signed by the provider and delay verification. 1d14fb0 requires original bytes and preserves whitespace. The normal API bootstrap already requested raw bodies. No live signature failure observed.
 
 ## P2
 
@@ -40,14 +50,20 @@ Phase 1 verification used scripts/production.test.mjs --boot. Commit 0f6d80e wir
 
 **15 · Partially corrected in docs/DEPLOYMENT.md.** Other references remain stale. Migration history is six files behind. Compare README.md:99, PROJECT_STATE.md:19, docs/DATABASE.md:8,26 and docs/DEPLOYMENT.md:32 with the 15 applied filenames in the clean database. Stopping at 009 omits recovery, products and media changes. Generate the list from migrations and correct the blanket idempotency claim alongside 04.
 
+**22 · Resolved for new KYC directories and downloads.** src/common/storage.service.ts:177–178 and src/app.bootstrap.ts:84. core.spec.ts recorded 0755 for the merchant directory with 0600 files. The private KYC integration case recorded cross-origin on download. This allowed broader directory metadata and browser embedding permissions than needed. No unauthorized document read demonstrated. c368274 uses 0700 for new private directories and same-origin on both private download handlers. Existing directories are unchanged.
+
+**23 · Resolved for safe integer validation.** src/modules/payments/payments.controller.ts:35–40 with package-lock.json:18162. The partial refund integration fixture above the safe integer range reached order lookup (404) instead of field validation (400). Numeric precision cannot be guaranteed there. No funds moved. cd05b4c upgrades Zod and verifies the field-level response.
+
+**24 · Resolved for pickup test determinism.** apps/api/test/integration/marketplace.spec.ts:2699–2700,2709–2710 and packages/shared/src/schemas.ts:530–534. One payout run failed at listing creation and a rerun passed unchanged. The isolated fixture test measured 3600001 ms instead of 3600000 across a clock tick. validatePickupSlot returned an interval error with 1 ms drift and no error with 0 ms. This explains a possible intermittent test failure. 118083f uses one clock read for both ends without changing the slot rules.
+
 ## P3
 
-**16 · Large web entry bundles.** Run npm run build (package.json:22). The customer and merchant outputs exceed Vite's warning threshold, increasing initial transfer. See BASELINE for sizes. Measure target devices before splitting infrequently used routes.
+**16 · Large web entry bundles.** Phase 2 after Zod 4 measured 678.64 kB customer, 811.47 kB merchant and 509.24 kB admin. All three now warn. Baseline follows. Run npm run build (package.json:22). The customer and merchant outputs exceed Vite's warning threshold, increasing initial transfer. See BASELINE for sizes. Measure target devices before splitting infrequently used routes.
 
 **17 · Broad service files.** Run wc -l on src/modules/auth/auth.service.ts and src/modules/payments/payments.service.ts. They span 2,823 and 2,022 lines respectively, mixing account recovery with identity management and checkout rendering with reconciliation. Review and test changes by domain in Phase 3. Size alone does not establish a runtime defect.
 
 ## Fix sequence
 
-1. Phase 1 closed 01–03 on fresh volumes. Keep 04 open before populated upgrades. Phase 2 starts after approval.
+1. Phase 1 closed 01–03 on fresh volumes. Keep 04 open before populated upgrades. Phase 2 is in progress. See STATUS and SECURITY for coverage and limits.
 2. Preserve the SMS-only decision in 05, resolve money questions before changing 06–07, and handle 09 with compatibility checks. Include 13–14 in single-instance and device testing.
 3. Phase 5 expands regression coverage. Phase 6 addresses 10–11 and recovery. Phase 7 replaces 08. Reconcile remaining documentation in Phase 8. Optimize 16–17 only with measured benefit or improved testability.
