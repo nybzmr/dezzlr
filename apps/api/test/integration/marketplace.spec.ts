@@ -1,3 +1,5 @@
+import { Msg91Provider } from '../../src/common/sms/msg91-sms.provider';
+import { ObservabilityService } from '../../src/modules/observability/observability.service';
 import { QrCollectionService } from '../../src/modules/qr-collection/qr-collection.service';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -19,7 +21,7 @@ import {
 } from '../../src/common/crypto';
 import { SMS_PROVIDER, SmsProvider } from '../../src/common/sms/sms-provider.interface';
 import { getAppConfig } from '../../src/config/env';
-import { DatabaseService } from '../../src/database/database.service';
+import { APP_CONFIG, DatabaseService } from '../../src/database/database.service';
 import { runMigrations } from '../../src/database/migrator';
 import { JobsWorkerService } from '../../src/modules/jobs/jobs-worker.service';
 import { NoShowService } from '../../src/modules/no-show/no-show.service';
@@ -98,6 +100,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
         'payout_batch_items',
         'payout_batches',
         'phone_verification_otps',
+        'sms_daily_usage',
         'push_tokens',
         'refresh_tokens',
         'refunds',
@@ -5751,6 +5754,54 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       await expect(collect()).resolves.toMatchObject({ status: 'COLLECTED', orderId: order.id });
     } finally {
       clock.mockRestore();
+    }
+  });
+
+  it('limits paid dispatch to 200 requests per IST day across provider instances, including timeouts', async () => {
+    const obs = new ObservabilityService();
+    const moduleForPaidSms = () => Test.createTestingModule({
+      providers: [
+        Msg91Provider, { provide: APP_CONFIG, useValue: {
+          ...config, SMS_PROVIDER: 'msg91', SMS_AUTH_KEY: 'fixture', SMS_TEMPLATE_ID: 'fixture', SMS_SENDER_ID: 'fixture',
+        } },
+        { provide: DatabaseService, useValue: { execute: db.execute.bind(db) } },
+        { provide: ObservabilityService, useValue: obs },
+      ],
+    }).compile();
+    const one = await moduleForPaidSms();
+    const two = await moduleForPaidSms();
+    const first = one.get(Msg91Provider);
+    const second = two.get(Msg91Provider);
+    const accepted = { ok: true, json: async () => ({ type: 'success' }) } as Response;
+    const transport = jest.spyOn(global, 'fetch').mockResolvedValue(accepted);
+    const beforeMidnight = Date.parse('2030-01-01T18:29:59.999Z');
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(beforeMidnight);
+    try {
+      const number = '+919000000000';
+      transport.mockRejectedValueOnce(new Error('simulated timeout'));
+      await expect(first.sendOtp(number, '000000')).rejects.toThrow();
+      const concurrent = await Promise.allSettled([
+        first.sendOtp(number, '000000'), first.sendOtp(number, '000000'),
+      ]);
+      expect(concurrent.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+      expect(transport).toHaveBeenCalledTimes(2);
+      const batch = await Promise.allSettled(Array.from({ length: 204 }, (_, index) =>
+        (index % 2 ? first : second).sendOtp('+9191' + String(index).padStart(8, '0'), '000000')));
+      expect(batch.filter(r => r.status === 'fulfilled')).toHaveLength(198);
+      expect(transport).toHaveBeenCalledTimes(200);
+      await expect(second.sendOtp(number, '000000')).rejects.toMatchObject({
+        response: { code: 'SMS_DAILY_LIMIT' },
+      });
+      expect(transport).toHaveBeenCalledTimes(200);
+      clock.mockReturnValue(beforeMidnight + 1);
+      await second.sendOtp(number, '000000');
+      expect(transport).toHaveBeenCalledTimes(201);
+      expect(obs.renderPrometheus()).toContain('dezzlr_sms_dispatch_total 201');
+    } finally {
+      clock.mockRestore();
+      transport.mockRestore();
+      await one.close();
+      await two.close();
     }
   });
 });

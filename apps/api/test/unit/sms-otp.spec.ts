@@ -146,7 +146,7 @@ describe('SMS Provider & OTP Hardening Unit Tests', () => {
         SMS_AUTH_KEY: 'test-msg91-key',
         SMS_TEMPLATE_ID: 'tmpl-123',
         SMS_SENDER_ID: 'DEZZLR',
-      });
+      }, { execute: jest.fn().mockResolvedValue({ affectedRows: 1 }) } as unknown as DatabaseService);
 
       fetchMock.mockResolvedValueOnce({
         ok: true,
@@ -176,6 +176,9 @@ describe('SMS Provider & OTP Hardening Unit Tests', () => {
       await expect(provider.sendOtp('+919876543210', '654321')).rejects.toThrow(
         /Invalid template id/,
       );
+
+      fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+      await expect(provider.sendOtp('+919876543210', '654321')).rejects.toThrow(/acceptance/);
 
       fetchMock.mockResolvedValueOnce({
         ok: false,

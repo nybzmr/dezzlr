@@ -34,7 +34,7 @@ import {
 } from '../../common/crypto';
 import { ConsoleEmailProvider, maskEmailAddress } from '../../common/email/console-email.provider';
 import { EMAIL_PROVIDER, EmailProvider } from '../../common/email/email-provider.interface';
-import { Errors } from '../../common/errors';
+import { DomainError, Errors } from '../../common/errors';
 import { SMS_PROVIDER, SmsProvider } from '../../common/sms/sms-provider.interface';
 import { AppConfig } from '../../config/env';
 import {
@@ -587,7 +587,8 @@ export class AuthService {
 
     try {
       await this.smsProvider.sendOtp(normalizedPhone, otp);
-    } catch {
+    } catch (error) {
+      if (error instanceof DomainError && error.getStatus() === 429) throw error;
       this.obs?.log('error', 'sms_otp_delivery_failed');
       throw Errors.badGateway(
         'SMS_DELIVERY_FAILED',
@@ -2048,7 +2049,8 @@ export class AuthService {
     } else {
       try {
         await this.smsProvider.sendOtp(target, otp);
-      } catch {
+      } catch (error) {
+        if (error instanceof DomainError && error.getStatus() === 429) throw error;
         this.obs?.log('error', 'sms_password_change_otp_failed');
         throw Errors.badGateway(
           'SMS_DELIVERY_FAILED',
@@ -2178,7 +2180,8 @@ export class AuthService {
     } else {
       try {
         await this.smsProvider.sendOtp(target, otp);
-      } catch {
+      } catch (error) {
+        if (error instanceof DomainError && error.getStatus() === 429) throw error;
         this.obs?.log('error', 'sms_password_reset_otp_failed');
         throw Errors.badGateway(
           'SMS_DELIVERY_FAILED',
