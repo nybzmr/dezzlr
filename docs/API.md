@@ -87,6 +87,12 @@ All currency amounts use **integer paise**. All timestamps are ISO-8601 UTC stri
 | Admin (`ADMIN`) | `GET /admin/analytics`, `GET /admin/merchants`, `GET /admin/merchants/:id/no-show-stats`, `GET /admin/documents/:docId/file`, `POST /admin/merchants/:id/verify`, `POST /admin/merchants/:id/payout-account/verify`, `GET /admin/listings`, `POST /admin/listings/:id/moderate`, `GET /admin/orders`, `GET /admin/users`, `PATCH /admin/users/:id/status`, `GET /admin/tickets`, `PATCH /admin/tickets/:id`, `GET /admin/incidents`, `PATCH /admin/incidents/:id`, `GET /admin/jobs`, `POST /admin/jobs/:id/retry`, `GET /admin/audit-logs`, `GET /admin/disputes`, `POST /admin/disputes/:id/resolve`, `GET /admin/payouts/eligible-preview`, `GET/POST /admin/payouts/batches`, `GET /admin/payouts/batches/:id`, `GET /admin/payouts/batches/:id/export.csv`, `POST /admin/payouts/batches/:id/mark-paid`, `GET /admin/finance/summary`, `POST /orders/:orderId/refund`, `GET/PATCH /admin/settings` |
 | Health & Metrics | `GET /health`, `GET /ready`, `GET /metrics` (optional `X-Metrics-Token` header) |
 
+## Finance and merchant filters
+
+`GET /admin/finance/summary` uses `from` and `to` for order creation time. Merchant orders and payouts use `fromDate` and `toDate`. Calendar dates include the entire IST day. Explicit timestamps require a UTC designator or numeric offset. Invalid dates and reversed ranges return HTTP 400 with `INVALID_DATE_RANGE`. The summary contract lives in packages/shared/src/finance.ts.
+
+Batch CSV export and mark-paid return HTTP 409 with `PAYOUT_LEDGER_MISMATCH` if transfer totals or counts disagree with the underlying payables. Repeating a completed payment with the same reference preserves the recorded payment time.
+
 ## Payment and dispute policy
 
 - The customer sees **No cancellation after payment** before paying and in the terms.

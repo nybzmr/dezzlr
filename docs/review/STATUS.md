@@ -1,4 +1,4 @@
-# Phase 3 · order policy and correctness checkpoint
+# Phase 3 complete · awaiting approval for Phase 4
 
 17 December 2026 · hardening. Work started at f7e6a00. Leave the untracked DEZZLR_CODEX_PROMPT.md in place. Read [FINDINGS](FINDINGS.md), [MAP](MAP.md), [ROUTES](ROUTES.md) and [settlement rules](../PRICING_AND_SETTLEMENT.md). Phase 0 results are in [BASELINE](BASELINE.md).
 
@@ -9,7 +9,7 @@
 - 5e7404f, 42a53dd, f781202 and 28f43ac cover refund reservations and provider status, database constraints, safe paise bounds, IST validation and pickup overlap. 6690cdb and 8915d1d guard job ownership, recurring work and interrupted payment receipts. Settlement locking, stock validation and webhook receipts now live in focused payments modules. Migrations 018–023 are listed in [DATABASE](../DATABASE.md).
 - Provider reference checked against Razorpay [normal refunds](https://razorpay.com/docs/api/refunds/create-normal/) and [capture](https://razorpay.com/docs/api/payments/capture/). The refund UUID is reused for the idempotency header and reference, and pending is distinct from processed. Provider responses were simulated locally.
 
-## Verification on 17 December
+## First checkpoint verification on 17 December
 
 Used Node 26.4.0, npm 12.0.2 and a Git export without the local .env. Installed with `npm ci --offline --ignore-scripts --no-audit` (1170 packages). Compared the committed changes under apps, packages and scripts through 5ebfff0 to the tested files with cmp. No differences.
 
@@ -20,9 +20,16 @@ Used Node 26.4.0, npm 12.0.2 and a Git export without the local .env. Installed 
 - `npm run db:reset:dev` on a second disposable MySQL 8.4 instance at port 54470 applied all 23 migrations and seeded fixtures. Gross 246,700 − refunded 55,600 − fee 8,900 − merchant share 182,200 = 0 paise. Both temporary containers stopped. Run integration tests only on disposable databases because setup truncates tables.
 - The owner authorized rebuilding the development database. Checked NODE_ENV=development, exact database dezzlr, 127.0.0.1:3307, MySQL 9.7.1 and the checkout’s .dev/mysql/data directory, including a same-connection check before DROP DATABASE. It held 15 migrations and 16 orders. Recreated only dezzlr, ran `npm run db:migrate`, `npm run db:seed` with simulated payments and reran migration (up to date). No upload directory cleanup. Verified 23 migrations, 13 users, 16 orders, 13 settled attempts, 11 final outcomes, no payment mismatches, no negative stock, zero error per settled order. Restored the prior stopped server state. The local .env still selects Razorpay. Override PAYMENT_PROVIDER=simulated_razorpay when running local simulations.
 
-## Remaining Phase 3 work
+## Phase 3 completion · 17 December 2026
 
-This is the first Phase 3 checkpoint. The requested paid-order policy is implemented. Continue with tests for outstanding order and payout state transitions, additional job retry paths, provider reconciliation after lost deliveries and remaining paise and IST call sites. Review service boundaries and duplicated contracts, validation and error handling with tests first. At 5ebfff0 auth.service.ts still has 2,805 lines and payments.service.ts 1,712. No open product question on this policy. Stop before Phase 4 for owner approval.
+- be3bc2c keeps paise on listing edits and relists. 962e9f9 separates account and referral operations. 57d8c75 checks merchant payables against transfers and preserves payment time on replay. bd361d4 shares finance types and date validation, including inclusive IST presets.
+- 2c3ef90 handles missed events and multiple captures, including after failure or settlement. Verified response fields against Razorpay’s [order payments API](https://razorpay.com/docs/api/orders/fetch-payments/). 2652ce6 stores a single inbox reminder and checks the pickup window again before push dispatch.
+- Reran `npm run build`, `npm run typecheck` and `npm run test:unit` in the isolated export. All passed with 25 shared, 89 API, 13 web and 18 portal tests, 145 total. All three Vite builds still report chunks above 500 kB. Shared and portal tests also passed with TZ=America/Los_Angeles. Both offline Expo exports succeeded at 4.9 MB each. Compared all changed application, package and test files since 0c7d9a7 against the tested export with cmp. No differences.
+- An integration run started before the shared type build finished and failed to compile. After building shared, the final `npm run test:integration -w @dezzlr/api` passed 58/58 in 22.617 s on disposable loopback MySQL 8.4.13 port 63675. Simulated payments only. SQL found 23 migrations, 92 orders, 73 settled attempts, zero duplicate settlements, negative stock rows, payment mismatches, invalid dispute outcomes or payout amount mismatches. Every one of 55 settled outcomes had zero paise error. Extra captures returned separately totalled 63,200 paise. Stopped the temporary container. The previously rebuilt development database was untouched during this continuation.
+
+## Next decision and residual risks
+
+Phase 3 is complete. Wait for explicit approval to start Phase 4. No open product question. The recurring payment sweep covers the last 24 hours with a process-local cursor that resets on restart. Provider outages beyond that window need separate reconciliation. External push delivery can repeat after an interrupted send. Live provider and device behaviour, bank transfers and production capacity remain unverified.
 
 The owner explicitly carried remaining Phase 2 work as known risks. Full per-record checks, independent dependency review, file validation, signed-in checkout and email prompts remain open. Temporary overrides, unexplained earlier worker warning, live integrations and device validation are still tracked. No production deployment or launch sign-off.
 

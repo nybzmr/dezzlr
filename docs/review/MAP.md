@@ -30,6 +30,10 @@ jobs/jobs-worker.service.ts leases due PENDING rows with SKIP LOCKED in batches 
 | Per order or attempt | EXPIRE_RESERVATION releases stock, RECONCILE_PAYMENT checks a payment, AUTO_REFUND processes a refund |
 | Per notification | NOTIFY_USER dispatches messages, PICKUP_REMINDER checks pickup and CHECK_PUSH_RECEIPTS checks Expo tickets |
 
+payments/payment-reconciliation.ts rotates through up to 50 orders per sweep with attempts aged 3 minutes to 24 hours. Failed and settled attempts are included. Reported captures take priority over authorizations. Extra captures have separate refund records. The cursor resets when the worker restarts.
+
+PICKUP_REMINDER locks the confirmed order, stores one inbox row and queues NOTIFY_USER in the same transaction. Dispatch checks the customer, order status and pickup deadline again. External delivery remains at least once when retried.
+
 ## Physical model
 
 Read from information_schema.tables and key_column_usage on the migrated test instance. Each row gives outbound foreign keys. A dash means no declared outbound FK. Jobs, audit and webhook records also use logical references.

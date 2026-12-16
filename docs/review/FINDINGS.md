@@ -72,7 +72,18 @@ Paths below are relative to apps/api/src/modules unless otherwise indicated. Rep
 
 **36 · Dispute resolution could fail or under-refund.** disputes/disputes.service.ts:417,468–469,489 and apps/api/migrations/001_initial_schema.sql:269,319. A 600-character valid note caused 500 by exceeding the refund and notification columns. Unsafe food lacked a database kind. At ae5aa1b payments/refunds.service.ts:687–725 accepted manual refunds on missed pickups and food-only refunds during an open dispute (201). Cases 11, 12, 14 and unsafe food now cover these paths. The full note stays on the dispute, notifications use bounded messages, and 7c9b2e9 enforces dispute review and full refunds.
 
+**38 · Payout totals and replay time corrected in 57d8c75.** At 0c7d9a7, payouts/payouts.service.ts:1321–1335,1400–1455. In integration case 12, change an item by one paise before mark-paid. The API accepted the mismatched transfer with 200. An identical retry also reported a later payment time. Both export and mark-paid now check signed payables and counts. A mismatch returns 409 and a successful replay preserves the recorded time.
+
+**39 · Lost captures recovered in 2c3ef90.** At 0c7d9a7, payments/payments.service.ts:1606–1712. Run “recovers all reported captures” with an aged FAILED attempt and two captures. The sweep ignored the attempt and a per-order check stopped after the first payment. A customer could be charged without confirmation or reversal. The test also adds another capture after confirmation and verifies both extra charges are returned separately.
+
+**40 · Merchant price drift fixed in be3bc2c.** At 0c7d9a7, apps/merchant/src/pages/ListingEditorPage.tsx:297–298,320–321,622–623. Load a 14,999 paise price for editing or relisting. The old conversion returned ₹150 and saving could change the charge. Run scripts/portal-tests/listing-price.test.ts to check exact round trips and invalid precision.
+
 ## P2
+
+**41 · Finance date boundaries fixed in bd361d4.** At 0c7d9a7, payouts/payouts.service.ts:55–70,1494 and apps/admin/src/pages/FinancePage.tsx:99–105,130. Run “uses calendar-valid IST finance ranges” and finance-range.test.ts with TZ=UTC. UTC days shifted reports by 5½ hours, invalid dates rolled forward and the last seven days included eight dates. Shared validation now rejects ambiguous or impossible dates.
+
+**42 · Reminder retries fixed in 2652ce6.** At 0c7d9a7, jobs/jobs-worker.service.ts:280–300. Run “stores one inbox reminder” with concurrent execution, an aged inbox row and a closed pickup window. Two concurrent inbox entries and a third overdue entry were possible. The new queued delivery also required a second time check. The delayed dispatch test observed one unwanted send before that guard was added.
+
 
 **37 · Fixed hold and bank timing claims removed.** payments/payments.service.ts:595 at f7e6a00 and reservations/reservations.service.ts:571,581 at 71df733. The sold-out authorization unit test received a five-minute hold and a twelve-minute bank release promise independent of configuration or provider response. 5ebfff0 removes the timings from expiry and uncaptured payment notices.
 
@@ -93,7 +104,7 @@ Paths below are relative to apps/api/src/modules unless otherwise indicated. Rep
 
 **16 · Large web entry bundles.** Phase 2 after Zod 4 measured 678.64 kB customer, 811.47 kB merchant and 509.24 kB admin. All three now warn. Baseline follows. Run npm run build (package.json:22). The customer and merchant outputs exceed Vite's warning threshold, increasing initial transfer. See BASELINE for sizes. Measure target devices before splitting infrequently used routes.
 
-**17 · Broad service files.** Run wc -l on src/modules/auth/auth.service.ts and src/modules/payments/payments.service.ts. They span 2,823 and 2,022 lines respectively, mixing account recovery with identity management and checkout rendering with reconciliation. Review and test changes by domain in Phase 3. Size alone does not establish a runtime defect.
+**17 · Service boundaries improved in Phase 3.** Baseline src/modules/auth/auth.service.ts and src/modules/payments/payments.service.ts spanned 2,823 and 2,022 lines. Repeat wc -l at 2652ce6 for 2,317 and 1,620 lines. Account and referral operations, payment reconciliation, settlement and webhook receipts now have separate modules. Finance reporting and payout verification also moved out of payouts.service.ts. Broad files still increase review effort. Size alone does not establish a runtime defect.
 
 ## Fix sequence
 
