@@ -446,7 +446,7 @@ export class RazorpayGateway implements PaymentGateway {
     gatewayPaymentId: string;
     amountPaise: number;
     reason: string;
-    ref?: string;
+    ref: string;
   }): Promise<RefundResult> {
     if (this.providerName === 'SIMULATED_RAZORPAY') {
       const notes: Record<string, string> = { reason: input.reason };
@@ -495,6 +495,7 @@ export class RazorpayGateway implements PaymentGateway {
         headers: {
           Authorization: this.getBasicAuthHeader(),
           'Content-Type': 'application/json',
+          'X-Refund-Idempotency': input.ref,
         },
         body: JSON.stringify({
           amount: input.amountPaise,
@@ -508,6 +509,9 @@ export class RazorpayGateway implements PaymentGateway {
       throw new Error(`Razorpay refund failed (${res.status}): ${body}`);
     }
     const data = (await res.json()) as { id: string; status?: string };
+    if (!data.id || (data.status !== 'processed' && data.status !== 'pending')) {
+      throw new Error('Razorpay refund was not accepted');
+    }
     return {
       gatewayRefundId: data.id,
       status: data.status === 'pending' ? 'PENDING' : 'PROCESSED',

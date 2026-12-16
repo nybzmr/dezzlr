@@ -265,7 +265,8 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
     }
     if (jobType === 'AUTO_REFUND') {
       if (!payload.refundId) throw new Error('AUTO_REFUND missing refundId');
-      await this.refunds.processRefund(String(payload.refundId));
+      const result = await this.refunds.processRefund(String(payload.refundId));
+      if (result.status === 'PENDING') throw new Error('Gateway refund still pending');
       return;
     }
     if (jobType === 'CHECK_PUSH_RECEIPTS') {

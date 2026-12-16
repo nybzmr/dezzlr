@@ -113,6 +113,15 @@ export class RefundsService {
       };
     }
 
+    // FAILED requests can still be retried by AUTO_REFUND. They retain their claim.
+    const [outstanding] = await conn.query<RowDataPacket[]>(
+      "SELECT id FROM refunds WHERE order_id = ? AND status IN ('PENDING', 'FAILED') LIMIT 1 FOR UPDATE",
+      [input.orderId],
+    );
+    if (outstanding.length) {
+      throw Errors.conflict('REFUND_IN_PROGRESS', 'Resolve the outstanding refund before requesting another');
+    }
+
     const attemptAmount = Number(attempt.amount_paise);
     const attemptRefunded = Number(attempt.refunded_paise ?? 0);
     const remainingRefundable = attemptAmount - attemptRefunded;
@@ -250,14 +259,26 @@ export class RefundsService {
     }
 
     let gatewayRefundId: string;
+    let pending: boolean;
     try {
       const existingGwRefunds = await this.gateway.fetchRefunds(gatewayPaymentId);
       const reused = existingGwRefunds.find(
         (r) => r.notes?.ref === refundId && r.status !== 'failed',
       );
       if (reused) {
+        if (
+          !reused.id || reused.paymentId !== gatewayPaymentId ||
+          reused.amountPaise !== Number(refund.amount_paise) ||
+          !['pending', 'processed'].includes(reused.status)
+        ) {
+          throw new Error('Gateway refund does not match the requested refund');
+        }
         gatewayRefundId = reused.id;
+        pending = reused.status === 'pending';
       } else {
+        if (refund.status === 'PENDING' && refund.gateway_refund_id) {
+          throw new Error('Pending refund not found at gateway');
+        }
         const gwRefund = await this.gateway.refundPayment({
           gatewayPaymentId,
           amountPaise: Number(refund.amount_paise),
@@ -265,6 +286,15 @@ export class RefundsService {
           ref: refundId,
         });
         gatewayRefundId = gwRefund.gatewayRefundId;
+        pending = gwRefund.status === 'PENDING';
+      }
+      if (pending) {
+        await this.db.execute(
+          `UPDATE refunds SET gateway_refund_id = ?, status = 'PENDING'
+           WHERE id = ? AND status <> 'PROCESSED'`,
+          [gatewayRefundId, refundId],
+        );
+        return { refundId, orderId: String(refund.order_id), status: 'PENDING', gatewayRefundId };
       }
     } catch (err) {
       const message = (err instanceof Error ? err.message : String(err)).slice(

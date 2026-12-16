@@ -5758,6 +5758,57 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     return { orderId: order.id as string, amount: order.totalPayablePaise as number, listingId: listing.id };
   }
 
+  it('reserves the refundable balance until the outstanding request completes', async () => {
+    const { orderId, amount } = await paidOrder('rfbalance');
+    const issue = (kind: 'PARTIAL' | 'FULL') => db.withTransaction(conn =>
+      refundsService.requestRefundInTx(conn, { orderId, kind, amountPaise: 100, reason: 'Balance check' }),
+    );
+    const pending = await issue('PARTIAL');
+    expect((await issue('PARTIAL')).refundId).toBe(pending.refundId);
+    await expect(issue('FULL')).rejects.toMatchObject({ response: { code: 'REFUND_IN_PROGRESS' } });
+    await refundsService.processRefund(pending.refundId);
+    const rest = await issue('FULL');
+    expect(rest.amountPaise).toBe(amount - 100);
+    await refundsService.processRefund(rest.refundId);
+    expect(await db.query('SELECT refunded_paise FROM orders WHERE id = ?', [orderId]))
+      .toEqual([{ refunded_paise: amount }]);
+  });
+
+  it('keeps a pending provider refund out of the ledger until reconciliation', async () => {
+    const { orderId, amount } = await paidOrder('rfpending');
+    const { refundId } = await db.withTransaction(conn =>
+      refundsService.requestRefundInTx(conn, { orderId, kind: 'FULL', reason: 'Pending check' }),
+    );
+    const [attempt] = await db.query<mysql.RowDataPacket[]>(
+      'SELECT gateway_payment_id FROM payment_attempts WHERE order_id = ?', [orderId],
+    );
+    const gatewayRefundId = 'rfnd_' + crypto.randomUUID();
+    const detail = {
+      id: gatewayRefundId, paymentId: attempt!.gateway_payment_id, amountPaise: amount,
+      notes: { ref: refundId }, status: 'pending',
+    };
+    const send = jest.spyOn(paymentGateway, 'refundPayment').mockResolvedValue({ gatewayRefundId, status: 'PENDING' });
+    const lookup = jest.spyOn(paymentGateway, 'fetchRefunds')
+      .mockResolvedValueOnce([]).mockResolvedValueOnce([detail])
+      .mockResolvedValueOnce([{ ...detail, status: 'processed' }]);
+    try {
+      await expect(refundsService.processRefund(refundId)).resolves.toMatchObject({ status: 'PENDING' });
+      await expect(jobsWorker.executeJob('AUTO_REFUND', { refundId })).rejects.toThrow(/pending/i);
+      expect(await db.query(
+        `SELECT r.status, r.gateway_refund_id, o.refunded_paise FROM refunds r
+         JOIN orders o ON o.id = r.order_id WHERE r.id = ?`, [refundId],
+      )).toEqual([{ status: 'PENDING', gateway_refund_id: gatewayRefundId, refunded_paise: 0 }]);
+      await jobsWorker.executeJob('AUTO_REFUND', { refundId });
+      await jobsWorker.executeJob('AUTO_REFUND', { refundId });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(await db.query('SELECT refunded_paise FROM orders WHERE id = ?', [orderId]))
+        .toEqual([{ refunded_paise: amount }]);
+    } finally {
+      send.mockRestore();
+      lookup.mockRestore();
+    }
+  });
+
   it.each(['qrToken', 'pickupCode'] as const)('checks both ends of the collection window with %s', async kind => {
     const shop = await registerVerifiedMerchant('timing-' + kind.toLowerCase());
     const listing = await publishListing(shop.token, shop.locationId);
