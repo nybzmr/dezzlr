@@ -298,6 +298,10 @@ export class ReservationsService {
         }
 
         const totals = calculateOrderTotals(foodSubtotalPaise, feeConfig);
+        // MySQL INT is signed. The sum of 20 individually valid cart lines can exceed it.
+        if (totals.totalPayablePaise > 2_147_483_647) {
+          throw Errors.badRequest('ORDER_TOTAL_OUT_OF_RANGE', 'Order total exceeds the supported amount');
+        }
         const platformFeeAndTaxPaise =
           totals.platformFeePaise + totals.platformFeeTaxPaise;
         const orderId = crypto.randomUUID();

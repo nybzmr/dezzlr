@@ -5855,6 +5855,25 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .toEqual([{ reserved_qty: 1 }]);
   });
 
+  it('refuses a cart above the signed INT paise limit without leaving holds', async () => {
+    const shop = await registerVerifiedMerchant('bigcart');
+    const customer = await registerCustomer('bigcart');
+    const items = [];
+    const slot = futurePickupWindow();
+    for (let n = 0; n < 11; n++) {
+      const listing = await publishListing(shop.token, shop.locationId, {
+        ...slot, title: 'Cart limit item ' + n, totalQty: 20, maxPerOrder: 20,
+        originalPricePaise: 10_000_000, discountedPricePaise: 9_999_999,
+      });
+      items.push({ listingId: listing.id, quantity: 20 });
+    }
+    const { body } = await request(app.getHttpServer()).post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${customer.token}`).send({ locationId: shop.locationId, items }).expect(400);
+    expect(body.code).toBe('ORDER_TOTAL_OUT_OF_RANGE');
+    expect(await db.query('SELECT id FROM food_listings WHERE location_id = ? AND reserved_qty > 0', [shop.locationId]))
+      .toHaveLength(0);
+  });
+
   it.each(['qrToken', 'pickupCode'] as const)('checks both ends of the collection window with %s', async kind => {
     const shop = await registerVerifiedMerchant('timing-' + kind.toLowerCase());
     const listing = await publishListing(shop.token, shop.locationId);

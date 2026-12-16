@@ -1139,3 +1139,13 @@ test('a confirmed order no longer has an expirable hold', () => {
   assert.equal(canOrderTransition('CONFIRMED', 'EXPIRED'), false);
   assert.equal(canOrderTransition('PAYMENT_PENDING', 'EXPIRED'), true);
 });
+
+test('paise arithmetic rejects unsafe amounts and invalid fee configuration', () => {
+  const unsafe = Number.MAX_SAFE_INTEGER + 1;
+  assert.throws(() => calculateSettlement({ amountChargedPaise: unsafe, foodSubtotalPaise: 1 }, 'COLLECTED'));
+  assert.throws(() => calculateOrderTotals(Number.MAX_SAFE_INTEGER));
+  assert.throws(() => calculateReservationFee(unsafe));
+  for (const invalid of [{ feeMinPaise: -1 }, { taxRateBps: 1.5 }, { taxRateBps: 2801 }]) {
+    assert.throws(() => calculateOrderTotals(100, { ...DEFAULT_RESERVATION_FEE_CONFIG, ...invalid }));
+  }
+});
