@@ -2726,6 +2726,11 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(m2PayableRow.batch_id).toBeNull();
 
     // CSV export checks format and moves DRAFT -> EXPORTED
+    await db.execute('UPDATE payout_batch_items SET payable_count=payable_count+1 WHERE batch_id=?', [batchId]);
+    await request(app.getHttpServer())
+      .get(`${prefix}/admin/payouts/batches/${batchId}/export.csv`)
+      .set('Authorization', `Bearer ${adminToken}`).expect(409);
+    await db.execute('UPDATE payout_batch_items SET payable_count=payable_count-1 WHERE batch_id=?', [batchId]);
     const csvRes = await request(app.getHttpServer())
       .get(`${prefix}/admin/payouts/batches/${batchId}/export.csv`)
       .set('Authorization', `Bearer ${adminToken}`)
@@ -2747,12 +2752,22 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
 
     // Mark batch paid -> partial and full transition to PAID
     const batchItemId = wonBatch.body.items[0].id as string;
+    await db.execute('UPDATE payout_batch_items SET amount_paise=amount_paise+1 WHERE id=?', [batchItemId]);
+    await request(app.getHttpServer()).post(`${prefix}/admin/payouts/batches/${batchId}/mark-paid`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ items: [{ itemId: batchItemId, utr: 'UNBALANCED' }] }).expect(409);
+    await db.execute('UPDATE payout_batch_items SET amount_paise=amount_paise-1 WHERE id=?', [batchItemId]);
     const paidRes = await request(app.getHttpServer())
       .post(`${prefix}/admin/payouts/batches/${batchId}/mark-paid`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ items: [{ itemId: batchItemId, utr: 'UTR-AXIS-998877' }] })
       .expect(200);
     expect(paidRes.body.status).toBe('PAID');
+    const repeatPayout = (utr: string) => request(app.getHttpServer())
+      .post(`${prefix}/admin/payouts/batches/${batchId}/mark-paid`)
+      .set('Authorization', `Bearer ${adminToken}`).send({ items: [{ itemId: batchItemId, utr }] });
+    await repeatPayout('CHANGED-REFERENCE').expect(409);
+    expect((await repeatPayout('UTR-AXIS-998877').expect(200)).body.paidAt).toBe(paidRes.body.paidAt);
 
     const m1PayoutsAfterPaid = await request(app.getHttpServer())
       .get(`${prefix}/merchant/payouts`)
@@ -6208,5 +6223,4 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(await db.query('SELECT available_qty, reserved_qty FROM food_listings WHERE id = ?', [listing.id]))
       .toEqual([{ available_qty: 5, reserved_qty: 0 }]);
   });
-
 });

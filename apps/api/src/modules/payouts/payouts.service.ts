@@ -1,3 +1,4 @@
+import { checkPayoutLedger } from './payout-ledger';
 import crypto from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
@@ -1113,6 +1114,9 @@ export class PayoutsService {
         );
       }
 
+      if (!Number.isSafeInteger(candidates.totalPaise) || candidates.totalPaise > 2_147_483_647) {
+        throw Errors.conflict('PAYOUT_TOTAL_TOO_LARGE', 'Payout total exceeds the database amount limit');
+      }
       const batchId = crypto.randomUUID();
       const merchantCount = candidates.merchants.length;
       const totalPaise = candidates.totalPaise;
@@ -1321,7 +1325,7 @@ export class PayoutsService {
       }
 
       const [items] = await conn.query<RowDataPacket[]>(
-        `SELECT pbi.id, pbi.payout_method, pbi.destination_snapshot, pbi.amount_paise,
+        `SELECT pbi.id, pbi.merchant_id, pbi.paid_at, pbi.payable_count, pbi.payout_method, pbi.destination_snapshot, pbi.amount_paise,
                 m.business_name, mpa.account_holder_name
          FROM payout_batch_items pbi
          JOIN merchants m ON m.id = pbi.merchant_id
@@ -1331,6 +1335,7 @@ export class PayoutsService {
         [batchId],
       );
 
+      await checkPayoutLedger(conn, batch, items);
       if (String(batch.status) === 'DRAFT') {
         await conn.execute(
           `UPDATE payout_batches SET status = 'EXPORTED' WHERE id = ? AND status = 'DRAFT'`,
@@ -1400,6 +1405,7 @@ export class PayoutsService {
         'SELECT * FROM payout_batch_items WHERE batch_id = ? ORDER BY id ASC FOR UPDATE',
         [batchId],
       );
+      await checkPayoutLedger(conn, batch, itemRows);
       const itemMap = new Map<string, RowDataPacket>();
       for (const row of itemRows) {
         itemMap.set(String(row.id), row);
@@ -1451,7 +1457,7 @@ export class PayoutsService {
       const paidCount = itemRows.filter((r) => Boolean(r.paid_at)).length;
       const allPaid = itemRows.length > 0 && paidCount === itemRows.length;
       const nextBatchStatus = allPaid ? 'PAID' : String(batch.status);
-      const batchPaidAt = allPaid ? now : batch.paid_at;
+      const batchPaidAt = batch.paid_at ?? (allPaid ? now : null);
 
       if (allPaid && String(batch.status) !== 'PAID') {
         await conn.execute(
