@@ -1,3 +1,4 @@
+import { NotificationsService } from '../../src/modules/notifications/notifications.service';
 import { Msg91Provider } from '../../src/common/sms/msg91-sms.provider';
 import { ObservabilityService } from '../../src/modules/observability/observability.service';
 import { QrCollectionService } from '../../src/modules/qr-collection/qr-collection.service';
@@ -5802,6 +5803,67 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       transport.mockRestore();
       await one.close();
       await two.close();
+    }
+  });
+
+  it('distinguishes missing Expo tickets, acceptance and receipt outcomes without re-sending', async () => {
+    const customer = await registerCustomer('expo-receipts');
+    const obs = new ObservabilityService();
+    const push = new NotificationsService(db, {
+      ...config, NODE_ENV: 'staging', PUSH_DELIVERY_ENABLED: true,
+    }, obs);
+    const tokens = Array.from({ length: 5 }, (_, index) => ({
+      expoPushToken: 'fixture-device-' + index, platform: 'android' as const,
+    }));
+    for (const token of tokens) await push.registerPushToken(customer.userId, token);
+    const transport = jest.spyOn(global, 'fetch');
+    const send = {
+      userId: customer.userId, type: 'GENERAL', title: 'Fixture', body: 'Message',
+      notificationId: crypto.randomUUID(),
+    };
+    const response = (data: unknown) => ({ ok: true, json: async () => ({ data }) }) as Response;
+    try {
+      const disabled = new NotificationsService(db, { ...config, PUSH_DELIVERY_ENABLED: false }, obs);
+      expect(await disabled.deliverNotificationJob(send)).toMatchObject({ pushAttempted: 0 });
+      expect(transport).not.toHaveBeenCalled();
+      transport.mockResolvedValueOnce(response([
+        { status: 'ok', id: 'ticket-1' }, { status: 'ok', id: 'ticket-2' },
+        { status: 'ok', id: 'ticket-3' }, { status: 'ok', id: 'ticket-4' },
+      ]));
+      expect(await push.deliverNotificationJob(send)).toMatchObject({
+        pushAttempted: 5, pushAccepted: 4, pushUnknown: 1, pushRejected: 0,
+      });
+      const [job] = await db.query<mysql.RowDataPacket[]>(
+        `SELECT payload_json, TIMESTAMPDIFF(SECOND, created_at, run_at) AS delay_s
+         FROM background_jobs WHERE job_type = 'CHECK_PUSH_RECEIPTS'`,
+      );
+      expect(job!.delay_s).toBe(900);
+      expect(JSON.stringify(job!.payload_json)).not.toContain('fixture-device');
+      const sent = JSON.parse(String(transport.mock.calls[0]![1]!.body));
+      const previousDevice = sent[2].to;
+      await db.execute('UPDATE push_tokens SET last_seen_at = DATE_ADD(last_seen_at, INTERVAL 1 SECOND) WHERE expo_push_token = ?', [previousDevice]);
+      transport.mockResolvedValueOnce(response({
+        'ticket-1': { status: 'ok' },
+        'ticket-2': { status: 'error', details: { error: 'DeviceNotRegistered' } },
+        'ticket-3': { status: 'error', details: { error: 'DeviceNotRegistered' } },
+      }));
+      const receiptCheck = jest.spyOn(app.get(NotificationsService), 'checkPushReceipts')
+        .mockImplementation(payload => push.checkPushReceipts(payload));
+      try {
+        await jobsWorker.executeJob('CHECK_PUSH_RECEIPTS', job!.payload_json);
+      } finally {
+        receiptCheck.mockRestore();
+      }
+      expect(transport).toHaveBeenCalledTimes(2);
+      expect(String(transport.mock.calls[1]![0])).toContain('/push/getReceipts');
+      const disabledTokens = await db.query<mysql.RowDataPacket[]>(
+        'SELECT expo_push_token FROM push_tokens WHERE user_id = ? AND is_active = 0', [customer.userId],
+      );
+      expect(disabledTokens.map(t => t.expo_push_token)).toEqual([sent[1].to]);
+      expect(obs.renderPrometheus()).toContain('dezzlr_push_receipts_total{outcome="accepted"} 1');
+      expect(obs.renderPrometheus()).toContain('dezzlr_push_receipts_total{outcome="unknown"} 1');
+    } finally {
+      transport.mockRestore();
     }
   });
 });

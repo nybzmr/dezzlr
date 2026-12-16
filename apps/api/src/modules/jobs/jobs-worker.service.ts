@@ -268,6 +268,10 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
       await this.refunds.processRefund(String(payload.refundId));
       return;
     }
+    if (jobType === 'CHECK_PUSH_RECEIPTS') {
+      await this.notifications.checkPushReceipts(payload);
+      return;
+    }
     if (jobType === 'NOTIFY_USER') {
       if (!payload.userId || !payload.title || !payload.body) {
         throw new Error('NOTIFY_USER payload incomplete');

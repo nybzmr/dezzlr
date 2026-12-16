@@ -260,6 +260,7 @@ export const JOB_TYPES = [
   'SELLER_DECISION_TIMEOUT',
   'RECONCILE_GATEWAY',
   'PAYOUT_ELIGIBILITY',
+  'CHECK_PUSH_RECEIPTS',
 ] as const;
 export type JobType = (typeof JOB_TYPES)[number];
 
