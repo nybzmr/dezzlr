@@ -6235,4 +6235,32 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     await range('2026-12-17T12:00:00+05:30').expect(200);
     await range('2026-12-17', '2026-12-16').expect(400);
   });
+
+  it('recovers all reported captures after a lost delivery and a failure event', async () => {
+    const { order, attempt } = await authorizedAttempt('sweepall');
+    await db.execute("UPDATE payment_attempts SET status='FAILED', created_at=NOW(3)-INTERVAL 6 MINUTE WHERE order_id=?", [order.id]);
+    const base = { orderId: attempt.gatewayOrderId, amountPaise: attempt.amountPaise, currency: 'INR', captured: true, status: 'captured' };
+    const captures = ['pay_sweep_a', 'pay_sweep_b'];
+    const lookup = jest.spyOn(paymentGateway, 'fetchOrderPayments').mockImplementation(async id =>
+      id === attempt.gatewayOrderId ? captures.map(id => ({ ...base, id })) : []);
+    try {
+      await app.get(PaymentsService).reconcileStaleGatewayAttempts();
+      expect(await db.query('SELECT status FROM orders WHERE id=?', [order.id])).toEqual([{ status: 'CONFIRMED' }]);
+      await jobsWorker.executeJob('RECONCILE_PAYMENT', { orderId: order.id });
+      expect(await db.query('SELECT amount_paise FROM duplicate_payment_refunds WHERE order_id=?', [order.id]))
+        .toEqual([{ amount_paise: attempt.amountPaise }]);
+      captures.push('pay_sweep_c');
+      await app.get(PaymentsService).reconcileStaleGatewayAttempts();
+      const extras = await db.query<mysql.RowDataPacket[]>('SELECT id FROM duplicate_payment_refunds WHERE order_id=?', [order.id]);
+      expect(extras).toHaveLength(2);
+      for (const extra of extras) {
+        await jobsWorker.executeJob('AUTO_REFUND', { duplicateRefundId: extra.id });
+      }
+      await jobsWorker.executeJob('RECONCILE_PAYMENT', { orderId: order.id });
+      expect(await db.query('SELECT status, refunded_paise FROM orders WHERE id=?', [order.id]))
+        .toEqual([{ status: 'CONFIRMED', refunded_paise: 0 }]);
+      expect(await db.query('SELECT status FROM duplicate_payment_refunds WHERE order_id=?', [order.id]))
+        .toEqual([{ status: 'PROCESSED' }, { status: 'PROCESSED' }]);
+    } finally { lookup.mockRestore(); }
+  });
 });

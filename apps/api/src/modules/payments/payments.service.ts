@@ -1,3 +1,4 @@
+import { PaymentReconciliation } from './payment-reconciliation';
 import { lockSettlementStock } from './settlement-stock';
 import { claimCaptureEvent, insertReceipt, matchRefundEvent } from './webhook-receipts';
 import { lockSettlement, SettlementInput } from './settlement';
@@ -29,6 +30,8 @@ function formatReceiptNumber(): string {
 
 @Injectable()
 export class PaymentsService {
+  private readonly reconciliation: PaymentReconciliation;
+
   constructor(
     @Inject(DatabaseService) private readonly db: DatabaseService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -39,7 +42,11 @@ export class PaymentsService {
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(ObservabilityService) private readonly obs: ObservabilityService,
-  ) {}
+  ) {
+    this.reconciliation = new PaymentReconciliation(
+      db, gateway, reservations, obs, input => this.settleGatewayPayment(input),
+    );
+  }
 
   private buildCheckoutUrl(
     attemptId: string,
@@ -1603,110 +1610,11 @@ export class PaymentsService {
     };
   }
 
-  async reconcileOrderPayment(orderId: string): Promise<{ action: string }> {
-    const expired = await this.reservations.expireOrderIfPastDeadline(orderId);
-
-    const orderRows = await this.db.query<RowDataPacket[]>(
-      'SELECT id, status, currency FROM orders WHERE id = ? LIMIT 1',
-      [orderId],
-    );
-    const order = orderRows[0];
-    if (!order) {
-      return { action: 'ORDER_MISSING' };
-    }
-
-    const status = String(order.status) as OrderStatus;
-    if (status === 'CONFIRMED' || status === 'COLLECTED') {
-      return { action: `ALREADY_${status}` };
-    }
-
-    if (
-      status !== 'FEE_PENDING' &&
-      status !== 'PAYMENT_PENDING' &&
-      status !== 'EXPIRED' &&
-      status !== 'CANCELLED'
-    ) {
-      return { action: `CHECKED_${status}` };
-    }
-
-    const attemptRows = await this.db.query<RowDataPacket[]>(
-      `SELECT * FROM payment_attempts
-       WHERE order_id = ?
-       ORDER BY created_at DESC`,
-      [orderId],
-    );
-    if (attemptRows.length === 0) {
-      return { action: expired ? 'EXPIRED_STALE_HOLD' : `NO_ATTEMPT_${status}` };
-    }
-
-    for (const attempt of attemptRows) {
-      const gatewayOrderId = String(attempt.gateway_order_id);
-      const gwPayments = await this.gateway.fetchOrderPayments(gatewayOrderId);
-      const candidate =
-        gwPayments.find((p) => p.captured === true && p.status === 'captured') ??
-        gwPayments.find((p) => p.status === 'authorized' && !p.captured);
-      if (!candidate) continue;
-
-      const result = await this.settleGatewayPayment({
-        gatewayOrderId,
-        gatewayPaymentId: candidate.id,
-        alreadyCaptured: Boolean(candidate.captured || candidate.status === 'captured'),
-        capturedAmountPaise: candidate.amountPaise,
-        capturedCurrency: candidate.currency,
-        actorType: 'SYSTEM',
-        actorId: null,
-        rawPayload: { reconciledFromGateway: true, payment: candidate },
-      });
-
-      if ('uncapturedAutoRelease' in result && result.uncapturedAutoRelease) {
-        return { action: 'RECONCILED_UNCAPTURED_RELEASED' };
-      }
-      if ('refundId' in result && result.refundId) {
-        return { action: 'RECONCILED_LATE_CAPTURE_REFUND' };
-      }
-      if ('alreadyRefunded' in result && result.alreadyRefunded) {
-        return { action: 'ALREADY_REFUNDED' };
-      }
-      return { action: 'RECONCILED_CONFIRMED' };
-    }
-
-    return { action: expired ? 'EXPIRED_STALE_HOLD' : `CHECKED_${status}` };
+  reconcileOrderPayment(orderId: string) {
+    return this.reconciliation.reconcileOrderPayment(orderId);
   }
 
-  async reconcileStaleGatewayAttempts(limit = 50): Promise<{
-    checked: number;
-    reconciled: number;
-  }> {
-    const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
-    const rows = await this.db.query<RowDataPacket[]>(
-      `SELECT order_id
-       FROM payment_attempts
-       WHERE status = 'CREATED'
-         AND created_at >= DATE_SUB(NOW(3), INTERVAL 24 HOUR)
-         AND created_at <= DATE_SUB(NOW(3), INTERVAL 3 MINUTE)
-       GROUP BY order_id
-       ORDER BY MIN(created_at) ASC
-       LIMIT ?`,
-      [safeLimit],
-    );
-
-    let reconciled = 0;
-    for (const row of rows) {
-      const orderId = String(row.order_id);
-      try {
-        const res = await this.reconcileOrderPayment(orderId);
-        if (
-          res.action === 'RECONCILED_CONFIRMED' ||
-          res.action === 'RECONCILED_LATE_CAPTURE_REFUND' ||
-          res.action === 'RECONCILED_UNCAPTURED_RELEASED'
-        ) {
-          reconciled++;
-        }
-      } catch {
-        this.obs.log('warn', 'reconcile_gateway_order_failed');
-      }
-    }
-
-    return { checked: rows.length, reconciled };
+  reconcileStaleGatewayAttempts(limit = 50) {
+    return this.reconciliation.reconcileStaleGatewayAttempts(limit);
   }
 }
