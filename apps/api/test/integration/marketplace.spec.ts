@@ -9,6 +9,8 @@ import request from 'supertest';
 import { configureApp } from '../../src/app.bootstrap';
 import { AppModule } from '../../src/app.module';
 import {
+  decryptField,
+  encryptField,
   hashPassword,
   hashPhoneOtp,
   hmacSha256Hex,
@@ -5590,5 +5592,56 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(200);
     expect(locUpdate.body.preferredAddress).toBe('42 Hospital Road, Near Sadar Chowk');
     expect(locUpdate.body.preferredLat).toBeCloseTo(27.9475, 4);
+  });
+
+  it('checks, rotates and rolls back bank account encryption as a single transaction', async () => {
+    const { rotatePayoutKey } = await import('../../src/database/cli-rotate-payout-key');
+    const current = config.PAYOUT_DATA_KEY;
+    const next = crypto.randomBytes(32).toString('base64');
+    const readAccounts = () => db.query<mysql.RowDataPacket[]>(
+      'SELECT * FROM merchant_payout_accounts ORDER BY id',
+    );
+    const merchant = await registerVerifiedMerchant('rotate');
+    const insert = (id: string, data: Buffer) => db.execute(
+      `INSERT INTO merchant_payout_accounts
+        (id, merchant_id, account_holder_name, bank_account_enc, bank_account_last4, verified_at)
+        VALUES (?, ?, 'Test merchant', ?, '1234', NOW(3))`,
+      [id, merchant.merchantId, data],
+    );
+    const first = await registerVerifiedMerchant('rotation-first');
+    await db.execute(
+      `INSERT INTO merchant_payout_accounts
+        (id, merchant_id, account_holder_name, bank_account_enc, bank_account_last4)
+        VALUES (?, ?, 'Earlier merchant', ?, '5678')`,
+      [crypto.randomUUID(), first.merchantId, encryptField('000000005678', current)],
+    );
+    const lastId = 'zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz';
+    await insert(lastId, Buffer.alloc(1));
+    const damaged = await readAccounts();
+    await expect(rotatePayoutKey(db, current, next, 'apply')).rejects.toThrow();
+    expect(await readAccounts()).toEqual(damaged);
+
+    await db.execute('UPDATE merchant_payout_accounts SET bank_account_enc = ? WHERE id = ?', [
+      encryptField('000000001234', current), lastId,
+    ]);
+    const before = await readAccounts();
+    const count = before.filter(row => row.bank_account_enc).length;
+    await expect(rotatePayoutKey(db, current, current, 'apply')).rejects.toThrow();
+    expect(await rotatePayoutKey(db, current, next, 'check')).toBe(count);
+    expect(await readAccounts()).toEqual(before);
+    expect(await rotatePayoutKey(db, current, next, 'apply')).toBe(count);
+    const after = await readAccounts();
+    expect(after).toHaveLength(before.length);
+    for (const [index, row] of after.entries()) {
+      const original = before[index]!;
+      expect({ ...row, bank_account_enc: null }).toEqual({ ...original, bank_account_enc: null });
+      if (!original.bank_account_enc) {
+        expect(row.bank_account_enc).toBeNull();
+        continue;
+      }
+      expect(row.bank_account_enc).not.toEqual(original.bank_account_enc);
+      expect(decryptField(row.bank_account_enc, next)).toBe(decryptField(original.bank_account_enc, current));
+    }
+    expect(await rotatePayoutKey(db, next, current, 'apply')).toBe(count);
   });
 });

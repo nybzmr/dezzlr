@@ -40,3 +40,18 @@ For installations predating Phase 1, stop writes and preserve any files from the
 ## Disposable verification
 
 In a clean checkout with Node and npm, run `npm ci`, `npm run build`, then `node scripts/production.test.mjs --boot`. This uses random credentials, a unique local Compose project, unpublished ports, local TLS certificates and disposable volumes. It removes its test project on exit. Without --boot it only checks Compose configuration. This exercise makes no live payment or SMS requests.
+
+## Offline bank account key rotation
+
+Use a maintenance window with an approved backup and recovery plan. Rehearse on a restored test copy first. This command covers merchant_payout_accounts.bank_account_enc only. It leaves verification, last four digits, holder details, IFSC and UPI unchanged. It needs both keys and room for all encrypted accounts in one transaction.
+
+1. Keep the old key available for backups that still need it. Store a new, independently generated 32-byte base64 key in a secret manager. Supply it via the temporary environment variable PAYOUT_DATA_KEY_NEXT. Do not put either key in command arguments or terminal output.
+2. Stop the API and all other writers, leave MySQL running and take a consistent backup. Keep the current PAYOUT_DATA_KEY in the deployment configuration during the check.
+3. Use the release image to verify the entire set and compare the count to the number of bank destinations. The check locks rows and performs no updates.
+
+```sh
+docker compose --env-file .env.production run --rm --no-deps -T -e PAYOUT_DATA_KEY_NEXT api node apps/api/dist/database/cli-rotate-payout-key.js --check
+```
+
+4. Once approved, repeat the same command with `--apply` in place of `--check`. A row error aborts the transaction. If the result is uncertain, keep writers stopped. Check each key as the current key using check mode with the other as the candidate. Resolve any database or key errors before restarting.
+5. After a confirmed commit, set PAYOUT_DATA_KEY to the new value and check again with the old key as the candidate. Verify the same count. Clear PAYOUT_DATA_KEY_NEXT, recreate the API with the new configuration and verify readiness. To reverse a completed rotation while offline, repeat the procedure with the keys exchanged. Never revert only the application key after a commit.
