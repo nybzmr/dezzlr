@@ -1,3 +1,8 @@
+import { METHOD_METADATA } from '@nestjs/common/constants';
+import { ModulesContainer, Reflector } from '@nestjs/core';
+import { ExecutionContextHost } from '@nestjs/core/helpers/execution-context-host';
+import { JwtAuthGuard } from '../../src/modules/auth/auth.guard';
+import { PUBLIC_KEY, ROLES_KEY } from '../../src/modules/auth/auth.decorators';
 import { NotificationsService } from '../../src/modules/notifications/notifications.service';
 import { Msg91Provider } from '../../src/common/sms/msg91-sms.provider';
 import { ObservabilityService } from '../../src/modules/observability/observability.service';
@@ -6,7 +11,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { INestApplication } from '@nestjs/common';
+import { INestApplication, Type } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import mysql from 'mysql2/promise';
 import request from 'supertest';
@@ -5865,5 +5870,55 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     } finally {
       transport.mockRestore();
     }
+  });
+
+  it('resolves the supported actor and merchant context for every controller permission', async () => {
+    const owner = await registerVerifiedMerchant('roles');
+    const customer = await registerCustomer('roles');
+    const email = 'roles-staff@test.local';
+    const password = crypto.randomBytes(18).toString('hex') + 'Aa1!';
+    await request(app.getHttpServer()).post(`${prefix}/merchant/staff`)
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({ email, password, fullName: 'Counter Staff', locationId: owner.locationId, staffRole: 'COUNTER_STAFF' })
+      .expect(201);
+    const { body: staff } = await request(app.getHttpServer()).post(`${prefix}/auth/login`)
+      .send({ email, password }).expect(200);
+
+    const actors = {
+      ADMIN: { token: adminToken, merchantId: null },
+      CUSTOMER: { token: customer.token, merchantId: null },
+      MERCHANT_OWNER: { token: owner.token, merchantId: owner.merchantId },
+      MERCHANT_STAFF: { token: staff.accessToken, merchantId: owner.merchantId },
+    };
+    const reflector = app.get(Reflector);
+    const guard = app.get(JwtAuthGuard);
+    let routes = 0;
+    let allowed = 0;
+    for (const module of app.get(ModulesContainer).values()) {
+      for (const { metatype: controller } of module.controllers.values()) {
+        if (!controller) continue;
+        for (const key of Object.getOwnPropertyNames(controller.prototype)) {
+          const handler = controller.prototype[key];
+          if (typeof handler !== 'function' || !Reflect.hasMetadata(METHOD_METADATA, handler)) continue;
+          routes++;
+          const targets = [handler, controller];
+          if (reflector.getAllAndOverride(PUBLIC_KEY, targets)) {
+            expect(await guard.canActivate(new ExecutionContextHost([{}], controller as Type, handler))).toBe(true);
+            allowed++;
+            continue;
+          }
+          const roles = reflector.getAllAndOverride<string[]>(ROLES_KEY, targets);
+          for (const [role, actor] of Object.entries(actors)) {
+            if (roles?.length && !roles.includes(role)) continue;
+            const req = { headers: { authorization: `Bearer ${actor.token}` }, user: undefined };
+            const context = new ExecutionContextHost([req], controller as Type, handler);
+            expect(await guard.canActivate(context)).toBe(true);
+            expect(req.user).toMatchObject({ role, merchantId: actor.merchantId });
+            allowed++;
+          }
+        }
+      }
+    }
+    expect({ routes, allowed }).toEqual({ routes: 133, allowed: 225 });
   });
 });
