@@ -300,20 +300,6 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
       await this.noShows.detectAndMarkNoShows(50);
       return;
     }
-    if (jobType === 'SELLER_DECISION_REMINDER') {
-      if (!payload.orderId) {
-        throw new Error('SELLER_DECISION_REMINDER missing orderId');
-      }
-      await this.noShows.processDecisionReminder(String(payload.orderId));
-      return;
-    }
-    if (jobType === 'SELLER_DECISION_TIMEOUT') {
-      if (!payload.orderId) {
-        throw new Error('SELLER_DECISION_TIMEOUT missing orderId');
-      }
-      await this.noShows.processDecisionTimeout(String(payload.orderId));
-      return;
-    }
     if (jobType === 'PAYOUT_ELIGIBILITY') {
       await this.payouts.processPayoutEligibilityPass();
       return;

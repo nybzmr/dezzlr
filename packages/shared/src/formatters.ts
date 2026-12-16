@@ -210,7 +210,6 @@ const ORDER_STATUS_LABELS: Record<string, string> = {
   MERCHANT_CANCELLED: 'Cancelled by partner',
   FOOD_SAFETY_BLOCKED: 'Food safety stop',
   NO_SHOW_FORFEITED: 'Missed pickup · Forfeited',
-  NO_SHOW: 'Missed pickup · Action needed',
   REFUND_REQUIRED: 'Refunding',
   REFUNDED: 'Refunded',
   EXPIRED: 'Expired',
@@ -239,7 +238,7 @@ export const ORDER_FILTER_OPTIONS: readonly OrderFilterOption[] = [
     description: 'Handed over at the counter and verified with QR or pickup code.',
   },
   {
-    value: 'NO_SHOW,NO_SHOW_FORFEITED',
+    value: 'NO_SHOW_FORFEITED',
     label: 'Missed pickup',
     description: 'Pickup window ended uncollected; either awaiting store decision or forfeited.',
   },
@@ -256,7 +255,7 @@ export const ORDER_FILTER_OPTIONS: readonly OrderFilterOption[] = [
   {
     value: 'REFUNDED,REFUND_REQUIRED',
     label: 'Refunded',
-    description: 'Refund queued or completed (cancellation, food safety, dispute, or no-show resale).',
+    description: 'Refund queued or completed (store cancellation, food safety, or dispute).',
   },
   {
     value: 'EXPIRED',
@@ -369,22 +368,13 @@ const PAYABLE_KIND_LABELS: Record<string, string> = {
 
 const SETTLEMENT_OUTCOME_LABELS: Record<string, string> = {
   COLLECTED: 'Collected at store',
-  CUSTOMER_CANCELLED_REFUND: 'Cancelled before cutoff (refunded)',
+  FORFEITED_TO_MERCHANT: 'Missed pickup · Merchant paid',
+  REFUNDED_FULL: 'Full refund',
+  REFUNDED_FOOD: 'Food refund',
   MERCHANT_CANCELLED_REFUND: 'Cancelled by partner (refunded)',
   EXPIRED_UNPAID_CANCELLED: 'Unpaid reservation expired',
   NO_SHOW_FORFEITED: 'Missed pickup (forfeited)',
-  NO_SHOW_WAIVED_REFUND: 'Missed pickup waived (refunded)',
   ADMIN_DISPUTE_REFUND: 'Resolved dispute refund',
-};
-
-const SELLER_DECISION_LABELS: Record<string, string> = {
-  PENDING: 'Decision pending',
-  UNSOLD: 'Unsold (keep food payment)',
-  RESOLD: 'Resold (refund customer)',
-  TIMEOUT_REFUND: 'Deadline expired (refunded)',
-  WAIVE_REFUND: 'Fee waived (refund customer)',
-  FORFEIT_FEE: 'Marked as no-show',
-  AUTO_FORFEIT: 'Auto-marked as no-show',
 };
 
 const LISTING_STATUS_LABELS: Record<string, string> = {
@@ -482,6 +472,9 @@ const DOC_TYPE_LABELS: Record<string, string> = {
 };
 
 const DISPUTE_KIND_LABELS: Record<string, string> = {
+  STORE_CLOSED: 'Store closed',
+  UNSAFE_FOOD: 'Unsafe food',
+  WRONG_FOOD: 'Wrong or missing food',
   MERCHANT_NO_SHOW: 'Partner closed or unreachable',
   CUSTOMER_NO_SHOW: 'Customer no-show',
   QUALITY_ISSUE: 'Food quality issue',
@@ -505,7 +498,6 @@ const DISPUTE_STATUS_LABELS: Record<string, string> = {
 const DISPUTE_RESOLUTION_LABELS: Record<string, string> = {
   FULL_REFUND: 'Full refund',
   REFUND_FULL: 'Full refund (food + fee)',
-  REFUND_FOOD_ONLY: 'Food refund only',
   PARTIAL_REFUND: 'Partial refund',
   UPHELD: 'Upheld for partner',
   REJECT: 'Rejected',
@@ -516,7 +508,6 @@ const JOB_TYPE_LABELS: Record<string, string> = {
   AUTO_EXPIRE_LISTINGS: 'Auto-expire listings',
   AUTO_EXPIRE_ORDERS: 'Auto-expire unpaid orders',
   NO_SHOW_SWEEP: 'No-show sweep',
-  NO_SHOW_DEADLINE_SWEEP: 'No-show decision deadline sweep',
   DETECT_NO_SHOWS: 'No-show detection sweep',
   RECONCILE_GATEWAY: 'Gateway payment reconciliation',
   PAYOUT_ELIGIBILITY: 'Payout hold release check',
@@ -540,14 +531,6 @@ const TAX_MODE_LABELS: Record<string, string> = {
   NONE: 'No separate tax',
   GST_EXCLUSIVE: 'GST added at checkout',
   GST_INCLUSIVE: 'GST included in fee',
-};
-
-const NO_SHOW_DEFAULT_LABELS: Record<string, string> = {
-  KEEP_FOR_MERCHANT: 'Keep food share for partner',
-  REFUND_CUSTOMER: 'Refund food share to customer',
-  FORFEIT_FEE: 'Forfeit booking fee',
-  AUTO_FORFEIT: 'Auto-forfeit booking fee',
-  WAIVE_REFUND: 'Waive and refund',
 };
 
 const PAYOUT_BATCH_STATUS_LABELS: Record<string, string> = {
@@ -675,9 +658,6 @@ export const formatPayableKindLabel = (v: string | null | undefined, fallback = 
 export const formatSettlementOutcomeLabel = (v: string | null | undefined, fallback = '—'): string =>
   lookupLabel(SETTLEMENT_OUTCOME_LABELS, v, fallback);
 
-export const formatSellerDecisionLabel = (v: string | null | undefined, fallback = '—'): string =>
-  lookupLabel(SELLER_DECISION_LABELS, v, fallback);
-
 export const formatListingStatusLabel = (v: string | null | undefined, fallback = '—'): string =>
   lookupLabel(LISTING_STATUS_LABELS, v, fallback);
 
@@ -722,9 +702,6 @@ export const formatJobStatusLabel = (v: string | null | undefined, fallback = '�
 
 export const formatTaxModeLabel = (v: string | null | undefined, fallback = '—'): string =>
   lookupLabel(TAX_MODE_LABELS, v, fallback);
-
-export const formatNoShowDefaultLabel = (v: string | null | undefined, fallback = '—'): string =>
-  lookupLabel(NO_SHOW_DEFAULT_LABELS, v, fallback);
 
 export const formatPayoutBatchStatusLabel = (v: string | null | undefined, fallback = '—'): string =>
   lookupLabel(PAYOUT_BATCH_STATUS_LABELS, v, fallback);

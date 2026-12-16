@@ -1,3 +1,4 @@
+import { CANCELLATION_POLICY } from '@dezzlr/shared';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -69,14 +70,14 @@ export const SEED_IDS = {
   orderCollectedEligibleBakehouse: '00000000-0000-4000-8000-000000000906',
   orderCollectedUnverifiedKitchen: '00000000-0000-4000-8000-000000000907',
   orderCollectedPendingHoldCafe: '00000000-0000-4000-8000-000000000908',
-  orderNoShowPendingDispute: '00000000-0000-4000-8000-000000000909',
+  orderMissedPickupDisputed: '00000000-0000-4000-8000-000000000909',
   orderNoShowForfeitedDisputed: '00000000-0000-4000-8000-000000000910',
-  orderRefundedEarlyCancelFull: '00000000-0000-4000-8000-000000000911',
+  orderRefundedMerchantFull: '00000000-0000-4000-8000-000000000911',
   orderRefundRequiredFailedGateway: '00000000-0000-4000-8000-000000000912',
-  orderRefundedResoldFoodOnlyVoid: '00000000-0000-4000-8000-000000000913',
+  orderRefundedClosedStore: '00000000-0000-4000-8000-000000000913',
   orderExpiredUnpaidHold: '00000000-0000-4000-8000-000000000914',
   orderCancelledUnpaidHold: '00000000-0000-4000-8000-000000000915',
-  orderCollectedPostPayoutAdjusted: '00000000-0000-4000-8000-000000000916',
+  orderRefundedWrongFood: '00000000-0000-4000-8000-000000000916',
 
   // Payout Batches
   batchPaid: '00000000-0000-4000-8000-000000000c01',
@@ -884,7 +885,7 @@ export async function runSeed(config: AppConfig): Promise<void> {
         discountedPricePaise: 12000,
         totalQty: 16,
         availableQty: 13,
-        reservedQty: 1, // order 0909 NO_SHOW hold still unresolved
+        reservedQty: 0, // missed pickup is settled
         collectedQty: 2, // order 0907 qty 2
         maxPerOrder: 4,
         pickupStart: pickupStartActive,
@@ -1271,8 +1272,8 @@ export async function runSeed(config: AppConfig): Promise<void> {
     );
     const confirmedQrHash = hashQrToken(confirmedQrToken);
 
-    const policyText =
-      'Cancel at least 30 minutes before pickup start for a full refund (food + platform fee).';
+    const failedRefundId = crypto.randomUUID();
+    const policyText = CANCELLATION_POLICY;
 
     interface SeedOrderSpec {
       id: string;
@@ -1288,17 +1289,12 @@ export async function runSeed(config: AppConfig): Promise<void> {
         | 'COLLECTED'
         | 'EXPIRED'
         | 'CANCELLED'
-        | 'NO_SHOW'
         | 'NO_SHOW_FORFEITED'
         | 'REFUND_REQUIRED'
         | 'REFUNDED';
       feePayStatus: 'UNPAID' | 'PENDING' | 'PAID' | 'FAILED' | 'REFUND_PENDING' | 'REFUNDED';
       settlementOutcome: 'COLLECTED' | 'FORFEITED_TO_MERCHANT' | 'REFUNDED_FOOD' | 'REFUNDED_FULL' | null;
       disputeStatus?: 'NONE' | 'OPEN' | 'RESOLVED_CUSTOMER' | 'RESOLVED_MERCHANT';
-      sellerDecision?: 'PENDING' | 'RESOLD' | 'UNSOLD' | 'DEFAULT_REFUND' | null;
-      sellerDecisionDeadlineAt?: Date | null;
-      sellerDecisionAt?: Date | null;
-      sellerDecisionNote?: string | null;
       foodPaise: number;
       feePaise: number;
       refundedPaise: number;
@@ -1597,19 +1593,18 @@ export async function runSeed(config: AppConfig): Promise<void> {
           eligibleAt: hoursFromNow(21),
         },
       },
-      // #9 NO_SHOW awaiting seller decision + Open Dispute
+      // #9 Missed pickup with an open dispute
       {
-        id: SEED_IDS.orderNoShowPendingDispute,
+        id: SEED_IDS.orderMissedPickupDisputed,
         orderNumber: 'DZ-20261215-0909',
         customerId: SEED_IDS.customer2User,
         merchantId: SEED_IDS.kitchenMerchant,
         locationId: SEED_IDS.kitchenLocation,
-        status: 'NO_SHOW',
+        status: 'NO_SHOW_FORFEITED',
         feePayStatus: 'PAID',
-        settlementOutcome: null,
+        settlementOutcome: 'FORFEITED_TO_MERCHANT',
         disputeStatus: 'OPEN',
-        sellerDecision: 'PENDING',
-        sellerDecisionDeadlineAt: hoursFromNow(10),
+        payable: { amountPaise: 12000, status: 'HELD_DISPUTE', eligibleAt: hoursFromNow(22) },
         foodPaise: 12000,
         feePaise: 600,
         chargedPaise: 12600,
@@ -1637,10 +1632,6 @@ export async function runSeed(config: AppConfig): Promise<void> {
         feePayStatus: 'PAID',
         settlementOutcome: 'FORFEITED_TO_MERCHANT',
         disputeStatus: 'OPEN',
-        sellerDecision: 'UNSOLD',
-        sellerDecisionAt: hoursAgo(12),
-        sellerDecisionDeadlineAt: hoursAgo(6),
-        sellerDecisionNote: 'Perishable cream patties remained packed until closing; unsold.',
         foodPaise: 18000,
         feePaise: 900,
         chargedPaise: 18900,
@@ -1662,9 +1653,9 @@ export async function runSeed(config: AppConfig): Promise<void> {
           eligibleAt: hoursFromNow(6),
         },
       },
-      // #11 Early Cancel Full Refund Processed (food + fee)
+      // #11 Merchant cancellation with full refund
       {
-        id: SEED_IDS.orderRefundedEarlyCancelFull,
+        id: SEED_IDS.orderRefundedMerchantFull,
         orderNumber: 'DZ-20261211-0911',
         customerId: SEED_IDS.customer3User,
         merchantId: SEED_IDS.cafeMerchant,
@@ -1682,7 +1673,7 @@ export async function runSeed(config: AppConfig): Promise<void> {
         createdAt: daysAgo(4),
         confirmedAt: daysAgo(4),
         cancelledAt: daysAgo(4),
-        cancellationReason: 'Customer cancelled 2 hours before pickup start (eligible for full refund)',
+        cancellationReason: 'Merchant cancelled because the kitchen closed',
         pickupCode: 'RF911F',
         receiptNumber: 'DZ-FEE-20261211-0911',
         listing: listingSpecs[4]!,
@@ -1694,7 +1685,7 @@ export async function runSeed(config: AppConfig): Promise<void> {
           status: 'PROCESSED',
           gatewayRefundId: 'rfnd_dev_processed_0911',
           attempts: 1,
-          reason: 'Customer early cancellation before cutoff window',
+          reason: 'Kitchen closed',
         },
       },
       // #12 REFUND_REQUIRED with FAILED gateway refund attempt (visible in Admin Refunds & Dead-Letter retry)
@@ -1732,25 +1723,21 @@ export async function runSeed(config: AppConfig): Promise<void> {
           reason: 'Merchant counter closure refund retry needed',
         },
       },
-      // #13 Resold Food-Only Refund + VOID payable row (platform fee kept; checkPaise === 0)
+      // #13 Closed store dispute with full refund and void payable
       {
-        id: SEED_IDS.orderRefundedResoldFoodOnlyVoid,
+        id: SEED_IDS.orderRefundedClosedStore,
         orderNumber: 'DZ-20261211-0913',
         customerId: SEED_IDS.customerUser,
         merchantId: SEED_IDS.bakeryMerchant,
         locationId: SEED_IDS.bakeryLocation,
         status: 'REFUNDED',
-        feePayStatus: 'PAID',
-        settlementOutcome: 'REFUNDED_FOOD',
+        feePayStatus: 'REFUNDED',
+        settlementOutcome: 'REFUNDED_FULL',
         disputeStatus: 'RESOLVED_CUSTOMER',
-        sellerDecision: 'RESOLD',
-        sellerDecisionAt: daysAgo(3),
-        sellerDecisionDeadlineAt: daysAgo(3),
-        sellerDecisionNote: 'Counter resold batch in evening walk-in queue.',
         foodPaise: 20000,
         feePaise: 1000,
         chargedPaise: 21000,
-        refundedPaise: 20000,
+        refundedPaise: 21000,
         pickupStart: daysAgo(3),
         pickupEnd: new Date(daysAgo(3).getTime() + 7200_000),
         expiresAt: daysAgo(3),
@@ -1761,14 +1748,14 @@ export async function runSeed(config: AppConfig): Promise<void> {
         receiptNumber: 'DZ-FEE-20261211-0913',
         listing: listingSpecs[10]!, // Archived Muffins qty 2
         qty: 2,
-        attempt: { status: 'PARTIALLY_REFUNDED', refundedPaise: 20000 },
+        attempt: { status: 'REFUNDED', refundedPaise: 21000 },
         refund: {
-          kind: 'FOOD_ONLY',
-          amountPaise: 20000,
+          kind: 'FULL',
+          amountPaise: 21000,
           status: 'PROCESSED',
           gatewayRefundId: 'rfnd_dev_food_0913',
           attempts: 1,
-          reason: 'Resold missed pickup — food subtotal refunded, platform fee retained',
+          reason: 'Store closed during pickup. Full refund approved.',
         },
         payable: {
           amountPaise: 20000,
@@ -1776,21 +1763,21 @@ export async function runSeed(config: AppConfig): Promise<void> {
           eligibleAt: daysAgo(2),
         },
       },
-      // #14 Post-payout dispute resolved for customer (PAID payable + ADJUSTMENT negative row -> net 0 -> checkPaise === 0!)
+      // #14 Wrong food dispute with full refund and void payable
       {
-        id: SEED_IDS.orderCollectedPostPayoutAdjusted,
+        id: SEED_IDS.orderRefundedWrongFood,
         orderNumber: 'DZ-20261208-0916',
         customerId: SEED_IDS.customer2User,
         merchantId: SEED_IDS.bakeryMerchant,
         locationId: SEED_IDS.bakeryLocation,
         status: 'REFUNDED',
-        feePayStatus: 'PAID',
-        settlementOutcome: 'REFUNDED_FOOD',
+        feePayStatus: 'REFUNDED',
+        settlementOutcome: 'REFUNDED_FULL',
         disputeStatus: 'RESOLVED_CUSTOMER',
         foodPaise: 15000,
         feePaise: 800,
         chargedPaise: 15800,
-        refundedPaise: 15000,
+        refundedPaise: 15800,
         pickupStart: daysAgo(7),
         pickupEnd: new Date(daysAgo(7).getTime() + 7200_000),
         expiresAt: daysAgo(7),
@@ -1802,10 +1789,10 @@ export async function runSeed(config: AppConfig): Promise<void> {
         receiptNumber: 'DZ-FEE-20261208-0916',
         listing: listingSpecs[0]!,
         qty: 1,
-        attempt: { status: 'PARTIALLY_REFUNDED', refundedPaise: 15000 },
+        attempt: { status: 'REFUNDED', refundedPaise: 15800 },
         refund: {
-          kind: 'FOOD_ONLY',
-          amountPaise: 15000,
+          kind: 'FULL',
+          amountPaise: 15800,
           status: 'PROCESSED',
           gatewayRefundId: 'rfnd_dev_adj_0916',
           attempts: 1,
@@ -1875,14 +1862,13 @@ export async function runSeed(config: AppConfig): Promise<void> {
           (id, order_number, customer_id, merchant_id, location_id,
            status, reservation_fee_payment_status, merchant_payment_status,
            food_handed_over_at, settlement_outcome, dispute_status,
-           seller_decision, seller_decision_at, seller_decision_deadline_at, seller_decision_note,
            dezzlr_receipt_number, cancellation_policy_snapshot,
            subtotal_paise, food_subtotal_paise, reservation_fee_paise, reservation_fee_tax_paise,
            platform_fee_paise, merchant_payout_paise, total_paise, amount_charged_paise, refunded_paise,
            reservation_expires_at, pickup_slot_start, pickup_slot_end,
            confirmed_at, collected_at, collected_by_user_id, cancelled_at, cancellation_reason, no_show_at,
            qr_nonce, qr_token_hash, pickup_code, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'UNPAID', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'UNPAID', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           o.id,
           o.orderNumber,
@@ -1894,10 +1880,6 @@ export async function runSeed(config: AppConfig): Promise<void> {
           o.collectedAt ?? null,
           o.settlementOutcome,
           o.disputeStatus ?? 'NONE',
-          o.sellerDecision ?? null,
-          o.sellerDecisionAt ?? null,
-          o.sellerDecisionDeadlineAt ?? null,
-          o.sellerDecisionNote ?? null,
           o.receiptNumber ?? null,
           policyText,
           o.foodPaise,
@@ -2003,7 +1985,7 @@ export async function runSeed(config: AppConfig): Promise<void> {
             (id, order_id, payment_attempt_id, gateway_refund_id, amount_paise, kind, reason, idempotency_key, initiated_by_user_id, status, attempts, last_error, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
-            crypto.randomUUID(),
+            o.refund.status === 'FAILED' ? failedRefundId : crypto.randomUUID(),
             o.id,
             attemptId,
             o.refund.gatewayRefundId ?? null,
@@ -2077,12 +2059,14 @@ export async function runSeed(config: AppConfig): Promise<void> {
         (id, order_id, customer_id, kind, description, status, resolution, admin_note, resolved_by_admin_id, created_at, resolved_at)
        VALUES
         (?, ?, ?, 'I_WAS_THERE', 'Reached pickup window B at 9:40 PM and shutter appeared closed — would like a review.', 'OPEN', NULL, NULL, NULL, ?, NULL),
-        (?, ?, ?, 'STORE_CLOSED', 'Traffic held me 10 minutes past closing, counter said item remained unsold.', 'OPEN', NULL, NULL, NULL, ?, NULL),
-        (?, ?, ?, 'WRONG_FOOD', 'Eggless pastry requested but chocolate slice appeared different from listing.', 'RESOLVED_CUSTOMER', 'REFUND_FOOD_ONLY', 'Verified photo from customer; food subtotal refunded.', ?, ?, ?)`,
+        (?, ?, ?, 'STORE_CLOSED', 'The shop was closed during my pickup slot.', 'OPEN', NULL, NULL, NULL, ?, NULL),
+        (?, ?, ?, 'STORE_CLOSED', 'The store was closed at pickup.', 'RESOLVED_CUSTOMER', 'REFUND_FULL', 'Closure confirmed. Full amount refunded.', ?, ?, ?),
+        (?, ?, ?, 'WRONG_FOOD', 'Eggless pastry requested but chocolate slice appeared different from listing.', 'RESOLVED_CUSTOMER', 'REFUND_FULL', 'Verified photo from customer. Full amount refunded.', ?, ?, ?)`,
       [
-        crypto.randomUUID(), SEED_IDS.orderNoShowPendingDispute, SEED_IDS.customer2User, hoursAgo(1),
+        crypto.randomUUID(), SEED_IDS.orderMissedPickupDisputed, SEED_IDS.customer2User, hoursAgo(1),
         crypto.randomUUID(), SEED_IDS.orderNoShowForfeitedDisputed, SEED_IDS.customer3User, hoursAgo(10),
-        crypto.randomUUID(), SEED_IDS.orderCollectedPostPayoutAdjusted, SEED_IDS.customer2User, SEED_IDS.adminUser, daysAgo(6), daysAgo(5),
+        crypto.randomUUID(), SEED_IDS.orderRefundedClosedStore, SEED_IDS.customerUser, SEED_IDS.adminUser, daysAgo(3), daysAgo(2),
+        crypto.randomUUID(), SEED_IDS.orderRefundedWrongFood, SEED_IDS.customer2User, SEED_IDS.adminUser, daysAgo(6), daysAgo(5),
       ],
     );
 
@@ -2105,12 +2089,12 @@ export async function runSeed(config: AppConfig): Promise<void> {
         (id, user_id, order_id, merchant_id, category, subject, description, status, resolution_notes, resolved_by_admin_id, created_at)
        VALUES
         (?, ?, ?, ?, 'REFUND_REQUEST', 'Status of refund for closed kitchen counter', 'My evening salad order was cancelled due to counter closure yesterday, checking refund settlement timeline.', 'OPEN', NULL, NULL, ?),
-        (?, ?, ?, ?, 'ORDER_ISSUE', 'Counter pickup clarification for Station Road no-show', 'I arrived near LRP Chauraha around closing time and want clarity before seller decision deadline.', 'IN_REVIEW', 'Dispute desk reviewing pickup log and merchant hours.', ?, ?),
-        (?, ?, ?, ?, 'ORDER_ISSUE', 'Early cancellation full refund confirmation', 'Cancelled early before 30 min cutoff and received full ₹188 refund.', 'RESOLVED', 'Refund ID rfnd_dev_processed_0911 settled cleanly back to original payment method.', ?, ?)`,
+        (?, ?, ?, ?, 'ORDER_ISSUE', 'Counter pickup clarification for Station Road no-show', 'I arrived near LRP Chauraha around closing time and would like the pickup log reviewed.', 'IN_REVIEW', 'Dispute desk reviewing pickup log and merchant hours.', ?, ?),
+        (?, ?, ?, ?, 'ORDER_ISSUE', 'Merchant cancellation refund confirmation', 'Received a full ₹188 refund after the store cancelled.', 'RESOLVED', 'Refund ID rfnd_dev_processed_0911 settled cleanly back to original payment method.', ?, ?)`,
       [
         crypto.randomUUID(), SEED_IDS.customer2User, SEED_IDS.orderRefundRequiredFailedGateway, SEED_IDS.kitchenMerchant, hoursAgo(8),
-        crypto.randomUUID(), SEED_IDS.customer2User, SEED_IDS.orderNoShowPendingDispute, SEED_IDS.kitchenMerchant, SEED_IDS.adminUser, hoursAgo(1),
-        crypto.randomUUID(), SEED_IDS.customer3User, SEED_IDS.orderRefundedEarlyCancelFull, SEED_IDS.cafeMerchant, SEED_IDS.adminUser, daysAgo(3),
+        crypto.randomUUID(), SEED_IDS.customer2User, SEED_IDS.orderMissedPickupDisputed, SEED_IDS.kitchenMerchant, SEED_IDS.adminUser, hoursAgo(1),
+        crypto.randomUUID(), SEED_IDS.customer3User, SEED_IDS.orderRefundedMerchantFull, SEED_IDS.cafeMerchant, SEED_IDS.adminUser, daysAgo(3),
       ],
     );
 
@@ -2127,7 +2111,7 @@ export async function runSeed(config: AppConfig): Promise<void> {
         crypto.randomUUID(), SEED_IDS.customerUser, JSON.stringify({ orderId: SEED_IDS.orderConfirmedQrTicket }), minsAgo(20),
         crypto.randomUUID(), SEED_IDS.customerUser, JSON.stringify({ locationId: SEED_IDS.bakeryLocationCivilLines }), minsAgo(15),
         crypto.randomUUID(), SEED_IDS.customerUser, JSON.stringify({ orderId: SEED_IDS.orderCollectedProcessingBatch2 }), daysAgo(3),
-        crypto.randomUUID(), SEED_IDS.kitchenOwnerUser, JSON.stringify({ orderId: SEED_IDS.orderNoShowPendingDispute }), hoursAgo(1),
+        crypto.randomUUID(), SEED_IDS.kitchenOwnerUser, JSON.stringify({ orderId: SEED_IDS.orderMissedPickupDisputed }), hoursAgo(1),
       ],
     );
 
@@ -2138,12 +2122,11 @@ export async function runSeed(config: AppConfig): Promise<void> {
        VALUES
         (?, 'AUTO_REFUND', ?, ?, 'DEAD_LETTER', 5, 5, ?, 'RAZORPAY_TEST_GATEWAY_TIMEOUT after 5 attempts — retry from Admin Jobs or Refunds', NULL, ?),
         (?, 'PAYOUT_ELIGIBILITY', ?, ?, 'PENDING', 0, 5, ?, NULL, NULL, ?),
-        (?, 'SELLER_DECISION_TIMEOUT', ?, ?, 'PENDING', 0, 5, ?, NULL, NULL, ?),
         (?, 'EXPIRE_RESERVATION', ?, ?, 'COMPLETED', 1, 5, ?, NULL, ?, ?)`,
       [
         crypto.randomUUID(),
         `auto-refund:${SEED_IDS.orderRefundRequiredFailedGateway}`,
-        JSON.stringify({ orderId: SEED_IDS.orderRefundRequiredFailedGateway, reason: 'Merchant closure refund retry' }),
+        JSON.stringify({ refundId: failedRefundId, orderId: SEED_IDS.orderRefundRequiredFailedGateway, reason: 'Merchant closure refund retry' }),
         hoursAgo(6),
         hoursAgo(12),
         crypto.randomUUID(),
@@ -2151,11 +2134,6 @@ export async function runSeed(config: AppConfig): Promise<void> {
         JSON.stringify({ payableOrderId: SEED_IDS.orderCollectedPendingHoldCafe }),
         hoursFromNow(21),
         hoursAgo(3),
-        crypto.randomUUID(),
-        `seller-decision-timeout:${SEED_IDS.orderNoShowPendingDispute}`,
-        JSON.stringify({ orderId: SEED_IDS.orderNoShowPendingDispute }),
-        hoursFromNow(10),
-        hoursAgo(2),
         crypto.randomUUID(),
         `expire-reservation:${SEED_IDS.orderExpiredUnpaidHold}`,
         JSON.stringify({ orderId: SEED_IDS.orderExpiredUnpaidHold }),

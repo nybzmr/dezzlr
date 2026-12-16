@@ -21,12 +21,7 @@ const VALID_DISPUTE_STATUS_FILTERS = new Set([
 ]);
 
 export interface WindowNoShowStats {
-  decisionsCount: number;
-  unsoldCount: number;
-  resoldCount: number;
-  defaultRefundCount: number;
-  unsoldRate: number;
-  unsoldRatePercent: number;
+  missedPickups: number;
   disputesOpened: number;
   disputesLost: number;
 }
@@ -107,8 +102,6 @@ export class DisputesService {
 
       const eligibility = evaluateDisputeEligibility({
         status: String(order.status),
-        sellerDecision: order.seller_decision ? String(order.seller_decision) : null,
-        sellerDecisionAt: order.seller_decision_at,
         noShowAt: order.no_show_at,
         collectedAt: order.collected_at,
         hasExistingDispute: false,
@@ -243,7 +236,7 @@ export class DisputesService {
       `SELECT d.*, o.order_number, o.status AS order_status, o.merchant_id,
               o.amount_charged_paise, o.food_subtotal_paise, o.subtotal_paise, o.refunded_paise,
               o.reservation_fee_paise, o.reservation_fee_tax_paise,
-              o.settlement_outcome, o.seller_decision, o.seller_decision_note, o.seller_decision_at,
+              o.settlement_outcome,
               o.created_at AS order_created_at, o.confirmed_at, o.pickup_slot_start, o.pickup_slot_end,
               o.collected_at, o.cancelled_at, o.no_show_at,
               (SELECT mp.status FROM merchant_payables mp
@@ -285,11 +278,6 @@ export class DisputesService {
         platformFeeTaxPaise: Number(r.reservation_fee_tax_paise ?? 0),
         refundedPaise: Number(r.refunded_paise ?? 0),
         settlementOutcome: r.settlement_outcome ? String(r.settlement_outcome) : null,
-        sellerDecision: r.seller_decision ? String(r.seller_decision) : null,
-        sellerDecisionNote: r.seller_decision_note ? String(r.seller_decision_note) : null,
-        sellerDecisionAt: r.seller_decision_at
-          ? new Date(r.seller_decision_at).toISOString()
-          : null,
         payableStatus: r.payable_status ? String(r.payable_status) : null,
         payableAmountPaise:
           r.payable_amount_paise !== null && r.payable_amount_paise !== undefined
@@ -309,9 +297,6 @@ export class DisputesService {
           collectedAt: r.collected_at ? new Date(r.collected_at).toISOString() : null,
           cancelledAt: r.cancelled_at ? new Date(r.cancelled_at).toISOString() : null,
           noShowAt: r.no_show_at ? new Date(r.no_show_at).toISOString() : null,
-          sellerDecisionAt: r.seller_decision_at
-            ? new Date(r.seller_decision_at).toISOString()
-            : null,
           disputeOpenedAt: new Date(r.created_at).toISOString(),
           disputeResolvedAt: r.resolved_at
             ? new Date(r.resolved_at).toISOString()
@@ -399,22 +384,10 @@ export class DisputesService {
         await this.payouts.releaseAfterDispute(orderId, 'RESOLVED_MERCHANT', conn);
       } else {
         nextDisputeStatus = 'RESOLVED_CUSTOMER';
-        const refundKind = input.resolution === 'REFUND_FULL' ? 'FULL' : 'FOOD_ONLY';
-        const foodSubtotal = Number(order.food_subtotal_paise || order.subtotal_paise);
-        if (
-          refundKind === 'FOOD_ONLY' &&
-          Number(order.refunded_paise ?? 0) >= foodSubtotal
-        ) {
-          throw Errors.conflict(
-            'ALREADY_FOOD_REFUNDED',
-            'Food subtotal has already been refunded for this order',
-          );
-        }
-
         const reqRefund = await this.refunds.requestRefundInTx(conn, {
           orderId,
-          kind: refundKind,
-          reason: `Dispute ${input.resolution}: ${input.note}`,
+          kind: 'FULL',
+          reason: 'Dispute resolved in favour of customer. Full refund including platform fee.',
           actor: { id: admin.id, role: admin.role },
         });
         refundId = reqRefund.refundId;
@@ -465,8 +438,8 @@ export class DisputesService {
           title: `Dispute resolved (${orderNumber})`,
           body:
             nextDisputeStatus === 'RESOLVED_CUSTOMER'
-              ? `Your dispute for order ${orderNumber} was resolved in your favour (${input.resolution}). ${input.note}`
-              : `Your dispute for order ${orderNumber} was upheld for the store. ${input.note}`,
+              ? `Your dispute for order ${orderNumber} was resolved in your favour. A full refund including the platform fee was requested.`
+              : `Your dispute for order ${orderNumber} was upheld for the store.`,
           metadata: {
             disputeId,
             orderId,
@@ -486,8 +459,8 @@ export class DisputesService {
             title: `Dispute resolved (${orderNumber})`,
             body:
               nextDisputeStatus === 'RESOLVED_CUSTOMER'
-                ? `Admin resolved dispute for ${orderNumber} in customer favour (${input.resolution}). ${input.note}`
-                : `Admin upheld order ${orderNumber} in your favour; payout hold released. ${input.note}`,
+                ? `Admin resolved dispute for ${orderNumber} in customer favour. The entire payment will be refunded.`
+                : `Admin upheld order ${orderNumber} in your favour; payout hold released.`,
             metadata: {
               disputeId,
               orderId,
@@ -558,15 +531,8 @@ export class DisputesService {
   ): Promise<WindowNoShowStats> {
     const [decisionRows, disputeRows] = await Promise.all([
       this.db.query<RowDataPacket[]>(
-        `SELECT
-           SUM(CASE WHEN seller_decision IN ('RESOLD', 'UNSOLD', 'DEFAULT_REFUND') THEN 1 ELSE 0 END) AS decisions_count,
-           SUM(CASE WHEN seller_decision = 'UNSOLD' THEN 1 ELSE 0 END) AS unsold_count,
-           SUM(CASE WHEN seller_decision = 'RESOLD' THEN 1 ELSE 0 END) AS resold_count,
-           SUM(CASE WHEN seller_decision = 'DEFAULT_REFUND' THEN 1 ELSE 0 END) AS default_refund_count
-         FROM orders
-         WHERE merchant_id = ?
-           AND seller_decision IN ('RESOLD', 'UNSOLD', 'DEFAULT_REFUND')
-           AND seller_decision_at >= DATE_SUB(NOW(3), INTERVAL ? DAY)`,
+        `SELECT COUNT(*) AS missed_pickups FROM orders
+         WHERE merchant_id = ? AND no_show_at >= DATE_SUB(NOW(3), INTERVAL ? DAY)`,
         [merchantId, days],
       ),
       this.db.query<RowDataPacket[]>(
@@ -583,22 +549,8 @@ export class DisputesService {
 
     const d = decisionRows[0];
     const disp = disputeRows[0];
-    const decisionsCount = Number(d?.decisions_count ?? 0);
-    const unsoldCount = Number(d?.unsold_count ?? 0);
-    const resoldCount = Number(d?.resold_count ?? 0);
-    const defaultRefundCount = Number(d?.default_refund_count ?? 0);
-    const unsoldRate =
-      decisionsCount > 0 ? Number((unsoldCount / decisionsCount).toFixed(4)) : 0;
-    const unsoldRatePercent =
-      decisionsCount > 0 ? Number(((unsoldCount / decisionsCount) * 100).toFixed(1)) : 0;
-
     return {
-      decisionsCount,
-      unsoldCount,
-      resoldCount,
-      defaultRefundCount,
-      unsoldRate,
-      unsoldRatePercent,
+      missedPickups: Number(d?.missed_pickups ?? 0),
       disputesOpened: Number(disp?.disputes_opened ?? 0),
       disputesLost: Number(disp?.disputes_lost ?? 0),
     };
@@ -632,11 +584,7 @@ export class DisputesService {
     };
   }
 
-  /**
-   * Evaluates 30-day fairness thresholds inside an active transaction:
-   * - >= 10 decisions in 30d AND unsold rate strictly > 70%
-   * - OR >= 2 disputes lost by the merchant in 30d
-   */
+  // Only lost disputes trigger a review. Missed pickups are settled automatically.
   async evaluateMerchantFairnessFlagsInTx(
     conn: PoolConnection,
     merchantId: string,
@@ -650,16 +598,6 @@ export class DisputesService {
       return { flagged: false, reason: null };
     }
 
-    const [decisionRows] = await conn.query<RowDataPacket[]>(
-      `SELECT
-         SUM(CASE WHEN seller_decision IN ('RESOLD', 'UNSOLD', 'DEFAULT_REFUND') THEN 1 ELSE 0 END) AS decisions_count,
-         SUM(CASE WHEN seller_decision = 'UNSOLD' THEN 1 ELSE 0 END) AS unsold_count
-       FROM orders
-       WHERE merchant_id = ?
-         AND seller_decision IN ('RESOLD', 'UNSOLD', 'DEFAULT_REFUND')
-         AND seller_decision_at >= DATE_SUB(NOW(3), INTERVAL 30 DAY)`,
-      [merchantId],
-    );
     const [disputeRows] = await conn.query<RowDataPacket[]>(
       `SELECT COUNT(*) AS disputes_lost
        FROM order_disputes d
@@ -670,15 +608,11 @@ export class DisputesService {
       [merchantId],
     );
 
-    const decisionsCount = Number(decisionRows[0]?.decisions_count ?? 0);
-    const unsoldCount = Number(decisionRows[0]?.unsold_count ?? 0);
     const disputesLost = Number(disputeRows[0]?.disputes_lost ?? 0);
 
-    const highUnsold =
-      decisionsCount >= 10 && unsoldCount * 100 > decisionsCount * 70;
     const highDisputeLosses = disputesLost >= 2;
 
-    if (!highUnsold && !highDisputeLosses) {
+    if (!highDisputeLosses) {
       return {
         flagged: Boolean(merchant.review_flag),
         reason: merchant.review_flag_reason
@@ -687,15 +621,7 @@ export class DisputesService {
       };
     }
 
-    const parts: string[] = [];
-    if (highUnsold) {
-      const pct = Math.round((unsoldCount * 100) / decisionsCount);
-      parts.push(`30d unsold rate ${unsoldCount}/${decisionsCount} (${pct}%) > 70%`);
-    }
-    if (highDisputeLosses) {
-      parts.push(`Lost ${disputesLost} disputes in last 30 days`);
-    }
-    const reason = parts.join('; ').slice(0, 200);
+    const reason = `Lost ${disputesLost} disputes in last 30 days`;
     const wasFlagged = Boolean(merchant.review_flag);
     const prevReason = merchant.review_flag_reason
       ? String(merchant.review_flag_reason)
@@ -713,8 +639,6 @@ export class DisputesService {
         body: reason,
         metadata: {
           merchantId,
-          decisionsCount,
-          unsoldCount,
           disputesLost,
           reason,
         },

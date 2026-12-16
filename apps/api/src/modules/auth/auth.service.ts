@@ -906,7 +906,7 @@ export class AuthService {
          FROM orders
          WHERE customer_id = ?
            AND (
-             status IN ('FEE_PENDING', 'PAYMENT_PENDING', 'CONFIRMED', 'NO_SHOW')
+             status IN ('RESERVED', 'FEE_PENDING', 'PAYMENT_PENDING', 'CONFIRMED')
              OR dispute_status = 'OPEN'
            )
          LIMIT 1
@@ -916,7 +916,7 @@ export class AuthService {
       if (blockingOrderRows.length > 0) {
         throw Errors.conflict(
           'ACCOUNT_DELETE_BLOCKED',
-          'Cannot delete your account while you have active holds, confirmed pickups, pending no-show decisions, or an open dispute.',
+          'Cannot delete your account while you have active holds, confirmed pickups, or an open dispute.',
         );
       }
 
@@ -1179,7 +1179,7 @@ export class AuthService {
         `SELECT COUNT(*) AS cnt
          FROM orders
          WHERE customer_id = ?
-           AND status IN ('CONFIRMED', 'COLLECTED', 'NO_SHOW', 'NO_SHOW_FORFEITED')`,
+           AND status IN ('CONFIRMED', 'COLLECTED', 'NO_SHOW_FORFEITED')`,
         [userId],
       );
       if (Number(orderRows[0]?.cnt ?? 0) > 0) {

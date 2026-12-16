@@ -17,7 +17,6 @@ import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../auth/auth.types';
 import { MerchantsService } from '../merchants/merchants.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { scheduleSellerDecisionJobsInTx } from '../no-show/no-show.jobs';
 import { ObservabilityService } from '../observability/observability.service';
 import { RefundsService } from '../payments/refunds.service';
 import { PlatformSettingsService } from '../platform/platform-settings.service';
@@ -625,111 +624,26 @@ export class ReservationsService {
   }
 
   async cancelCustomerReservation(customerId: string, orderId: string) {
-    const currentSettings = await this.settings.getSettings();
-    return this.db.withTransaction(async (conn) => {
+    return this.db.withTransaction(async conn => {
       const [rows] = await conn.query<RowDataPacket[]>(
-        `SELECT o.*, m.owner_user_id FROM orders o
-         JOIN merchants m ON m.id = o.merchant_id
-         WHERE o.id = ? FOR UPDATE`,
+        'SELECT customer_id, status, reservation_fee_payment_status FROM orders WHERE id = ? FOR UPDATE',
         [orderId],
       );
       const order = rows[0];
       if (!order) throw Errors.notFound('ORDER_NOT_FOUND', 'Order not found');
-      if (String(order.customer_id) !== customerId) {
-        throw Errors.forbidden('ORDER_ACCESS_DENIED', 'Cannot cancel another customer’s reservation');
+      if (order.customer_id !== customerId) {
+        throw Errors.forbidden('ORDER_ACCESS_DENIED', 'Cannot release another customer’s reservation');
       }
-
-      if (
-        order.status === 'FEE_PENDING' ||
-        order.status === 'RESERVED' ||
-        order.status === 'PAYMENT_PENDING'
-      ) {
-        const res = await this.releaseReservationInTx(
-          conn,
-          orderId,
-          'CANCELLED',
-          'CUSTOMER',
-          customerId,
-          'Cancelled by customer prior to online payment',
-        );
-        return { id: orderId, status: res.orderStatus, refundEligible: false };
+      if (order.status === 'CONFIRMED' || order.reservation_fee_payment_status === 'PAID') {
+        throw Errors.conflict('PAID_ORDER_CANNOT_CANCEL', 'No cancellation after payment');
       }
-
-      if (order.status !== 'CONFIRMED') {
-        throw Errors.conflict(
-          'ORDER_CANNOT_CANCEL',
-          `Cannot cancel order in status ${order.status}`,
-        );
+      if (!['RESERVED', 'FEE_PENDING', 'PAYMENT_PENDING'].includes(order.status)) {
+        throw Errors.conflict('ORDER_CANNOT_CANCEL', 'Only unpaid holds can be released');
       }
-
-      const pickupStartMs = order.pickup_slot_start
-        ? new Date(order.pickup_slot_start).getTime()
-        : Date.now();
-      const cutoffMs =
-        currentSettings.cancellationRefundCutoffMinutes * 60_000;
-      const refundEligible = Date.now() <= pickupStartMs - cutoffMs;
-
-      await this.releaseReservationInTx(
-        conn,
-        orderId,
-        'CANCELLED',
-        'CUSTOMER',
-        customerId,
-        refundEligible
-          ? 'Cancelled by customer before cutoff window (full refund eligible)'
-          : 'Cancelled by customer inside non-refundable cutoff window',
+      const result = await this.releaseReservationInTx(
+        conn, orderId, 'CANCELLED', 'CUSTOMER', customerId, 'Customer released unpaid hold',
       );
-
-      if (refundEligible) {
-        await this.refunds.requestRefundInTx(conn, {
-          orderId,
-          kind: currentSettings.refundFeeOnEarlyCancel ? 'FULL' : 'FOOD_ONLY',
-          reason: 'Customer cancelled before refund cutoff',
-          actor: { id: customerId, role: 'CUSTOMER' },
-        });
-      } else {
-        const now = new Date();
-        const pickupEndGraceMs =
-          (order.pickup_slot_end
-            ? new Date(order.pickup_slot_end).getTime()
-            : now.getTime()) +
-          this.config.QR_LATE_GRACE_MINUTES * 60_000;
-        const deadlineBaseMs = Math.max(now.getTime(), pickupEndGraceMs);
-        const sellerDecisionDeadlineAt = new Date(
-          deadlineBaseMs + currentSettings.sellerDecisionHours * 3600_000,
-        );
-        await conn.execute(
-          `UPDATE orders
-           SET no_show_at = ?,
-               seller_decision = 'PENDING',
-               seller_decision_deadline_at = ?
-           WHERE id = ?`,
-          [now, sellerDecisionDeadlineAt, orderId],
-        );
-        await scheduleSellerDecisionJobsInTx(conn, {
-          orderId,
-          deadlineAt: sellerDecisionDeadlineAt,
-        });
-      }
-
-      await this.notifications.enqueueNotifyUserJob(
-        {
-          userId: String(order.owner_user_id),
-          type: 'MERCHANT_RESERVATION_CANCELLED',
-          title: `Reservation ${order.order_number} cancelled`,
-          body: 'Customer cancelled their reservation; items were released back to active stock.',
-          metadata: { orderId },
-          dedupeKey: `notify:merchant_cancel:${orderId}`,
-        },
-        conn,
-      );
-
-      return {
-        id: orderId,
-        status: refundEligible ? 'REFUND_REQUIRED' : 'CANCELLED',
-        refundEligible,
-        cutoffMinutes: currentSettings.cancellationRefundCutoffMinutes,
-      };
+      return { id: orderId, status: result.orderStatus, refundEligible: false };
     });
   }
 
@@ -760,6 +674,7 @@ export class ReservationsService {
       if (
         order.status !== 'CONFIRMED' &&
         order.status !== 'FEE_PENDING' &&
+        order.status !== 'PAYMENT_PENDING' &&
         order.status !== 'RESERVED'
       ) {
         throw Errors.conflict(
@@ -790,7 +705,7 @@ export class ReservationsService {
            SET fl.status = 'MODERATED_BLOCKED',
                fl.moderation_reason = ?
            WHERE oi.order_id = ?`,
-          [`Stopped due to food safety: ${input.reason}`, orderId],
+          [input.reason, orderId],
         );
       }
 
@@ -798,7 +713,7 @@ export class ReservationsService {
         await this.refunds.requestRefundInTx(conn, {
           orderId,
           kind: 'FULL',
-          reason: `Merchant cancelled (${input.reason})`,
+          reason: input.reason,
           actor: { id: user.id, role: user.role },
         });
       }
@@ -1151,19 +1066,13 @@ export class ReservationsService {
       : null;
     const hasNoShow = Boolean(
       o.no_show_at ||
-        o.seller_decision ||
-        status === 'NO_SHOW' ||
         status === 'NO_SHOW_FORFEITED' ||
-        settlementOutcome === 'FORFEITED_TO_MERCHANT' ||
-        settlementOutcome === 'REFUNDED_FOOD',
+        settlementOutcome === 'FORFEITED_TO_MERCHANT',
     );
     const noShow = hasNoShow
       ? {
           state: status,
-          deadlineAt: o.seller_decision_deadline_at
-            ? new Date(o.seller_decision_deadline_at).toISOString()
-            : null,
-          decision: o.seller_decision ? String(o.seller_decision) : null,
+          missedAt: o.no_show_at ? new Date(o.no_show_at).toISOString() : null,
           refundedPaise,
           settlementOutcome,
           platformFeeRetainedPaise:
@@ -1194,8 +1103,6 @@ export class ReservationsService {
       : null;
     const disputeEligibility = evaluateDisputeEligibility({
       status,
-      sellerDecision: o.seller_decision ? String(o.seller_decision) : null,
-      sellerDecisionAt: o.seller_decision_at,
       noShowAt: o.no_show_at,
       collectedAt: o.collected_at,
       hasExistingDispute,
@@ -1325,7 +1232,7 @@ export class ReservationsService {
       this.db.query<RowDataPacket[]>(
         `SELECT COUNT(*) AS total_orders,
                 SUM(CASE WHEN status = 'COLLECTED' THEN 1 ELSE 0 END) AS collected_orders,
-                SUM(CASE WHEN status IN ('FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING', 'CONFIRMED', 'NO_SHOW', 'REFUND_REQUIRED') THEN 1 ELSE 0 END) AS active_orders
+                SUM(CASE WHEN status IN ('FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING', 'CONFIRMED', 'REFUND_REQUIRED') THEN 1 ELSE 0 END) AS active_orders
          FROM orders
          WHERE customer_id = ?`,
         [customerId],

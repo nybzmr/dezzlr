@@ -43,19 +43,16 @@ describe('PlatformSettingsService prepay/no-show fields', () => {
     const svc = new PlatformSettingsService(db, cfg, audit);
 
     const settings = await svc.getSettings();
-    expect(settings.refundFeeOnEarlyCancel).toBe(false);
-    expect(settings.sellerDecisionHours).toBe(18);
-    expect(settings.noShowDefaultOutcome).toBe('KEEP_FOR_MERCHANT');
+    for (const key of ['sellerDecisionHours', 'noShowDefaultOutcome', 'refundFeeOnEarlyCancel', 'cancellationRefundCutoffMinutes']) {
+      expect(settings).not.toHaveProperty(key);
+    }
+    expect(settings.cancellationPolicyText).toContain('No cancellation after payment');
     expect(settings.payoutHoldHours).toBe(48);
     expect(settings.maxOpenHoldsPerUser).toBe(3);
 
     const pub = await svc.getPublicConfig();
     expect(pub.providerMode).toBe('simulated');
     expect(pub.policies).toMatchObject({
-      cancellationRefundCutoffMinutes: 30,
-      refundFeeOnEarlyCancel: false,
-      sellerDecisionHours: 18,
-      noShowDefaultOutcome: 'KEEP_FOR_MERCHANT',
       payoutHoldHours: 48,
       maxOpenHoldsPerUser: 3,
     });
@@ -69,25 +66,19 @@ describe('PlatformSettingsService prepay/no-show fields', () => {
         merchantId: null,
       },
       {
-        refundFeeOnEarlyCancel: true,
-        sellerDecisionHours: 12,
-        noShowDefaultOutcome: 'REFUND_CUSTOMER',
         payoutHoldHours: 24,
         maxOpenHoldsPerUser: 1,
       },
     );
 
     const [sql, params] = execute.mock.calls[0] as [string, unknown[]];
-    expect(sql).toContain('refund_fee_on_early_cancel = ?');
-    expect(sql).toContain('seller_decision_hours = ?');
-    expect(sql).toContain('no_show_default_outcome = ?');
+    expect(sql).not.toContain('refund_fee_on_early_cancel = ?');
+    expect(sql).not.toContain('seller_decision_hours = ?');
+    expect(sql).not.toContain('no_show_default_outcome = ?');
     expect(sql).toContain('payout_hold_hours = ?');
     expect(sql).toContain('max_open_holds_per_user = ?');
     expect(params).toEqual([
       'admin-1',
-      1,
-      12,
-      'REFUND_CUSTOMER',
       24,
       1,
       'default',

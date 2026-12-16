@@ -32,7 +32,6 @@ import {
   resetPasswordSchema,
   resolveListingDietary,
   resolveOrderDisputeSchema,
-  sellerNoShowDecisionSchema,
   SETTLEMENT_CALCULATION_OUTCOMES,
   SettlementCalculationOutcome,
   updateListingSchema,
@@ -115,9 +114,9 @@ test('order state machine reflects fee-pending reservation lifecycle', () => {
   assert.equal(canOrderTransition('FEE_PENDING', 'CONFIRMED'), true);
   assert.equal(canOrderTransition('CONFIRMED', 'COLLECTED'), true);
   assert.equal(canOrderTransition('CONFIRMED', 'MERCHANT_CANCELLED'), true);
-  assert.equal(canOrderTransition('COLLECTED', 'REFUNDED'), false);
+  assert.equal(canOrderTransition('COLLECTED', 'REFUNDED'), true);
   assert.equal(canOrderTransition('FEE_PENDING', 'COLLECTED'), false);
-  assert.equal(isTerminalOrderStatus('COLLECTED'), true);
+  assert.equal(isTerminalOrderStatus('COLLECTED'), false);
   assert.equal(isTerminalOrderStatus('CONFIRMED'), false);
 });
 
@@ -243,7 +242,7 @@ test('calculateSettlement preserves amount_charged = refunded + merchant_share +
         SettlementCalculationOutcome,
         { refund: number; merchant: number; platform: number }
       > = {
-        EARLY_CANCEL_FULL: {
+        CUSTOMER_DISPUTE: {
           refund: totals.totalPayablePaise,
           merchant: 0,
           platform: 0,
@@ -253,17 +252,12 @@ test('calculateSettlement preserves amount_charged = refunded + merchant_share +
           merchant: 0,
           platform: 0,
         },
-        EARLY_CANCEL_FOOD_ONLY: {
+        ADMIN_FOOD_ONLY: {
           refund: foodSubtotalPaise,
           merchant: 0,
           platform: feeAndTax,
         },
-        NOSHOW_RESOLD: {
-          refund: foodSubtotalPaise,
-          merchant: 0,
-          platform: feeAndTax,
-        },
-        NOSHOW_UNSOLD: {
+        MISSED_PICKUP: {
           refund: 0,
           merchant: foodSubtotalPaise,
           platform: feeAndTax,
@@ -302,7 +296,7 @@ test('calculateSettlement preserves amount_charged = refunded + merchant_share +
   assert.deepEqual(
     calculateSettlement(
       { amountChargedPaise: 15800, foodSubtotalPaise: 15000 },
-      'NOSHOW_RESOLD',
+      'ADMIN_FOOD_ONLY',
     ),
     {
       refundToCustomerPaise: 15000,
@@ -330,40 +324,22 @@ test('calculateSettlement preserves amount_charged = refunded + merchant_share +
   );
 });
 
-test('order state machine enforces NO_SHOW and NO_SHOW_FORFEITED transitions', () => {
-  assert.equal(canOrderTransition('CONFIRMED', 'NO_SHOW'), true);
-  assert.equal(canOrderTransition('NO_SHOW', 'REFUND_REQUIRED'), true);
-  assert.equal(canOrderTransition('NO_SHOW', 'NO_SHOW_FORFEITED'), true);
-  assert.equal(canOrderTransition('NO_SHOW', 'COLLECTED'), false);
-  assert.equal(canOrderTransition('CANCELLED', 'NO_SHOW'), false);
+test('missed pickups settle directly and customer dispute refunds remain possible', () => {
+  assert.equal(canOrderTransition('CONFIRMED', 'CANCELLED'), false);
+  assert.equal(canOrderTransition('CONFIRMED', 'NO_SHOW_FORFEITED'), true);
+  assert.equal(canOrderTransition('NO_SHOW_FORFEITED', 'COLLECTED'), false);
   assert.equal(canOrderTransition('CANCELLED', 'NO_SHOW_FORFEITED'), false);
-  assert.equal(isTerminalOrderStatus('NO_SHOW'), false);
-  assert.equal(isTerminalOrderStatus('NO_SHOW_FORFEITED'), true);
-  assert.equal(canOrderTransition('NO_SHOW_FORFEITED', 'REFUNDED'), false);
+  assert.equal(isTerminalOrderStatus('NO_SHOW_FORFEITED'), false);
+  assert.equal(canOrderTransition('NO_SHOW_FORFEITED', 'REFUNDED'), true);
 });
 
-test('sellerNoShowDecisionSchema and updatePlatformSettingsSchema validate prepay/no-show fields', () => {
-  assert.equal(
-    sellerNoShowDecisionSchema.safeParse({ outcome: 'RESOLD', note: 'Sold at counter' }).success,
-    true,
-  );
-  assert.equal(
-    sellerNoShowDecisionSchema.safeParse({ outcome: 'UNSOLD' }).success,
-    true,
-  );
-  assert.equal(
-    sellerNoShowDecisionSchema.safeParse({ outcome: 'PENDING' }).success,
-    false,
-  );
-  assert.equal(
-    sellerNoShowDecisionSchema.safeParse({ outcome: 'RESOLD', note: 'x'.repeat(301) }).success,
-    false,
-  );
-
+test('rejects retired settings and limits dispute awards to full refunds', () => {
+  for (const retired of [{ sellerDecisionHours: 12 }, { refundFeeOnEarlyCancel: true },
+    { noShowDefaultOutcome: 'REFUND_CUSTOMER' }, { cancellationRefundCutoffMinutes: 30 }]) {
+    assert.equal(updatePlatformSettingsSchema.safeParse(retired).success, false);
+  }
+  assert.equal(resolveOrderDisputeSchema.safeParse({ resolution: 'REFUND_FOOD_ONLY', note: 'old' }).success, false);
   const settingsOk = updatePlatformSettingsSchema.safeParse({
-    refundFeeOnEarlyCancel: false,
-    sellerDecisionHours: 12,
-    noShowDefaultOutcome: 'KEEP_FOR_MERCHANT',
     payoutHoldHours: 24,
     maxOpenHoldsPerUser: 2,
   });
@@ -463,8 +439,7 @@ test('evaluateDisputeEligibility and dispute schemas enforce 24h windows and all
   const forfeitedOk = evaluateDisputeEligibility(
     {
       status: 'NO_SHOW_FORFEITED',
-      sellerDecision: 'UNSOLD',
-      sellerDecisionAt: within12h,
+      noShowAt: within12h,
       hasExistingDispute: false,
     },
     now,
@@ -482,35 +457,31 @@ test('evaluateDisputeEligibility and dispute schemas enforce 24h windows and all
     now,
   );
   assert.equal(collectedOk.canDispute, true);
-  assert.deepEqual(collectedOk.allowedKinds, ['WRONG_FOOD']);
+  assert.deepEqual(collectedOk.allowedKinds, ['WRONG_FOOD', 'UNSAFE_FOOD']);
 
   const earlyCancelBlocked = evaluateDisputeEligibility(
     {
       status: 'CANCELLED',
-      sellerDecision: null,
-      sellerDecisionAt: null,
       hasExistingDispute: false,
     },
     now,
   );
   assert.equal(earlyCancelBlocked.canDispute, false);
 
-  const lateCancelDecidedOk = evaluateDisputeEligibility(
+  const releasedHold = evaluateDisputeEligibility(
     {
       status: 'CANCELLED',
-      sellerDecision: 'UNSOLD',
-      sellerDecisionAt: within12h,
+      noShowAt: within12h,
       hasExistingDispute: false,
     },
     now,
   );
-  assert.equal(lateCancelDecidedOk.canDispute, true);
+  assert.equal(releasedHold.canDispute, false);
 
   const expired = evaluateDisputeEligibility(
     {
       status: 'NO_SHOW_FORFEITED',
-      sellerDecision: 'UNSOLD',
-      sellerDecisionAt: past25h,
+      noShowAt: past25h,
       hasExistingDispute: false,
     },
     now,
@@ -521,8 +492,7 @@ test('evaluateDisputeEligibility and dispute schemas enforce 24h windows and all
   const alreadyDisputed = evaluateDisputeEligibility(
     {
       status: 'NO_SHOW_FORFEITED',
-      sellerDecision: 'UNSOLD',
-      sellerDecisionAt: within12h,
+      noShowAt: within12h,
       hasExistingDispute: true,
     },
     now,
@@ -831,7 +801,7 @@ test('shared IST date, price, and sentence-case label formatters work consistent
 
   assert.equal(formatOrderStatusLabel('FEE_PENDING'), 'Payment pending');
   assert.equal(formatOrderStatusLabel('MERCHANT_CANCELLED'), 'Cancelled by partner');
-  assert.equal(formatOrderStatusLabel('NO_SHOW'), 'Missed pickup · Action needed');
+  assert.equal(formatOrderStatusLabel('CANCELLED'), 'Cancelled by customer');
   assert.equal(formatOrderStatusLabel('NO_SHOW_FORFEITED'), 'Missed pickup · Forfeited');
   assert.equal(formatPayableStatusLabel('PENDING_HOLD'), 'On hold');
   assert.equal(formatAllergenLabel('TREE_NUTS'), 'Tree nuts');

@@ -128,10 +128,6 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
              fee_max_paise = 1500,
              tax_mode = 'UNCONFIGURED_PENDING_CA_REVIEW',
              tax_rate_bps = 0,
-             cancellation_refund_cutoff_minutes = 30,
-             refund_fee_on_early_cancel = 1,
-             seller_decision_hours = 12,
-             no_show_default_outcome = 'REFUND_CUSTOMER',
              payout_hold_hours = 24,
              max_open_holds_per_user = 1,
              last_hold_reset_at = NOW(3),
@@ -583,7 +579,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     );
     const custNotif = notifs.find((n) => n.user_id === cust.userId);
     expect(custNotif?.body).toContain('Paid Rs 158.');
-    expect(custNotif?.body).toContain('platform fee is not refunded.');
+    expect(custNotif?.body).toContain('No cancellation after payment. Missed pickups are not refunded.');
     expect(custNotif?.body).not.toContain('pay ₹');
 
     // Step 1: Merchant inspects QR -> sees prepaid handover details (no counter food payable)
@@ -968,7 +964,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     );
     expect(expOrderRow.status).toBe('EXPIRED');
 
-    // 5c: Customer cancels before 30-min cutoff -> fee refund queued & processed
+    // A paid order stays confirmed. Only the merchant can cancel and refund it.
     const custCancelOrder = await request(app.getHttpServer())
       .post(`${prefix}/reservations`)
       .set('Authorization', `Bearer ${cust.token}`)
@@ -987,17 +983,22 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     const cancelRes = await request(app.getHttpServer())
       .post(`${prefix}/orders/${custCancelOrder.body.id}/cancel`)
       .set('Authorization', `Bearer ${cust.token}`)
-      .expect(201);
-    expect(cancelRes.body.refundEligible).toBe(true);
+      .expect(409);
+    expect(cancelRes.body.code).toBe('PAID_ORDER_CANNOT_CANCEL');
+    expect(await db.query('SELECT status FROM orders WHERE id = ?', [custCancelOrder.body.id]))
+      .toEqual([{ status: 'CONFIRMED' }]);
+    expect(await db.query('SELECT id FROM refunds WHERE order_id = ?', [custCancelOrder.body.id])).toHaveLength(0);
+    await request(app.getHttpServer()).post(`${prefix}/merchant/orders/${custCancelOrder.body.id}/cancel`)
+      .set('Authorization', `Bearer ${merchant.token}`).send({ reason: 'Cannot fulfil order' }).expect(201);
 
     await jobsWorker.runOnce();
     const [cancelledRefunded] = await db.query<any[]>(
-      'SELECT status, reservation_fee_payment_status FROM orders WHERE id = ?',
+      'SELECT status, reservation_fee_payment_status, amount_charged_paise, refunded_paise FROM orders WHERE id = ?',
       [custCancelOrder.body.id],
     );
     expect(cancelledRefunded.status).toBe('REFUNDED');
     expect(cancelledRefunded.reservation_fee_payment_status).toBe('REFUNDED');
-
+    expect(cancelledRefunded.refunded_paise).toBe(cancelledRefunded.amount_charged_paise);
     // 5d: Merchant stops collection for unsafeFood -> refunds fee, blocks listing, logs incident
     const unsafeOrder = await request(app.getHttpServer())
       .post(`${prefix}/reservations`)
@@ -1762,12 +1763,9 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     });
     const cust = await registerCustomer('p4-cust');
 
-    // (a) FOOD_ONLY early cancel refund when refundFeeOnEarlyCancel = false
-    await request(app.getHttpServer())
-      .patch(`${prefix}/admin/settings`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ refundFeeOnEarlyCancel: false })
-      .expect(200);
+    // Explicit admin refund operations are independent of customer hold release.
+    await request(app.getHttpServer()).patch(`${prefix}/admin/settings`)
+      .set('Authorization', `Bearer ${adminToken}`).send({ refundFeeOnEarlyCancel: false }).expect(400);
 
     const resFoodOnly = await request(app.getHttpServer())
       .post(`${prefix}/reservations`)
@@ -1785,8 +1783,9 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(200);
 
     await request(app.getHttpServer())
-      .post(`${prefix}/orders/${resFoodOnly.body.id}/cancel`)
-      .set('Authorization', `Bearer ${cust.token}`)
+      .post(`${prefix}/orders/${resFoodOnly.body.id}/refund`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ kind: 'FOOD_ONLY', reason: 'Admin accounting test' })
       .expect(201);
 
     await jobsWorker.runOnce();
@@ -1835,13 +1834,6 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       [resFoodOnly.body.id],
     );
     expect(Number(orderAfterDouble.refunded_paise)).toBe(15000);
-
-    // Restore refundFeeOnEarlyCancel = true
-    await request(app.getHttpServer())
-      .patch(`${prefix}/admin/settings`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ refundFeeOnEarlyCancel: true })
-      .expect(200);
 
     // (c) Simulated crash after gateway call before DB commit -> retry converges with 1 gateway refund
     const resCrash = await request(app.getHttpServer())
@@ -2155,7 +2147,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(Number(procOrderRow.refunded_paise)).toBe(15800);
   });
 
-  test('11. Phase 5: No-show lifecycle, seller decision endpoints, late cancel, listing locks & conservation', async () => {
+  test('11. Missed pickup settles immediately, preserves listing locks and conserves money', async () => {
     const assertConserved = async (orderId: string) => {
       const [row] = await db.query<any[]>(
         'SELECT amount_charged_paise, food_subtotal_paise, reservation_fee_paise, reservation_fee_tax_paise, refunded_paise, merchant_payout_paise FROM orders WHERE id = ?',
@@ -2217,8 +2209,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
 
-    // (a) + (b): Overdue CONFIRMED order -> NO_SHOW (reserved drops, available unchanged), idempotent re-run, then RESOLD
-    const orderResold = await request(app.getHttpServer())
+    // A missed pickup consumes the hold once without restocking.
+    const missedOrder = await request(app.getHttpServer())
       .post(`${prefix}/reservations`)
       .set('Authorization', `Bearer ${cust.token}`)
       .send({
@@ -2227,7 +2219,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       })
       .expect(201);
     await request(app.getHttpServer())
-      .post(`${prefix}/orders/${orderResold.body.id}/payment/simulate`)
+      .post(`${prefix}/orders/${missedOrder.body.id}/payment/simulate`)
       .set('Authorization', `Bearer ${cust.token}`)
       .send({ outcome: 'success' })
       .expect(200);
@@ -2286,7 +2278,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     // Move pickup_slot_end into the past & seed/run DETECT_NO_SHOWS worker
     await db.execute(
       'UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR) WHERE id = ?',
-      [orderResold.body.id],
+      [missedOrder.body.id],
     );
     await jobsWorker.ensureDetectNoShowsJobScheduled();
     await jobsWorker.runOnce();
@@ -2299,11 +2291,12 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(Number(listingAfterNoShow.reserved_qty)).toBe(0);
 
     const [noShowRow] = await db.query<any[]>(
-      'SELECT status, seller_decision, no_show_at, seller_decision_deadline_at FROM orders WHERE id = ?',
-      [orderResold.body.id],
+      'SELECT * FROM orders WHERE id = ?',
+      [missedOrder.body.id],
     );
-    expect(noShowRow.status).toBe('NO_SHOW');
-    expect(noShowRow.seller_decision).toBe('PENDING');
+    expect(noShowRow.status).toBe('NO_SHOW_FORFEITED');
+    expect(noShowRow).not.toHaveProperty('seller_decision');
+    expect(noShowRow).not.toHaveProperty('seller_decision_deadline_at');
     expect(noShowRow.no_show_at).toBeTruthy();
 
     // Idempotent second detector pass changes nothing
@@ -2324,12 +2317,12 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
 
     // Customer serialization exposes noShow object on detail & list
     const custDetailPending = await request(app.getHttpServer())
-      .get(`${prefix}/orders/${orderResold.body.id}`)
+      .get(`${prefix}/orders/${missedOrder.body.id}`)
       .set('Authorization', `Bearer ${cust.token}`)
       .expect(200);
     expect(custDetailPending.body.noShow).toMatchObject({
-      state: 'NO_SHOW',
-      decision: 'PENDING',
+      state: 'NO_SHOW_FORFEITED',
+      settlementOutcome: 'FORFEITED_TO_MERCHANT',
       refundedPaise: 0,
       platformFeeRetainedPaise: 1500,
     });
@@ -2338,17 +2331,17 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .set('Authorization', `Bearer ${cust.token}`)
       .expect(200);
     expect(
-      custListPending.body.find((o: any) => o.id === orderResold.body.id)
-        ?.noShow?.decision,
-    ).toBe('PENDING');
-
-    // Merchant GET /merchant/no-shows?state=pending shows first name only & amounts
+      custListPending.body.find((o: any) => o.id === missedOrder.body.id)
+        ?.noShow?.settlementOutcome,
+    ).toBe('FORFEITED_TO_MERCHANT');
+    expect(custDetailPending.body.canDispute).toBe(true);
+    expect(custDetailPending.body.noShow).not.toHaveProperty('decision');
     const pendingList = await request(app.getHttpServer())
-      .get(`${prefix}/merchant/no-shows?state=pending`)
+      .get(`${prefix}/merchant/no-shows`)
       .set('Authorization', `Bearer ${merchant.token}`)
       .expect(200);
     const item = pendingList.body.orders.find(
-      (o: any) => o.orderId === orderResold.body.id,
+      (o: any) => o.orderId === missedOrder.body.id,
     );
     expect(item).toBeTruthy();
     expect(item.customerFirstName).toBe('Customer');
@@ -2360,263 +2353,26 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       refundedPaise: 0,
     });
 
-    // (g) COUNTER_STAFF gets 403 on decision endpoint; MANAGER succeeds
-    await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${orderResold.body.id}/decision`)
-      .set('Authorization', `Bearer ${counterToken}`)
-      .send({ outcome: 'RESOLD' })
-      .expect(403);
-
-    // (b) MANAGER marks RESOLD -> food subtotal refunded, platform fee retained
-    const resoldDecision = await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${orderResold.body.id}/decision`)
-      .set('Authorization', `Bearer ${managerToken}`)
-      .send({ outcome: 'RESOLD', note: 'Walk-in bought the remaining bags' })
-      .expect(200);
-    expect(resoldDecision.body.status).toBe('REFUND_REQUIRED');
-    expect(resoldDecision.body.sellerDecision).toBe('RESOLD');
-
-    // Same outcome replay returns 200; conflicting outcome returns 409
-    const replaySame = await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${orderResold.body.id}/decision`)
-      .set('Authorization', `Bearer ${merchant.token}`)
-      .send({ outcome: 'RESOLD' })
-      .expect(200);
-    expect(replaySame.body.idempotentReplay).toBe(true);
-    await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${orderResold.body.id}/decision`)
-      .set('Authorization', `Bearer ${merchant.token}`)
-      .send({ outcome: 'UNSOLD' })
-      .expect(409);
-
-    await jobsWorker.runOnce();
-    const [resoldOrderAfterRefund] = await db.query<any[]>(
-      'SELECT status, refunded_paise, merchant_payout_paise, settlement_outcome FROM orders WHERE id = ?',
-      [orderResold.body.id],
-    );
-    expect(resoldOrderAfterRefund.status).toBe('REFUNDED');
-    expect(Number(resoldOrderAfterRefund.refunded_paise)).toBe(30000);
-    expect(Number(resoldOrderAfterRefund.merchant_payout_paise)).toBe(0);
-    expect(resoldOrderAfterRefund.settlement_outcome).toBe('REFUNDED_FOOD');
-    await assertConserved(orderResold.body.id);
-
-    // (c) UNSOLD forfeits with no refund
-    const orderUnsold = await request(app.getHttpServer())
-      .post(`${prefix}/reservations`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .send({
-        locationId: merchant.locationId,
-        items: [{ listingId: listing.id, quantity: 1 }],
-      })
-      .expect(201);
-    await request(app.getHttpServer())
-      .post(`${prefix}/orders/${orderUnsold.body.id}/payment/simulate`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .send({ outcome: 'success' })
-      .expect(200);
-    await db.execute(
-      'UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR) WHERE id = ?',
-      [orderUnsold.body.id],
-    );
-    await noShowService.detectAndMarkNoShows(50);
-
-    const unsoldDecision = await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${orderUnsold.body.id}/decision`)
-      .set('Authorization', `Bearer ${merchant.token}`)
-      .send({ outcome: 'UNSOLD' })
-      .expect(200);
-    expect(unsoldDecision.body.status).toBe('NO_SHOW_FORFEITED');
-    expect(unsoldDecision.body.settlementOutcome).toBe('FORFEITED_TO_MERCHANT');
-    expect(unsoldDecision.body.refundedPaise).toBe(0);
-    await assertConserved(orderUnsold.body.id);
-
-    await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${orderUnsold.body.id}/decision`)
-      .set('Authorization', `Bearer ${merchant.token}`)
-      .send({ outcome: 'RESOLD' })
-      .expect(409);
-
-    // Late customer cancel (inside 30-min cutoff) -> keeps CANCELLED, sets seller_decision = PENDING
-    const orderLateCancel = await request(app.getHttpServer())
-      .post(`${prefix}/reservations`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .send({
-        locationId: merchant.locationId,
-        items: [{ listingId: listing.id, quantity: 1 }],
-      })
-      .expect(201);
-    await request(app.getHttpServer())
-      .post(`${prefix}/orders/${orderLateCancel.body.id}/payment/simulate`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .send({ outcome: 'success' })
-      .expect(200);
-    await db.execute(
-      'UPDATE orders SET pickup_slot_start = DATE_ADD(NOW(3), INTERVAL 5 MINUTE) WHERE id = ?',
-      [orderLateCancel.body.id],
-    );
-    const lateCancelRes = await request(app.getHttpServer())
-      .post(`${prefix}/orders/${orderLateCancel.body.id}/cancel`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .expect(201);
-    expect(lateCancelRes.body.status).toBe('CANCELLED');
-    expect(lateCancelRes.body.refundEligible).toBe(false);
-
-    const [lateRow] = await db.query<any[]>(
-      'SELECT status, seller_decision, no_show_at, seller_decision_deadline_at FROM orders WHERE id = ?',
-      [orderLateCancel.body.id],
-    );
-    expect(lateRow.status).toBe('CANCELLED');
-    expect(lateRow.seller_decision).toBe('PENDING');
-    expect(lateRow.no_show_at).toBeTruthy();
-    expect(lateRow.seller_decision_deadline_at).toBeTruthy();
-
-    // UNSOLD on CANCELLED order keeps status CANCELLED and sets FORFEITED_TO_MERCHANT
-    const lateUnsold = await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${orderLateCancel.body.id}/decision`)
-      .set('Authorization', `Bearer ${merchant.token}`)
-      .send({ outcome: 'UNSOLD' })
-      .expect(200);
-    expect(lateUnsold.body.status).toBe('CANCELLED');
-    expect(lateUnsold.body.settlementOutcome).toBe('FORFEITED_TO_MERCHANT');
-    await assertConserved(orderLateCancel.body.id);
-
-    // Late cancel -> RESOLD transitions CANCELLED -> REFUND_REQUIRED -> REFUNDED (food only)
-    const orderLateResold = await request(app.getHttpServer())
-      .post(`${prefix}/reservations`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .send({
-        locationId: merchant.locationId,
-        items: [{ listingId: listing.id, quantity: 1 }],
-      })
-      .expect(201);
-    await request(app.getHttpServer())
-      .post(`${prefix}/orders/${orderLateResold.body.id}/payment/simulate`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .send({ outcome: 'success' })
-      .expect(200);
-    await db.execute(
-      'UPDATE orders SET pickup_slot_start = DATE_ADD(NOW(3), INTERVAL 5 MINUTE) WHERE id = ?',
-      [orderLateResold.body.id],
-    );
-    await request(app.getHttpServer())
-      .post(`${prefix}/orders/${orderLateResold.body.id}/cancel`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .expect(201);
-    await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${orderLateResold.body.id}/decision`)
-      .set('Authorization', `Bearer ${merchant.token}`)
-      .send({ outcome: 'RESOLD' })
-      .expect(200);
-    await jobsWorker.runOnce();
-    const [lateResoldFinal] = await db.query<any[]>(
-      'SELECT status, refunded_paise, settlement_outcome FROM orders WHERE id = ?',
-      [orderLateResold.body.id],
-    );
-    expect(lateResoldFinal.status).toBe('REFUNDED');
-    expect(Number(lateResoldFinal.refunded_paise)).toBe(15000);
-    expect(lateResoldFinal.settlement_outcome).toBe('REFUNDED_FOOD');
-    await assertConserved(orderLateResold.body.id);
-
-    // (d) SELLER_DECISION_TIMEOUT applies default outcome (REFUND_CUSTOMER) and is idempotent
-    const orderTimeout = await request(app.getHttpServer())
-      .post(`${prefix}/reservations`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .send({
-        locationId: merchant.locationId,
-        items: [{ listingId: listing.id, quantity: 1 }],
-      })
-      .expect(201);
-    await request(app.getHttpServer())
-      .post(`${prefix}/orders/${orderTimeout.body.id}/payment/simulate`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .send({ outcome: 'success' })
-      .expect(200);
-    await db.execute(
-      'UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR) WHERE id = ?',
-      [orderTimeout.body.id],
-    );
-    await noShowService.detectAndMarkNoShows(50);
-
-    await db.execute(
-      'UPDATE background_jobs SET run_at = DATE_SUB(NOW(3), INTERVAL 5 SECOND) WHERE dedupe_key = ?',
-      [`noshow_timeout:${orderTimeout.body.id}`],
-    );
-    await jobsWorker.runOnce(); // processes SELLER_DECISION_TIMEOUT -> schedules AUTO_REFUND
-    await jobsWorker.runOnce(); // processes AUTO_REFUND
-
-    const [timeoutRow] = await db.query<any[]>(
-      'SELECT status, seller_decision, refunded_paise, settlement_outcome FROM orders WHERE id = ?',
-      [orderTimeout.body.id],
-    );
-    expect(timeoutRow.status).toBe('REFUNDED');
-    expect(timeoutRow.seller_decision).toBe('DEFAULT_REFUND');
-    expect(Number(timeoutRow.refunded_paise)).toBe(15000);
-    expect(timeoutRow.settlement_outcome).toBe('REFUNDED_FOOD');
-    await assertConserved(orderTimeout.body.id);
-
-    const replayTimeout = await noShowService.processDecisionTimeout(orderTimeout.body.id);
-    expect(replayTimeout.skipped).toBe(true);
-
-    // Timeout skips reminder when already decided; sends reminder when PENDING; supports KEEP_FOR_MERCHANT default
-    const remAfterDecided = await noShowService.processDecisionReminder(orderTimeout.body.id);
-    expect(remAfterDecided.skipped).toBe(true);
-
-    await request(app.getHttpServer())
-      .patch(`${prefix}/admin/settings`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ noShowDefaultOutcome: 'KEEP_FOR_MERCHANT' })
-      .expect(200);
-
-    const orderKeepDefault = await request(app.getHttpServer())
-      .post(`${prefix}/reservations`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .send({
-        locationId: merchant.locationId,
-        items: [{ listingId: listing.id, quantity: 1 }],
-      })
-      .expect(201);
-    await request(app.getHttpServer())
-      .post(`${prefix}/orders/${orderKeepDefault.body.id}/payment/simulate`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .send({ outcome: 'success' })
-      .expect(200);
-    await db.execute(
-      'UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR) WHERE id = ?',
-      [orderKeepDefault.body.id],
-    );
-    await noShowService.detectAndMarkNoShows(50);
-
-    const remPending = await noShowService.processDecisionReminder(orderKeepDefault.body.id);
-    expect(remPending.skipped).toBe(false);
-
-    await db.execute(
-      'UPDATE background_jobs SET run_at = DATE_SUB(NOW(3), INTERVAL 5 SECOND) WHERE dedupe_key = ?',
-      [`noshow_timeout:${orderKeepDefault.body.id}`],
-    );
-    await jobsWorker.runOnce();
-    const [keepRow] = await db.query<any[]>(
-      'SELECT status, seller_decision, refunded_paise, merchant_payout_paise, settlement_outcome FROM orders WHERE id = ?',
-      [orderKeepDefault.body.id],
-    );
-    expect(keepRow.status).toBe('NO_SHOW_FORFEITED');
-    expect(keepRow.seller_decision).toBe('DEFAULT_REFUND');
-    expect(Number(keepRow.refunded_paise)).toBe(0);
-    expect(Number(keepRow.merchant_payout_paise)).toBe(15000);
-    expect(keepRow.settlement_outcome).toBe('FORFEITED_TO_MERCHANT');
-    await assertConserved(orderKeepDefault.body.id);
-
-    await request(app.getHttpServer())
-      .patch(`${prefix}/admin/settings`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ noShowDefaultOutcome: 'REFUND_CUSTOMER' })
-      .expect(200);
-
-    // Decided list shows our finalized no-shows
-    const decidedList = await request(app.getHttpServer())
-      .get(`${prefix}/merchant/no-shows?state=decided`)
-      .set('Authorization', `Bearer ${merchant.token}`)
-      .expect(200);
-    expect(decidedList.body.orders.length).toBeGreaterThanOrEqual(4);
+    for (const token of [merchant.token, managerToken, counterToken]) {
+      for (const outcome of ['RESOLD', 'UNSOLD']) {
+        await request(app.getHttpServer()).post(`${prefix}/merchant/no-shows/${missedOrder.body.id}/decision`)
+          .set('Authorization', `Bearer ${token}`).send({ outcome }).expect(404);
+      }
+    }
+    const missedId = missedOrder.body.id;
+    for (const type of ['SELLER_DECISION_REMINDER', 'SELLER_DECISION_TIMEOUT']) {
+      expect(await db.query('SELECT id FROM background_jobs WHERE job_type = ?', [type])).toHaveLength(0);
+      await expect(jobsWorker.executeJob(type, { orderId: missedId })).rejects.toThrow('Unsupported job type');
+    }
+    await Promise.all([noShowService.detectAndMarkNoShows(), noShowService.detectAndMarkNoShows()]);
+    expect(await db.query('SELECT amount_paise, status FROM merchant_payables WHERE order_id = ?', [missedId]))
+      .toEqual([{ amount_paise: 30000, status: 'PENDING_HOLD' }]);
+    expect(await db.query('SELECT id FROM refunds WHERE order_id = ?', [missedId])).toHaveLength(0);
+    await assertConserved(missedId);
+    for (const key of ['sellerDecisionHours', 'noShowDefaultOutcome', 'cancellationRefundCutoffMinutes']) {
+      await request(app.getHttpServer()).patch(`${prefix}/admin/settings`).set('Authorization', `Bearer ${adminToken}`)
+        .send({ [key]: key === 'noShowDefaultOutcome' ? 'REFUND_CUSTOMER' : 12 }).expect(400);
+    }
 
     // (e) Concurrency race: QR collect and NO_SHOW detector run concurrently on the same order
     const orderRace = await request(app.getHttpServer())
@@ -2653,7 +2409,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       expect(detectedRaceCount).toBe(0);
     } else {
       expect(collectRaceRes.status).toBe(409);
-      expect(raceFinal.status).toBe('NO_SHOW');
+      expect(raceFinal.status).toBe('NO_SHOW_FORFEITED');
       expect(detectedRaceCount).toBe(1);
     }
   });
@@ -2815,44 +2571,35 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(Number(m1CollectPayables[0].amount_paise)).toBe(15000);
     expect(m1CollectPayables[0].status).toBe('PENDING_HOLD');
 
-    // (b) UNSOLD creates payable; RESOLD creates NONE
-    const m1Unsold = await createPaidOrder(m1.locationId, l1.id);
-    const m1Resold = await createPaidOrder(m1.locationId, l1.id);
+    // Missed pickup creates a payable. Separate admin refunds do not.
+    const m1Missed = await createPaidOrder(m1.locationId, l1.id);
+    const m1AdminRefund = await createPaidOrder(m1.locationId, l1.id);
     await db.execute(
-      'UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR) WHERE id IN (?, ?)',
-      [m1Unsold.orderId, m1Resold.orderId],
+      'UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR) WHERE id = ?',
+      [m1Missed.orderId],
     );
     await noShowService.detectAndMarkNoShows(50);
+    await request(app.getHttpServer()).post(`${prefix}/orders/${m1AdminRefund.orderId}/refund`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ kind: 'FOOD_ONLY', reason: 'Admin accounting test' }).expect(201);
 
-    await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${m1Unsold.orderId}/decision`)
-      .set('Authorization', `Bearer ${m1.token}`)
-      .send({ outcome: 'UNSOLD' })
-      .expect(200);
-    await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${m1Resold.orderId}/decision`)
-      .set('Authorization', `Bearer ${m1.token}`)
-      .send({ outcome: 'RESOLD' })
-      .expect(200);
-    await jobsWorker.runOnce(); // processes AUTO_REFUND for RESOLD
-
-    const m1UnsoldPayables = await db.query<any[]>(
+    const m1MissedPayables = await db.query<any[]>(
       'SELECT * FROM merchant_payables WHERE order_id = ?',
-      [m1Unsold.orderId],
+      [m1Missed.orderId],
     );
-    const m1ResoldPayables = await db.query<any[]>(
+    const m1AdminRefundPayables = await db.query<any[]>(
       'SELECT * FROM merchant_payables WHERE order_id = ?',
-      [m1Resold.orderId],
+      [m1AdminRefund.orderId],
     );
-    expect(m1UnsoldPayables.length).toBe(1);
-    expect(m1UnsoldPayables[0].status).toBe('PENDING_HOLD');
-    expect(m1ResoldPayables.length).toBe(0);
+    expect(m1MissedPayables.length).toBe(1);
+    expect(m1MissedPayables[0].status).toBe('PENDING_HOLD');
+    expect(m1AdminRefundPayables.length).toBe(0);
 
-    // Early cancelled order (refunded FULL) also has 0 payables
+    // Merchant cancellation refunds the full amount and creates no payable.
     const m1Cancelled = await createPaidOrder(m1.locationId, l1.id);
     await request(app.getHttpServer())
-      .post(`${prefix}/orders/${m1Cancelled.orderId}/cancel`)
-      .set('Authorization', `Bearer ${cust.token}`)
+      .post(`${prefix}/merchant/orders/${m1Cancelled.orderId}/cancel`)
+      .set('Authorization', `Bearer ${m1.token}`).send({ reason: 'Shop closed' })
       .expect(201);
     await jobsWorker.runOnce(); // AUTO_REFUND
     const m1CancelPayables = await db.query<any[]>(
@@ -2899,10 +2646,10 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     ]);
     await payoutsService.holdForDispute(m1Disputed.orderId);
 
-    // Advance eligible_at on M1 collect, M1 unsold, M2 collect, and M1 disputed
+    // Advance eligible_at on M1 collect, M1 missed pickup, M2 collect, and M1 disputed
     await db.execute(
       'UPDATE merchant_payables SET eligible_at = DATE_SUB(NOW(3), INTERVAL 1 HOUR) WHERE order_id IN (?, ?, ?, ?)',
-      [m1Collect.orderId, m1Unsold.orderId, m2Collect.orderId, m1Disputed.orderId],
+      [m1Collect.orderId, m1Missed.orderId, m2Collect.orderId, m1Disputed.orderId],
     );
     await db.execute(
       "UPDATE background_jobs SET run_at = NOW(3) WHERE job_type = 'PAYOUT_ELIGIBILITY' AND status = 'PENDING'",
@@ -2961,7 +2708,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(lostBatch.status).toBe(409);
 
     const batchId = wonBatch.body.id as string;
-    expect(wonBatch.body.totalPaise).toBe(30000); // M1 collect (15000) + M1 unsold (15000); excludes M2 & HELD_DISPUTE!
+    expect(wonBatch.body.totalPaise).toBe(30000); // M1 collect (15000) + M1 missed pickup (15000); excludes M2 & HELD_DISPUTE!
     expect(wonBatch.body.merchantCount).toBe(1);
     expect(wonBatch.body.items[0].destinationSnapshot).toBe('SBIN0004321 / ****7788');
     expect(JSON.stringify(wonBatch.body)).not.toContain('1122334455667788');
@@ -3069,10 +2816,10 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(200);
     expect(financeWindow.body.checkPaise).toBe(0);
     expect(financeWindow.body.grossChargedPaise).toBe(
-      15800 * 5 + 21000, // 4 M1 orders (collect, unsold, resold, cancel) + M1 disputed + M2 collect => 100000
+      15800 * 5 + 21000, // 4 M1 orders (collect, missed, admin refund, cancel) + M1 disputed + M2 collect => 100000
     );
-    expect(financeWindow.body.refundedPaise).toBe(15000 + 15800); // RESOLD (15000) + early CANCEL (15800)
-    expect(financeWindow.body.platformFeeRetainedPaise).toBe(800 * 4 + 1000); // all except full early cancel (4200)
+    expect(financeWindow.body.refundedPaise).toBe(15000 + 15800); // admin (15000) + merchant CANCEL (15800)
+    expect(financeWindow.body.platformFeeRetainedPaise).toBe(800 * 4 + 1000); // all except full merchant cancellation (4200)
     expect(financeWindow.body.paidOutPaise).toBe(65000); // 15000+15000+15000+20000
 
     const financeGlobal = await request(app.getHttpServer())
@@ -3536,32 +3283,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
         [ord.orderId],
       );
       await noShowService.detectAndMarkNoShows(50);
-      await request(app.getHttpServer())
-        .post(`${prefix}/merchant/no-shows/${ord.orderId}/decision`)
-        .set('Authorization', `Bearer ${merchantToken}`)
-        .send({ outcome: 'UNSOLD' })
-        .expect(200);
-      return ord.orderId;
-    };
-
-    const makeNoShowResold = async (
-      buyerToken: string,
-      merchantToken: string,
-      locationId: string,
-      listingId: string,
-    ) => {
-      const ord = await createPaidOrder(buyerToken, locationId, listingId);
-      await db.execute(
-        'UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR) WHERE id = ?',
-        [ord.orderId],
-      );
-      await noShowService.detectAndMarkNoShows(50);
-      await request(app.getHttpServer())
-        .post(`${prefix}/merchant/no-shows/${ord.orderId}/decision`)
-        .set('Authorization', `Bearer ${merchantToken}`)
-        .send({ outcome: 'RESOLD' })
-        .expect(200);
-      await jobsWorker.runOnce();
+      expect(await db.query('SELECT status FROM orders WHERE id = ?', [ord.orderId]))
+        .toEqual([{ status: 'NO_SHOW_FORFEITED' }]);
       return ord.orderId;
     };
 
@@ -3647,7 +3370,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(200);
     const dispA = openList.body.disputes.find((d: any) => d.id === openDisputeA.body.id);
     expect(dispA).toBeTruthy();
-    expect(dispA.sellerDecision).toBe('UNSOLD');
+    expect(dispA.timeline.noShowAt).toBeTruthy();
     expect(dispA.payableStatus).toBe('HELD_DISPUTE');
     expect(dispA.timeline?.disputeOpenedAt).toBeTruthy();
     expect(dispA.platformFeePaise).toBeGreaterThan(0);
@@ -3725,7 +3448,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     // (d) Cannot dispute after 24-hour window (both NO_SHOW_FORFEITED and COLLECTED)
     const forfeitedExpired = await makeNoShowForfeited(cust.token, m1.token, m1.locationId, l1.id);
     await db.execute(
-      'UPDATE orders SET seller_decision_at = DATE_SUB(NOW(3), INTERVAL 25 HOUR) WHERE id = ?',
+      'UPDATE orders SET no_show_at = DATE_SUB(NOW(3), INTERVAL 25 HOUR) WHERE id = ?',
       [forfeitedExpired],
     );
     const expiredDetail = await request(app.getHttpServer())
@@ -3740,12 +3463,12 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(409);
     expect(expiredDispute.body.code).toBe('DISPUTE_WINDOW_EXPIRED');
 
-    // Also test CANCELLED-with-decision allows dispute while early CANCELLED does not
+    // Paid cancellations fail outside and inside the old cutoff.
     const earlyCancelOrd = await createPaidOrder(cust.token, m1.locationId, l1.id);
     await request(app.getHttpServer())
       .post(`${prefix}/orders/${earlyCancelOrd.orderId}/cancel`)
       .set('Authorization', `Bearer ${cust.token}`)
-      .expect(201);
+      .expect(409);
     await jobsWorker.runOnce();
     await request(app.getHttpServer())
       .post(`${prefix}/orders/${earlyCancelOrd.orderId}/dispute`)
@@ -3761,22 +3484,18 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     await request(app.getHttpServer())
       .post(`${prefix}/orders/${lateCancelOrd.orderId}/cancel`)
       .set('Authorization', `Bearer ${cust.token}`)
-      .expect(201);
-    // Before decision, CANCELLED cannot be disputed
+      .expect(409);
     await request(app.getHttpServer())
       .post(`${prefix}/orders/${lateCancelOrd.orderId}/dispute`)
       .set('Authorization', `Bearer ${cust.token}`)
-      .send({ kind: 'I_WAS_THERE', description: 'Before seller decision' })
+      .send({ kind: 'I_WAS_THERE', description: 'Before pickup ends' })
       .expect(409);
-    await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${lateCancelOrd.orderId}/decision`)
-      .set('Authorization', `Bearer ${m1.token}`)
-      .send({ outcome: 'UNSOLD' })
-      .expect(200);
+    await db.execute('UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR) WHERE id = ?', [lateCancelOrd.orderId]);
+    await noShowService.detectAndMarkNoShows();
     const lateCancelDispute = await request(app.getHttpServer())
       .post(`${prefix}/orders/${lateCancelOrd.orderId}/dispute`)
       .set('Authorization', `Bearer ${cust.token}`)
-      .send({ kind: 'OTHER', description: 'Disputing CANCELLED with UNSOLD decision' })
+      .send({ kind: 'STORE_CLOSED', description: 'Shop closed when I arrived' })
       .expect(201);
 
     // At 1 lost dispute (forfeitedA) and 4 decisions, m1 is NOT flagged yet
@@ -3787,15 +3506,19 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(m1AtOneLost.body.last30Days.disputesLost).toBe(1);
     expect(m1AtOneLost.body.reviewFlag).toBe(false);
 
-    // Resolve lateCancelDispute with REFUND_FOOD_ONLY -> 2nd lost dispute triggers reviewFlag = true!
-    const resolveFoodOnly = await request(app.getHttpServer())
+    // Customer-favour resolutions must include the fee.
+    await request(app.getHttpServer())
       .post(`${prefix}/admin/disputes/${lateCancelDispute.body.id}/resolve`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ resolution: 'REFUND_FOOD_ONLY', note: 'Refund food only; keep platform fee' })
+      .send({ resolution: 'REFUND_FOOD_ONLY', note: 'Deprecated resolution' }).expect(400);
+    const closedShopResolution = await request(app.getHttpServer())
+      .post(`${prefix}/admin/disputes/${lateCancelDispute.body.id}/resolve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ resolution: 'REFUND_FULL', note: 'Shop was closed'.padEnd(600, '.') })
       .expect(200);
-    expect(resolveFoodOnly.body.status).toBe('RESOLVED_CUSTOMER');
-    expect(resolveFoodOnly.body.refund.totalRefundedPaise).toBe(15000);
-    expect(resolveFoodOnly.body.refund.settlementOutcome).toBe('REFUNDED_FOOD');
+    expect(closedShopResolution.body.status).toBe('RESOLVED_CUSTOMER');
+    expect(closedShopResolution.body.refund.totalRefundedPaise).toBe(15800);
+    expect(closedShopResolution.body.refund.settlementOutcome).toBe('REFUNDED_FULL');
 
     // (g) Negative adjustment created when refunding after payable already PAID, recovered in next batch
     // First clear existing eligible payables (forfeitedExpired) by leaving it PENDING_HOLD or batching it
@@ -3904,47 +3627,27 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(200);
 
     // (f) Fairness flags & signals:
-    // Check m1 current decisions: forfeitedA (UNSOLD), forfeitedUpheld (UNSOLD), forfeitedExpired (UNSOLD), lateCancelOrd (UNSOLD) = 4 UNSOLD decisions (< 10) -> NOT flagged yet!
+    // Four missed pickups and three dispute losses.
     const m1StatsBefore = await request(app.getHttpServer())
       .get(`${prefix}/admin/merchants/${m1.merchantId}/no-show-stats`)
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
-    expect(m1StatsBefore.body.last30Days.decisionsCount).toBe(4);
-    expect(m1StatsBefore.body.last30Days.unsoldCount).toBe(4);
+    expect(m1StatsBefore.body.last30Days.missedPickups).toBe(4);
     expect(m1StatsBefore.body.last30Days.disputesLost).toBe(3);
     expect(m1StatsBefore.body.reviewFlag).toBe(true);
 
-    // Test exact unsold-rate threshold on m2 (clean merchant with 0 disputes lost):
-    // 7 UNSOLD + 3 RESOLD = 10 decisions, 70.0% (NOT above 70%) -> NOT flagged!
-    for (let i = 0; i < 6; i++) {
+    // High missed pickup counts alone cannot imply a merchant decision or trigger a flag.
+    for (let count = 1; count <= 11; count++) {
       await makeNoShowForfeited(otherCust.token, m2.token, m2.locationId, l2.id);
+      if (count >= 9) {
+        const stats = await request(app.getHttpServer())
+          .get(`${prefix}/admin/merchants/${m2.merchantId}/no-show-stats`)
+          .set('Authorization', `Bearer ${adminToken}`).expect(200);
+        expect(stats.body.last30Days.missedPickups).toBe(count);
+        expect(stats.body.last30Days).not.toHaveProperty('unsoldRate');
+        expect(stats.body.reviewFlag).toBe(false);
+      }
     }
-    for (let i = 0; i < 3; i++) {
-      await makeNoShowResold(otherCust.token, m2.token, m2.locationId, l2.id);
-    }
-    // 9 decisions (6/9 = 66.7%) -> NOT flagged
-    await makeNoShowForfeited(otherCust.token, m2.token, m2.locationId, l2.id);
-    // Now 10 decisions (7 UNSOLD + 3 RESOLD = 70.0% exact) -> NOT flagged!
-    const m2At70 = await request(app.getHttpServer())
-      .get(`${prefix}/admin/merchants/${m2.merchantId}/no-show-stats`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .expect(200);
-    expect(m2At70.body.last30Days.decisionsCount).toBe(10);
-    expect(m2At70.body.last30Days.unsoldCount).toBe(7);
-    expect(m2At70.body.last30Days.resoldCount).toBe(3);
-    expect(m2At70.body.last30Days.unsoldRate).toBe(0.7);
-    expect(m2At70.body.reviewFlag).toBe(false);
-
-    // 11th decision UNSOLD -> 8/11 = 72.7% (> 70% with >= 10 decisions) -> FLAGGED!
-    await makeNoShowForfeited(otherCust.token, m2.token, m2.locationId, l2.id);
-    const m2Above70 = await request(app.getHttpServer())
-      .get(`${prefix}/admin/merchants/${m2.merchantId}/no-show-stats`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .expect(200);
-    expect(m2Above70.body.last30Days.decisionsCount).toBe(11);
-    expect(m2Above70.body.last30Days.unsoldCount).toBe(8);
-    expect(m2Above70.body.reviewFlag).toBe(true);
-    expect(m2Above70.body.reviewFlagReason).toContain('> 70%');
 
     // GET /admin/merchants exposes reviewFlag and reviewFlagReason
     const adminMerchants = await request(app.getHttpServer())
@@ -3952,8 +3655,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
     const m2Row = adminMerchants.body.find((m: any) => m.id === m2.merchantId);
-    expect(m2Row.reviewFlag).toBe(true);
-    expect(m2Row.reviewFlagReason).toContain('8/11');
+    expect(m2Row.reviewFlag).toBe(false);
+    expect(m2Row.reviewFlagReason).toBeFalsy();
     expect(m2Row.payoutAccount).toBeTruthy();
     expect(m2Row.payoutAccount.verified).toBe(true);
     expect(m2Row.payoutAccount.bankAccountEnc).toBeUndefined();
@@ -3967,8 +3670,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
 
     await db.execute(
       `UPDATE orders
-       SET no_show_at = DATE_SUB(NOW(3), INTERVAL 35 DAY),
-           seller_decision_at = DATE_SUB(NOW(3), INTERVAL 35 DAY)
+       SET no_show_at = DATE_SUB(NOW(3), INTERVAL 35 DAY)
        WHERE customer_id = ?`,
       [otherCust.userId],
     );
@@ -4037,6 +3739,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(200);
     expect(pageRes.headers['content-type']).toContain('text/html');
     expect(pageRes.text).toContain('https://checkout.razorpay.com/v1/checkout.js');
+    expect(pageRes.text).toContain('No cancellation after payment');
     const checkoutCsp = String(pageRes.headers['content-security-policy'] ?? '');
     expect(checkoutCsp).toContain('https://checkout.razorpay.com');
     expect(checkoutCsp).toContain('https://api.razorpay.com');
@@ -4231,7 +3934,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .set('Authorization', `Bearer ${cust.token}`)
       .expect(409);
 
-    // NO_SHOW -> 409
+    // A missed pickup automatically settles and remains disputable.
     await db.execute(
       `UPDATE orders
        SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR)
@@ -4239,17 +3942,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       [orderId],
     );
     await noShowService.detectAndMarkNoShows(50);
-    await request(app.getHttpServer())
-      .delete(`${prefix}/auth/me`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .expect(409);
-
-    // Settle as NO_SHOW_FORFEITED, then open a dispute -> 409 while dispute is OPEN
-    await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${orderId}/decision`)
-      .set('Authorization', `Bearer ${m.token}`)
-      .send({ outcome: 'UNSOLD' })
-      .expect(200);
+    expect(await db.query('SELECT status FROM orders WHERE id = ?', [orderId]))
+      .toEqual([{ status: 'NO_SHOW_FORFEITED' }]);
     const dispRes = await request(app.getHttpServer())
       .post(`${prefix}/orders/${orderId}/dispute`)
       .set('Authorization', `Bearer ${cust.token}`)
@@ -4260,12 +3954,12 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .set('Authorization', `Bearer ${cust.token}`)
       .expect(409);
 
-    // Resolve the dispute -> creates REFUND_FOOD_ONLY refund + settles order cleanly
+    // Resolve the dispute -> creates a full refund + settles order cleanly
     await request(app.getHttpServer())
       .post(`${prefix}/admin/disputes/${dispRes.body.id}/resolve`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
-        resolution: 'REFUND_FOOD_ONLY',
+        resolution: 'REFUND_FULL',
         note: 'Verified arrival; refund food subtotal',
       })
       .expect(200);
@@ -5723,13 +5417,12 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .toHaveLength(1);
     expect(await db.query('SELECT id FROM refunds WHERE order_id = ?', [order.id])).toHaveLength(0);
 
-    // A different payment is not an idempotent replay, even at the same amount.
     expect(await deliver('payment.captured', { ...payment, id: 'pay_other_capture' }))
       .toMatchObject({ status: 'FAILED', code: 'PAYMENT_SETTLEMENT_CONFLICT' });
     expect(await state()).toEqual(settled);
   });
 
-  it('does not refund an existing capture when the no-show decision is pending', async () => {
+  it('does not refund an existing capture after missed pickup settlement', async () => {
     const { orderId } = await paidOrder('replay');
     await db.execute('UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 1 DAY) WHERE id = ?', [orderId]);
     await noShowService.detectAndMarkNoShows();
@@ -5741,7 +5434,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       capturedAmountPaise: row!.amount_paise, capturedCurrency: 'INR', alreadyCaptured: true,
       actorType: 'SYSTEM', actorId: null, rawPayload: {},
     });
-    expect(result.status).toBe('NO_SHOW');
+    expect(result.status).toBe('NO_SHOW_FORFEITED');
     expect(await db.query('SELECT id FROM refunds WHERE order_id = ?', [orderId])).toHaveLength(0);
   });
 
@@ -5756,8 +5449,15 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(201);
     await request(app.getHttpServer()).post(`${prefix}/orders/${order.id}/payment/simulate`)
       .set('Authorization', auth).send({ outcome: 'success' }).expect(200);
-    return { orderId: order.id as string, amount: order.totalPayablePaise as number, listingId: listing.id };
+    return { auth, orderId: order.id as string, amount: order.totalPayablePaise as number, listingId: listing.id };
   }
+
+  it('accepts unsafe food disputes on collected orders', async () => {
+    const { orderId, auth } = await paidOrder('unsafe');
+    await db.execute("UPDATE orders SET status = 'COLLECTED', collected_at = NOW(3) WHERE id = ?", [orderId]);
+    await request(app.getHttpServer()).post(`${prefix}/orders/${orderId}/dispute`).set('Authorization', auth)
+      .send({ kind: 'UNSAFE_FOOD', description: 'Food was spoiled' }).expect(201);
+  });
 
   it('reserves the refundable balance until the outstanding request completes', async () => {
     const { orderId, amount } = await paidOrder('rfbalance');
@@ -6182,8 +5882,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
         }
       }
     }
-    expect({ routes, allowed }).toEqual({ routes: 134, allowed: 226 });
-    expect(pairings).toBe(375);
+    expect({ routes, allowed }).toEqual({ routes: 133, allowed: 224 });
+    expect(pairings).toBe(371);
   });
 
   it('keeps two shop teams and their customer orders independent through pickup', async () => {
@@ -6310,7 +6010,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .set('Authorization', auth).send({ locationId: shop.locationId, items: [{ listingId: listing.id, quantity: 1 }] }).expect(201);
     const { body: attempt } = await request(app.getHttpServer()).post(`${prefix}/orders/${order.id}/payment/initiate`)
       .set('Authorization', auth).send({}).expect(201);
-    return { order, attempt };
+    return { order, attempt, auth, listing };
   }
 
   it('retries capture after a transient error and never confirms an unverified capture response', async () => {
@@ -6359,6 +6059,42 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       capturedAmountPaise: attempt.amountPaise, capturedCurrency: 'INR', alreadyCaptured: false,
       actorType: 'WEBHOOK', actorId: null, rawPayload: {},
     })).resolves.toMatchObject({ status: 'CONFIRMED' });
+  });
+
+  it.each([true, false])('does not recover after the booked slot ends (expiry swept %s)', async (swept) => {
+    const { order, attempt, listing } = await authorizedAttempt(swept ? 'swept' : 'unswept');
+    await db.execute('UPDATE orders SET pickup_slot_end = NOW(3), reservation_expires_at = NOW(3) WHERE id = ?', [order.id]);
+    if (swept) await db.withTransaction(conn => app.get(ReservationsService)
+      .releaseReservationInTx(conn, order.id, 'EXPIRED', 'SYSTEM', null, 'Expired'));
+    const result = await app.get(PaymentsService).settleGatewayPayment({
+      gatewayOrderId: attempt.gatewayOrderId, gatewayPaymentId: 'pay_' + crypto.randomUUID(),
+      capturedAmountPaise: attempt.amountPaise, capturedCurrency: 'INR', alreadyCaptured: true,
+      actorType: 'WEBHOOK', actorId: null, rawPayload: {},
+    });
+    expect(result).toMatchObject({ status: 'REFUND_REQUIRED' });
+    await refundsService.processRefund(String('refundId' in result && result.refundId));
+    expect(await db.query('SELECT status, refunded_paise FROM orders WHERE id = ?', [order.id]))
+      .toEqual([{ status: 'REFUNDED', refunded_paise: attempt.amountPaise }]);
+    expect(await db.query('SELECT available_qty, reserved_qty FROM food_listings WHERE id = ?', [listing.id]))
+      .toEqual([{ available_qty: 5, reserved_qty: 0 }]);
+  });
+
+  it('releases an unpaid hold exactly once and refunds a later capture without restoring it', async () => {
+    const { order, attempt, auth, listing } = await authorizedAttempt('release');
+    const release = () => request(app.getHttpServer()).post(`${prefix}/orders/${order.id}/cancel`).set('Authorization', auth);
+    await release().expect(201);
+    await release().expect(409);
+    const result = await app.get(PaymentsService).settleGatewayPayment({
+      gatewayOrderId: attempt.gatewayOrderId, gatewayPaymentId: 'pay_' + crypto.randomUUID(),
+      capturedAmountPaise: attempt.amountPaise, capturedCurrency: 'INR', alreadyCaptured: true,
+      actorType: 'WEBHOOK', actorId: null, rawPayload: {},
+    });
+    expect(result).toMatchObject({ status: 'REFUND_REQUIRED' });
+    await refundsService.processRefund(String('refundId' in result && result.refundId));
+    expect(await db.query('SELECT status, refunded_paise FROM orders WHERE id = ?', [order.id]))
+      .toEqual([{ status: 'REFUNDED', refunded_paise: attempt.amountPaise }]);
+    expect(await db.query('SELECT available_qty, reserved_qty FROM food_listings WHERE id = ?', [listing.id]))
+      .toEqual([{ available_qty: 5, reserved_qty: 0 }]);
   });
 
 });

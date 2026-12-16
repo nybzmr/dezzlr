@@ -107,11 +107,10 @@ export function calculateOrderTotals(
 }
 
 export const SETTLEMENT_CALCULATION_OUTCOMES = [
-  'EARLY_CANCEL_FULL',
-  'EARLY_CANCEL_FOOD_ONLY',
+  'CUSTOMER_DISPUTE',
   'MERCHANT_CANCEL',
-  'NOSHOW_RESOLD',
-  'NOSHOW_UNSOLD',
+  'ADMIN_FOOD_ONLY',
+  'MISSED_PICKUP',
   'COLLECTED',
 ] as const;
 export type SettlementCalculationOutcome =
@@ -180,7 +179,7 @@ export function calculateSettlement(
 
   let result: SettlementBreakdown;
   switch (outcome) {
-    case 'EARLY_CANCEL_FULL':
+    case 'CUSTOMER_DISPUTE':
     case 'MERCHANT_CANCEL':
       result = {
         refundToCustomerPaise: order.amountChargedPaise,
@@ -188,15 +187,14 @@ export function calculateSettlement(
         platformRetainedPaise: 0,
       };
       break;
-    case 'EARLY_CANCEL_FOOD_ONLY':
-    case 'NOSHOW_RESOLD':
+    case 'ADMIN_FOOD_ONLY':
       result = {
         refundToCustomerPaise: order.foodSubtotalPaise,
         merchantShareLiabilityPaise: 0,
         platformRetainedPaise: feeAndTaxPaise,
       };
       break;
-    case 'NOSHOW_UNSOLD':
+    case 'MISSED_PICKUP':
     case 'COLLECTED':
       result = {
         refundToCustomerPaise: 0,

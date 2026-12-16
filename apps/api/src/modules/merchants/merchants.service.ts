@@ -776,7 +776,6 @@ export class MerchantsService {
            SUM(CASE WHEN status = 'EXPIRED' THEN 1 ELSE 0 END) AS expired_orders,
            SUM(CASE WHEN status = 'MERCHANT_CANCELLED' THEN 1 ELSE 0 END) AS merchant_cancelled_orders,
            SUM(CASE WHEN status = 'REFUNDED' THEN 1 ELSE 0 END) AS refunded_orders,
-           SUM(CASE WHEN status = 'NO_SHOW' THEN 1 ELSE 0 END) AS no_show_pending_orders,
            SUM(CASE WHEN status = 'NO_SHOW_FORFEITED' THEN 1 ELSE 0 END) AS no_show_forfeited_orders,
            COALESCE(SUM(CASE WHEN status = 'COLLECTED' THEN COALESCE(merchant_confirmed_amount_paise, food_subtotal_paise) ELSE 0 END), 0) AS direct_food_collected_paise,
            COALESCE(SUM(CASE WHEN status = 'COLLECTED' AND merchant_confirmed_payment_method = 'UPI' THEN COALESCE(merchant_confirmed_amount_paise, food_subtotal_paise) ELSE 0 END), 0) AS direct_upi_paise,
@@ -844,7 +843,6 @@ export class MerchantsService {
         expiredOrders: Number(os.expired_orders ?? 0),
         merchantCancelledOrders: Number(os.merchant_cancelled_orders ?? 0),
         refundedOrders: Number(os.refunded_orders ?? 0),
-        noShowPendingOrders: Number(os.no_show_pending_orders ?? 0),
         noShowForfeitedOrders: Number(os.no_show_forfeited_orders ?? 0),
       },
       prepaidSummary: {
@@ -853,7 +851,6 @@ export class MerchantsService {
         noShowForfeitsPaise: Number(os.no_show_forfeits_paise ?? 0),
         refundsPaise: Number(os.refunds_paise ?? 0),
         platformFeesPaise: Number(os.platform_fees_paise ?? 0),
-        noShowPendingOrders: Number(os.no_show_pending_orders ?? 0),
         noShowForfeitedOrders: Number(os.no_show_forfeited_orders ?? 0),
       },
       directFoodCollection: {

@@ -343,6 +343,7 @@ export class PaymentsService {
 <body>
   <div class="card">
     <h1>Dezzlr Checkout</h1>
+    <p><strong>No cancellation after payment</strong></p>
     <p id="statusText">Opening secure Razorpay checkout...</p>
     <button id="retryBtn" type="button" class="primary" style="display:none;">Open Payment</button>
     <a id="cancelLink" class="btn secondary" href="${cancelRedirectUrl}">Return to Dezzlr</a>
@@ -1052,23 +1053,8 @@ export class PaymentsService {
       };
     }
 
-    if (
-      currentStatus === 'FEE_PENDING' ||
-      currentStatus === 'RESERVED' ||
-      currentStatus === 'PAYMENT_PENDING'
-    ) {
-      return {
-        outcome: 'READY',
-        orderId,
-        orderNumber: String(order.order_number),
-        attemptId: String(attempt.id),
-        expectedAmountPaise,
-        expectedCurrency,
-        reclaimedFromExpired: false,
-      };
-    }
-
-    if (currentStatus === 'EXPIRED') {
+    const held = ['FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING'].includes(currentStatus);
+    if (held || currentStatus === 'EXPIRED') {
       // Lock user before food_listings to preserve global lock order:
       // orders -> payment_attempts -> users -> food_listings.
       await conn.query<RowDataPacket[]>(
@@ -1080,13 +1066,13 @@ export class PaymentsService {
         [orderId],
       );
       const listingIds = orderItems.map((i) => String(i.listing_id));
-      let canReclaim = orderItems.length > 0;
+      let canReclaim = orderItems.length > 0 && new Date(order.pickup_slot_end).getTime() > Date.now();
       const listingMap = new Map<string, RowDataPacket>();
 
       if (listingIds.length > 0) {
         const placeholders = listingIds.map(() => '?').join(',');
         const [listingRows] = await conn.query<RowDataPacket[]>(
-          `SELECT id, status, archived_at, available_qty, pickup_end, best_before
+          `SELECT id, status, archived_at, available_qty, reserved_qty, pickup_end, best_before
            FROM food_listings
            WHERE id IN (${placeholders})
            ORDER BY id ASC
@@ -1105,12 +1091,24 @@ export class PaymentsService {
             (listing.status !== 'ACTIVE' && listing.status !== 'SOLD_OUT') ||
             new Date(listing.pickup_end).getTime() <= nowMs ||
             new Date(listing.best_before).getTime() <= nowMs ||
-            Number(listing.available_qty) < Number(item.quantity)
+            Number(held ? listing.reserved_qty : listing.available_qty) < Number(item.quantity)
           ) {
             canReclaim = false;
             break;
           }
         }
+      }
+
+      if (held && canReclaim) {
+        return {
+          outcome: 'READY', orderId, orderNumber: String(order.order_number),
+          attemptId: String(attempt.id), expectedAmountPaise, expectedCurrency, reclaimedFromExpired: false,
+        };
+      }
+      if (held) {
+        await this.reservations.releaseReservationInTx(
+          conn, orderId, 'EXPIRED', 'SYSTEM', null, 'Pickup slot or food no longer available',
+        );
       }
 
       if (canReclaim) {
@@ -1168,7 +1166,7 @@ export class PaymentsService {
         outcome: 'CANNOT_FULFILL',
         orderId,
         orderNumber: String(order.order_number),
-        currentStatus,
+        currentStatus: 'EXPIRED',
         attemptId: String(attempt.id),
         customerId: String(order.customer_id),
         reason: 'Items sold out or pickup window closed after hold expired',
@@ -1549,7 +1547,7 @@ export class PaymentsService {
       dateStyle: 'medium',
       timeStyle: 'short',
     });
-    const customerNotificationBody = `Paid Rs ${paidRupees}. Show code ${pickupCode} at the store before ${windowEndFormatted}. If you miss pickup the store decides about a refund of the food price; the platform fee is not refunded.`;
+    const customerNotificationBody = `Paid Rs ${paidRupees}. Show code ${pickupCode} at the store before ${windowEndFormatted}. No cancellation after payment. Missed pickups are not refunded.`;
     const merchantNotificationBody = `New prepaid order. Hand over against code ${pickupCode}.`;
 
     const custConfirmNotifId = await this.notifications.create(

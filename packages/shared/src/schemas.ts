@@ -14,7 +14,6 @@ import {
   INCIDENT_STATUSES,
   LISTING_CATEGORIES,
   LISTING_TYPES,
-  NO_SHOW_DEFAULT_OUTCOMES,
   OFFLINE_PAYMENT_METHODS,
   PASSWORD_RECOVERY_CHANNELS,
   SUPPORTED_LOCALES,
@@ -1048,11 +1047,6 @@ export const merchantCancelOrderSchema = z.object({
   unsafeFood: z.boolean().default(false),
 });
 
-export const sellerNoShowDecisionSchema = z.object({
-  outcome: z.enum(['RESOLD', 'UNSOLD']),
-  note: z.string().trim().max(300).optional(),
-});
-
 export const createReviewSchema = z.object({
   orderId: z.string().uuid(),
   rating: z.number().int().min(1).max(5),
@@ -1073,14 +1067,8 @@ export const updatePlatformSettingsSchema = z
     feeMaxPaise: z.number().int().min(0).max(50000).optional(),
     taxMode: z.enum(TAX_MODES).optional(),
     taxRateBps: z.number().int().min(0).max(2800).optional(),
-    cancellationRefundCutoffMinutes: z.number().int().min(0).max(1440).optional(),
-    refundFeeOnEarlyCancel: z.boolean().optional(),
-    sellerDecisionHours: z.number().int().min(1).max(168).optional(),
-    noShowDefaultOutcome: z.enum(NO_SHOW_DEFAULT_OUTCOMES).optional(),
     payoutHoldHours: z.number().int().min(0).max(720).optional(),
     maxOpenHoldsPerUser: z.number().int().min(1).max(20).optional(),
-    cancellationPolicyText: z.string().trim().min(10).max(600).optional(),
-    noShowPolicyText: z.string().trim().min(10).max(600).optional(),
     grievanceOfficerName: z.string().trim().min(2).max(120).optional(),
     grievanceOfficerEmail: z.string().email().max(190).optional(),
     grievanceOfficerPhone: z.string().trim().min(6).max(30).optional(),
@@ -1089,7 +1077,7 @@ export const updatePlatformSettingsSchema = z
     defaultLat: z.number().min(-90).max(90).optional(),
     defaultLng: z.number().min(-180).max(180).optional(),
     defaultRadiusKm: z.number().int().min(1).max(50).optional(),
-  })
+  }).strict()
   .superRefine((v, ctx) => {
     if (
       v.feeMinPaise !== undefined &&
@@ -1214,7 +1202,6 @@ export type UpdateListingInput = z.infer<typeof updateListingSchema>;
 export type CreateReservationInput = z.infer<typeof createReservationSchema>;
 export type InspectQrInput = z.infer<typeof inspectQrSchema>;
 export type ConfirmQrCollectionInput = z.infer<typeof confirmQrCollectionSchema>;
-export type SellerNoShowDecisionInput = z.infer<typeof sellerNoShowDecisionSchema>;
 export type UpsertPayoutAccountInput = z.infer<typeof upsertPayoutAccountSchema>;
 export type CreatePayoutBatchInput = z.infer<typeof createPayoutBatchSchema>;
 export type MarkPayoutBatchPaidInput = z.infer<typeof markPayoutBatchPaidSchema>;
