@@ -224,4 +224,10 @@ export class AdminController {
   listAuditLogs() {
     return this.admin.listAuditLogs();
   }
+
+  @Get('sms-usage')
+  @Header('Cache-Control', 'private, no-store')
+  getSmsUsage() {
+    return this.admin.getSmsUsage();
+  }
 }

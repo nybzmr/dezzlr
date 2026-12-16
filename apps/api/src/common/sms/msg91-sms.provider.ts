@@ -3,12 +3,10 @@ import { AppConfig } from '../../config/env';
 import { Errors } from '../errors';
 import { APP_CONFIG, DatabaseService } from '../../database/database.service';
 import { ObservabilityService } from '../../modules/observability/observability.service';
+import { smsDay, smsUsage, SMS_LIMIT, SMS_WARNING } from './daily-usage';
 import { SmsProvider } from './sms-provider.interface';
 
 const MSG91_FLOW_URL = 'https://control.msg91.com/api/v5/flow';
-
-const DAILY_REQUEST_LIMIT = 200;
-const IST_OFFSET_MS = 330 * 60_000;
 
 /**
  * MSG91 Flow / OTP HTTP API provider.
@@ -41,21 +39,49 @@ export class Msg91Provider implements SmsProvider {
     this.inFlight.add(mobiles);
     try {
       // Commit before the network call. A timeout can still be billable.
-      const day = new Date(Date.now() + IST_OFFSET_MS).toISOString().slice(0, 10);
+      const day = smsDay();
       await this.db.execute('INSERT IGNORE INTO sms_daily_usage (ist_day) VALUES (?)', [day]);
+      // LAST_INSERT_ID(expr) returns this increment in the UPDATE result packet.
+      // Only one caller can own each threshold, even across concurrent API processes.
       const result = await this.db.execute(
-        'UPDATE sms_daily_usage SET requests = requests + 1 WHERE ist_day = ? AND requests < ?',
-        [day, DAILY_REQUEST_LIMIT],
+        'UPDATE sms_daily_usage SET requests = LAST_INSERT_ID(requests + 1) WHERE ist_day = ? AND requests < ?',
+        [day, SMS_LIMIT],
       );
       if (result.affectedRows !== 1) {
         this.obs?.inc('dezzlr_sms_limit_reached_total');
         throw Errors.tooManyRequests('SMS_DAILY_LIMIT', 'SMS requests resume at midnight IST');
       }
       this.obs?.inc('dezzlr_sms_dispatch_total');
+      if (result.insertId === SMS_WARNING || result.insertId === SMS_LIMIT) {
+        void this.notifyUsage(day, result.insertId);
+      }
       await this.dispatch(mobiles, code, authKey, templateId, senderId);
       this.obs?.inc('dezzlr_sms_accepted_total');
     } finally {
       this.inFlight.delete(mobiles);
+    }
+  }
+
+  private async notifyUsage(day: string, requests: number) {
+    const destination = this.config.SMS_ALERT_WEBHOOK_URL;
+    if (!destination) return;
+    try {
+      const url = new URL(destination);
+      if (url.protocol !== 'https:') throw new Error('HTTPS required');
+      const response = await fetch(url.href, {
+        method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(5_000),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event: 'sms_daily_usage', ...smsUsage(day, requests) }),
+      });
+      await response.body?.cancel();
+      if (!response.ok) throw new Error('Alert was not accepted');
+      this.obs?.inc('dezzlr_sms_alert_sent_total');
+    } catch {
+      // No retries. A timeout can follow a successful delivery.
+      this.obs?.inc('dezzlr_sms_alert_failed_total');
+      this.obs?.log('warn', 'sms_alert_webhook_failed');
     }
   }
 

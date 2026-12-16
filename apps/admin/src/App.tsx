@@ -1,3 +1,4 @@
+import { SmsUsage } from './SmsUsage';
 import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
@@ -599,6 +600,7 @@ function AdminShell() {
         </header>
 
         <main className="mx-auto max-w-[1480px] space-y-5 p-4 lg:px-8 lg:py-6">
+          <SmsUsage />
           {msg && (
             <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-950">
               <CheckCircle2 className="h-4 w-4 shrink-0 text-[#0B5D3B]" />

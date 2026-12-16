@@ -199,3 +199,25 @@ describe('SMS Provider & OTP Hardening Unit Tests', () => {
     await expect(prodProvider.sendOtp('+919876543210', '123456')).rejects.toThrow(/production/);
   });
 });
+
+it('does not wait for an alert receiver or send to an insecure destination', async () => {
+  const transport = jest.spyOn(globalThis, 'fetch').mockImplementation(async target =>
+    String(target).includes('alerts.example.invalid') ? new Promise<Response>(() => {})
+      : Response.json({ type: 'success' }));
+  try {
+    for (const url of [undefined, 'http://alerts.example.invalid', 'https://alerts.example.invalid']) {
+      const settings = { ...getAppConfig(true), SMS_AUTH_KEY: 'fixture', SMS_TEMPLATE_ID: 'fixture',
+        SMS_SENDER_ID: 'fixture', SMS_ALERT_WEBHOOK_URL: url };
+      const provider = new Msg91Provider(settings, {
+        execute: jest.fn().mockResolvedValue({ affectedRows: 1, insertId: 150 }),
+      } as unknown as DatabaseService);
+      await provider.sendOtp('+919000000000', '000000');
+    }
+    const hooks = transport.mock.calls.filter(([target]) => String(target).includes('alerts.example.invalid'));
+    expect(hooks).toHaveLength(1);
+    expect(String(hooks[0]![0])).toMatch(/^https:/);
+    expect(hooks[0]![1]).toMatchObject({ method: 'POST', redirect: 'error', signal: expect.anything() });
+  } finally {
+    transport.mockRestore();
+  }
+});

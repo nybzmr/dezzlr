@@ -5811,6 +5811,69 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     }
   });
 
+  it('reports daily SMS thresholds on the admin dashboard and attempts each webhook once', async () => {
+    const url = 'https://alerts.example.invalid/sms';
+    const settings = {
+      ...config, SMS_ALERT_WEBHOOK_URL: url, SMS_AUTH_KEY: 'fixture',
+      SMS_TEMPLATE_ID: 'fixture', SMS_SENDER_ID: 'fixture',
+    };
+    const obs = new ObservabilityService();
+    const providers = [new Msg91Provider(settings, db, obs), new Msg91Provider(settings, db, obs)];
+    const day = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+    const next = new Date(Date.parse(day) + 86400000).toISOString().slice(0, 10);
+    const alerts: unknown[] = [];
+    const transport = jest.spyOn(global, 'fetch').mockImplementation(async (target, options) => {
+      if (String(target) === url) {
+        alerts.push(JSON.parse(String(options?.body)));
+        return new Response(null, { status: alerts.length === 1 ? 503 : 204 });
+      }
+      return Response.json({ type: 'success' });
+    });
+    const check = async (requests: number, severity: string) => {
+      const res = await request(app.getHttpServer()).get(`${prefix}/admin/sms-usage`)
+        .set('Authorization', `Bearer ${adminToken}`).expect(200);
+      expect(res.body).toEqual({
+        requests, severity, limit: 200, istDay: day, resetsAt: next + 'T00:00:00+05:30',
+      });
+    };
+    const batch = (size: number) => Promise.allSettled(Array.from({ length: size }, (_, i) =>
+      providers[i % 2]!.sendOtp('+9192' + String(i).padStart(8, '0'), '000000')));
+    try {
+      await check(0, 'normal');
+      await db.execute('INSERT INTO sms_daily_usage (ist_day, requests) VALUES (?, 149)', [day]);
+      await check(149, 'normal');
+      expect((await batch(1))[0]?.status).toBe('fulfilled');
+      await check(150, 'warning');
+      expect((await batch(49)).every(r => r.status === 'fulfilled')).toBe(true);
+      await check(199, 'warning');
+      expect((await batch(6)).filter(r => r.status === 'fulfilled')).toHaveLength(1);
+      await check(200, 'critical');
+      await check(200, 'critical');
+      expect(alerts).toEqual([150, 200].map(requests => ({
+        event: 'sms_daily_usage', istDay: day, requests, limit: 200,
+        severity: requests === 150 ? 'warning' : 'critical', resetsAt: next + 'T00:00:00+05:30',
+      })));
+      expect(obs.renderPrometheus()).toContain('dezzlr_sms_alert_failed_total 1');
+      expect(obs.renderPrometheus()).toContain('dezzlr_sms_alert_sent_total 1');
+
+      // The new IST day owns a separate pair of thresholds. Cross both concurrently.
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.parse(next + 'T00:00:00+05:30'));
+      try {
+        await db.execute('INSERT INTO sms_daily_usage (ist_day, requests) VALUES (?, 148)', [next]);
+        expect((await batch(55)).filter(r => r.status === 'fulfilled')).toHaveLength(52);
+        expect(alerts).toHaveLength(4);
+        expect(alerts.slice(2)).toEqual(expect.arrayContaining([
+          expect.objectContaining({ istDay: next, requests: 150, severity: 'warning' }),
+          expect.objectContaining({ istDay: next, requests: 200, severity: 'critical' }),
+        ]));
+      } finally {
+        clock.mockRestore();
+      }
+    } finally {
+      transport.mockRestore();
+    }
+  });
+
   it('distinguishes missing Expo tickets, acceptance and receipt outcomes without re-sending', async () => {
     const customer = await registerCustomer('expo-receipts');
     const obs = new ObservabilityService();
@@ -5919,6 +5982,6 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
         }
       }
     }
-    expect({ routes, allowed }).toEqual({ routes: 133, allowed: 225 });
+    expect({ routes, allowed }).toEqual({ routes: 134, allowed: 226 });
   });
 });

@@ -7,6 +7,7 @@ import { validateEnvObject } from '../apps/api/dist/config/env.js';
 
 const project = 'dezzlr-test-' + randomBytes(8).toString('hex');
 const env = { PATH: process.env.PATH, HOME: process.env.HOME,
+  SMS_ALERT_WEBHOOK_URL: 'https://alerts.example.invalid/sms',
   CUSTOMER_DOMAIN: 'shop.localhost', MERCHANT_DOMAIN: 'merchant.localhost',
   ADMIN_DOMAIN: 'admin.localhost', API_DOMAIN: 'api.localhost',
   CORS_ORIGINS: 'https://shop.localhost,https://merchant.localhost,https://admin.localhost',
@@ -33,7 +34,7 @@ test('Compose passes production validation and forwards optional keys', () => {
   const config = validateEnvObject(services.api.environment);
   assert.equal(config.EMAIL_PROVIDER, "disabled");
   assert.equal(config.SMS_PROVIDER, "msg91");
-  for (const key of ['OTP_HMAC_SECRET', 'METRICS_TOKEN']) assert.equal(config[key], env[key]);
+  for (const key of ['OTP_HMAC_SECRET', 'METRICS_TOKEN', 'SMS_ALERT_WEBHOOK_URL']) assert.equal(config[key], env[key]);
 });
 
 test('missing production credentials prevent startup', () => {

@@ -9,6 +9,7 @@ import {
   resolveOrderDisplayMeta,
   ReviewProfileRequestInput,
 } from '@dezzlr/shared';
+import { smsDay, smsUsage } from '../../common/sms/daily-usage';
 import { Errors } from '../../common/errors';
 import { PrivateStorageService } from '../../common/storage.service';
 import { DatabaseService } from '../../database/database.service';
@@ -44,6 +45,14 @@ export class AdminService {
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(PrivateStorageService) private readonly storage: PrivateStorageService,
   ) {}
+
+  async getSmsUsage() {
+    const day = smsDay();
+    const [usage] = await this.db.query<RowDataPacket[]>(
+      'SELECT requests FROM sms_daily_usage WHERE ist_day = ?', [day],
+    );
+    return smsUsage(day, Number(usage?.requests ?? 0));
+  }
 
   async getPlatformAnalytics() {
     const [

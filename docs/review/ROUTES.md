@@ -1,12 +1,13 @@
-# HTTP inventory at f2b9cd0
+# HTTP inventory · Phase 2
 
-133 distinct controller method and path pairs. Links point to the method decorators. Owner and Staff mean MERCHANT_OWNER and MERCHANT_STAFF. Signed in means any authenticated role. Public means no application session required. The scope column describes how the application associates records with actors. This static inventory does not certify isolation.
+134 distinct controller method and path pairs. Links point to the method decorators. Owner and Staff mean MERCHANT_OWNER and MERCHANT_STAFF. Signed in means any authenticated role. Public means no application session required. The scope column describes how the application associates records with actors. This static inventory does not certify isolation.
 
 The global guard is registered in `modules/auth/auth.module.ts:18–21`. Handler metadata overrides class defaults in `auth.guard.ts:26,80`. The default prefix and exceptions come from `config/env.ts:58` and `app.bootstrap.ts:120–139`. Express also serves GET /assets/* and development or staging Swagger UI at /docs with generated API documents. Framework-generated HEAD and OPTIONS responses are outside this controller count.
 
 | Verb | Default path | Role | Record scope or input | Controller |
 |---|---|---|---|---|
 | GET | `/api/v1/admin/analytics` | Admin | Platform-wide administrative action or query | [admin.controller:47](../../apps/api/src/modules/admin/admin.controller.ts#L47) |
+| GET | `/api/v1/admin/sms-usage` | Admin | Current IST day aggregate paid SMS count | [admin.controller:228](../../apps/api/src/modules/admin/admin.controller.ts#L228) |
 | GET | `/api/v1/admin/merchants` | Admin | Platform-wide administrative action or query | [admin.controller:52](../../apps/api/src/modules/admin/admin.controller.ts#L52) |
 | GET | `/api/v1/admin/profile-requests` | Admin | Platform-wide administrative action or query | [admin.controller:57](../../apps/api/src/modules/admin/admin.controller.ts#L57) |
 | POST | `/api/v1/admin/profile-requests/:id/review` | Admin | Platform-wide administrative action or query | [admin.controller:63](../../apps/api/src/modules/admin/admin.controller.ts#L63) |

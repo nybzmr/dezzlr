@@ -138,6 +138,7 @@ const envSchema = z
     RATE_LIMIT_USER_CHECKOUT_PER_MIN: z.coerce.number().int().min(1).max(500).default(10),
 
     SMS_PROVIDER: z.enum(['console', 'msg91']).default('console'),
+    SMS_ALERT_WEBHOOK_URL: z.string().trim().optional(),
     SMS_AUTH_KEY: z
       .string()
       .optional()
