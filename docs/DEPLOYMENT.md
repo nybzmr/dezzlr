@@ -16,7 +16,7 @@ docker compose --env-file .env.production up --build --wait --wait-timeout 180
 docker compose --env-file .env.production ps
 ```
 
-The API applies pending SQL files in filename order and records completed filenames in schema_migrations. List the release set with `ls apps/api/migrations/*.sql` (15 through 015 at Phase 1). Never seed production. Use a single migrator. If DDL fails, stop the rollout and inspect the actual schema before retrying. Partial files can commit changes.
+The API applies pending SQL files in filename order and records completed filenames in schema_migrations. List the release set with `ls apps/api/migrations/*.sql` (17 through 017 at Phase 2). Never seed production. Use a single migrator. If DDL fails, stop the rollout and inspect the actual schema before retrying. Partial files can commit changes.
 
 ## First admin and checks
 
@@ -30,6 +30,14 @@ unset ADMIN_EMAIL ADMIN_FULL_NAME ADMIN_PASSWORD
 Open each portal and fetch `/api/v1/config/public` on all four hosts. Check for Razorpay mode and disabled Google auth. This deployment uses existing email/password credentials with SMS verification and SMS recovery for eligible verified phones. Email OTP and Google sign-in are off. Some account screens still show unavailable options.
 
 Inside the API container, use `/health` for liveness and `/ready` for database readiness on port 3001. Send X-Metrics-Token to `/ready` and `/metrics` when METRICS_TOKEN is set. These probe endpoints are internal. Caddy proxies API paths and food illustrations. It serves Vite assets and SPA routes on the web origins.
+
+## SMS and push delivery
+
+Migration 016 adds `sms_daily_usage`. Phone verification, password reset and password change share **200 paid MSG91 requests per IST calendar day**. The API reserves each request in MySQL before sending. Provider errors and timeouts consume a slot. After 200, legitimate requests also receive HTTP 429 until midnight IST (18:30 UTC). Console previews are excluded. Keep the host clock synchronized. The limit covers this installation's requests, with no guarantee about message segments, external sends or rupee charges.
+
+The migration cannot reconstruct earlier sends. For an existing installation, stop old writers and switch over before the first paid send of a new IST day. After a restore, reconcile the current day's count with provider records before resuming sends. Check `SELECT ist_day, requests FROM sms_daily_usage ORDER BY ist_day DESC LIMIT 2` for durable usage. Process counters `dezzlr_sms_dispatch_total`, `dezzlr_sms_accepted_total` and `dezzlr_sms_limit_reached_total` reset on restart.
+
+Migration 017 adds `CHECK_PUSH_RECEIPTS` to the job types. Deploy the API and worker together. New [Expo tickets](https://docs.expo.dev/push-notifications/sending-notifications/) with IDs get a receipt check after 15 minutes. Compare `dezzlr_push_tickets_total` and `dezzlr_push_receipts_total` by outcome. Investigate unknown results, failed jobs and any increase in `dezzlr_push_untracked_total` (receipt scheduling failed). A successful receipt confirms handoff only. Avoid resending solely because a receipt is missing.
 
 ## Persistence and upgrades
 
