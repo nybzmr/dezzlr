@@ -1,3 +1,4 @@
+import { CANCELLATION_POLICY, MISSED_PICKUP_POLICY, PAYMENT_EXCEPTIONS } from '@dezzlr/shared';
 import { ArrowLeft, FileText, ShieldCheck } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAuthCart } from '../context/AuthCartContext';
@@ -135,6 +136,9 @@ export function TermsConditionsPage() {
         <p>
           Customers pay the listed food price together with any applicable platform fee and taxes online at checkout. Once confirmed, stores cannot request extra payment at the pickup counter for items covered by your receipt.
         </p>
+        <p>{CANCELLATION_POLICY}</p>
+        <p>{MISSED_PICKUP_POLICY}</p>
+        <p>{PAYMENT_EXCEPTIONS}</p>
       </section>
 
       <section className="space-y-2">
@@ -159,9 +163,6 @@ export function TermsConditionsPage() {
 }
 
 export function RefundPolicyPage() {
-  const { publicConfig } = useAuthCart();
-  const policies = publicConfig?.policies;
-
   return (
     <PolicyShell
       title="Cancellation and Refund Policy"
@@ -172,14 +173,8 @@ export function RefundPolicyPage() {
           1. Customer Cancellations
         </h2>
         <p>
-          {policies?.cancellationPolicyText ??
-            'Cancel at least 30 minutes before pickup start for a full refund (food + platform fee). Later cancellations go to the seller-decision flow. Merchant cancellations or food-safety blocks always receive a full refund including the platform fee.'}
+          {CANCELLATION_POLICY}
         </p>
-        {policies && (
-          <p className="text-xs text-stone-600">
-            Standard early-cancellation cutoff: {policies.cancellationRefundCutoffMinutes} minutes before pickup window start.
-          </p>
-        )}
       </section>
 
       <section className="space-y-2">
@@ -187,8 +182,7 @@ export function RefundPolicyPage() {
           2. Missed Pickups (No-Shows)
         </h2>
         <p>
-          {policies?.noShowPolicyText ??
-            'If you do not collect within the pickup window, the merchant has 12 hours to mark the order resold (food amount refunded; platform fee kept) or unsold (merchant keeps the food amount). If no decision is made in time, the food amount is refunded automatically.'}
+          {MISSED_PICKUP_POLICY}
         </p>
       </section>
 
@@ -206,8 +200,9 @@ export function RefundPolicyPage() {
           4. Order Disputes
         </h2>
         <p>
-          If a store was closed during your confirmed slot, you arrived on time and were unable to collect, or received an incorrect order, you may raise a dispute from your Orders page within the dispute window for admin review.
+          Report a closed store or an unsuccessful pickup within 24 hours of the missed pickup. Report wrong or unsafe food within 24 hours of collection. Open the order and select the dispute option. If the dispute is decided in your favour, we refund the full payment including the platform fee.
         </p>
+        <p>{PAYMENT_EXCEPTIONS}</p>
       </section>
     </PolicyShell>
   );

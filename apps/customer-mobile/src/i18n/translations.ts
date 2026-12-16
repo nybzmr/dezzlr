@@ -30,8 +30,8 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     feeShort: 'Fee',
 
     // Policy Notice
-    policyLine1: 'Missed pickup: the store decides whether to refund the food price.',
-    policyLine2: 'The platform fee is never refunded for missed pickups.',
+    policyLine1: 'No cancellation after payment',
+    policyLine2: 'You can release an unpaid hold. Missed pickups are not refunded. The store receives the food price.',
     viewFullPolicy: 'View full cancellation & no-show policy',
     fullPolicyTitle: 'Cancellation & No-Show Policy',
     cancellationPolicyHeading: 'Cancellation Policy',
@@ -48,7 +48,7 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     paymentNotCompletedUntil: 'Payment not completed, you can retry until',
     paymentConfirmedMessage: 'Payment confirmed! Your pickup QR ticket is ready.',
     holdExpiredMessage: 'Reservation hold expired before payment was completed.',
-    cancelHold: 'Cancel Reservation',
+    cancelHold: 'Release unpaid hold',
 
     // Confirmed QR Ticket
     pickupTicket: 'Single-Use Pickup Ticket',
@@ -66,20 +66,13 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     status_CANCELLED: 'Cancelled',
     status_MERCHANT_CANCELLED: 'Cancelled by store',
     status_FOOD_SAFETY_BLOCKED: 'Safety refund',
-    status_NO_SHOW: 'Missed pickup',
-    status_NO_SHOW_FORFEITED: 'No-show forfeited',
+    status_NO_SHOW_FORFEITED: 'Missed pickup',
     status_REFUND_REQUIRED: 'Refund processing',
     status_REFUNDED: 'Refunded',
 
     // Money & Status Explanations
-    noShowPendingTitle: 'Missed pickup — store decision pending',
-    noShowDeadlineLabel: 'Store decision deadline',
-    noShowPendingNote:
-      'The store decides whether to refund your food price. Platform fee is not refunded for missed pickups.',
-    lateCancelPendingTitle: 'Late cancellation — store decision pending',
-    noShowForfeitedTitle: 'Store kept the food payment',
-    noShowForfeitedDetail:
-      'The store marked this order unsold. Food payment was kept by the store and the platform fee was retained.',
+    noShowForfeitedTitle: 'Pickup missed',
+    noShowForfeitedDetail: 'The store receives the food price. Missed pickups are not refunded. If the store was closed or you could not collect on time due to a store issue, report it within 24 hours.',
     refundedLabel: 'Refunded',
     ofPaidLabel: 'of',
     platformFeeRetained: 'Platform fee retained',
@@ -102,6 +95,7 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     disputeStatus_RESOLVED_MERCHANT: 'Resolved for store',
     disputeKind_I_WAS_THERE: 'I was at the store on time',
     disputeKind_STORE_CLOSED: 'Store was closed',
+    disputeKind_UNSAFE_FOOD: 'Unsafe food',
     disputeKind_WRONG_FOOD: 'Wrong or missing food',
     disputeKind_OTHER: 'Other issue',
     disputeResolutionLabel: 'Resolution',
@@ -138,7 +132,7 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
       'Your account has been anonymised and all active sessions have been signed out.',
     deleteAccountBlockedTitle: 'Cannot Delete Account Yet',
     deleteAccountBlocked409:
-      'You still have an active unpaid hold, confirmed pickup, pending no-show decision, or open dispute. Please complete or resolve those orders first.',
+      'You still have an active unpaid hold, confirmed pickup, or open dispute. Please complete or resolve those orders first.',
     language: 'Language',
 
     // Navigation
@@ -306,8 +300,8 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     feeShort: 'शुल्क',
 
     // Policy Notice
-    policyLine1: 'पिकअप छूटने पर: भोजन मूल्य रिफंड करना है या नहीं, यह स्टोर तय करेगा।',
-    policyLine2: 'छूटे हुए पिकअप पर प्लेटफ़ॉर्म शुल्क कभी रिफंड नहीं किया जाता।',
+    policyLine1: 'भुगतान के बाद ऑर्डर रद्द नहीं कर सकते',
+    policyLine2: 'बिना भुगतान वाला होल्ड छोड़ सकते हैं। पिकअप छूटने पर रिफंड नहीं मिलता और भोजन की राशि स्टोर को मिलती है।',
     viewFullPolicy: 'पूरी रद्दीकरण और नो-शो नीति देखें',
     fullPolicyTitle: 'रद्दीकरण और नो-शो नीति',
     cancellationPolicyHeading: 'रद्दीकरण नीति',
@@ -324,7 +318,7 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     paymentNotCompletedUntil: 'भुगतान पूरा नहीं हुआ, आप इस समय तक फिर प्रयास कर सकते हैं:',
     paymentConfirmedMessage: 'भुगतान की पुष्टि हो गई! आपका पिकअप QR टिकट तैयार है।',
     holdExpiredMessage: 'भुगतान पूरा होने से पहले आरक्षण होल्ड समाप्त हो गया।',
-    cancelHold: 'बुकिंग रद्द करें',
+    cancelHold: 'बिना भुगतान वाला होल्ड छोड़ें',
 
     // Confirmed QR Ticket
     pickupTicket: 'पिकअप क्यूआर टिकट',
@@ -342,20 +336,13 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     status_CANCELLED: 'रद्द',
     status_MERCHANT_CANCELLED: 'स्टोर द्वारा रद्द',
     status_FOOD_SAFETY_BLOCKED: 'सुरक्षा रिफंड',
-    status_NO_SHOW: 'पिकअप छूटा',
-    status_NO_SHOW_FORFEITED: 'भुगतान ज़ब्त',
+    status_NO_SHOW_FORFEITED: 'पिकअप छूटा',
     status_REFUND_REQUIRED: 'रिफंड प्रक्रिया में',
     status_REFUNDED: 'रिफंड पूर्ण',
 
     // Money & Status Explanations
-    noShowPendingTitle: 'पिकअप छूटा — स्टोर का निर्णय लंबित है',
-    noShowDeadlineLabel: 'निर्णय समय-सीमा',
-    noShowPendingNote:
-      'भोजन मूल्य रिफंड करना है या नहीं, यह स्टोर तय करेगा। छूटे हुए पिकअप पर प्लेटफ़ॉर्म शुल्क रिफंड नहीं होता।',
-    lateCancelPendingTitle: 'देरी से रद्दीकरण — स्टोर का निर्णय लंबित है',
-    noShowForfeitedTitle: 'स्टोर ने भोजन का भुगतान रख लिया',
-    noShowForfeitedDetail:
-      'स्टोर ने इस ऑर्डर को अनसोल्ड चिह्नित किया। भोजन राशि स्टोर के पास रही और प्लेटफ़ॉर्म शुल्क रखा गया।',
+    noShowForfeitedTitle: 'पिकअप छूटा',
+    noShowForfeitedDetail: 'भोजन की राशि स्टोर को मिलती है। पिकअप छूटने पर रिफंड नहीं मिलता। अगर स्टोर बंद था या उसकी वजह से पिकअप नहीं हुआ, तो 24 घंटे में शिकायत करें।',
     refundedLabel: 'रिफंड राशि',
     ofPaidLabel: 'कुल भुगतान',
     platformFeeRetained: 'प्लेटफ़ॉर्म शुल्क रखा गया',
@@ -378,6 +365,7 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     disputeStatus_RESOLVED_MERCHANT: 'स्टोर के पक्ष में सुलझाया गया',
     disputeKind_I_WAS_THERE: 'मैं समय पर स्टोर पर मौजूद था',
     disputeKind_STORE_CLOSED: 'स्टोर बंद था',
+    disputeKind_UNSAFE_FOOD: 'असुरक्षित भोजन',
     disputeKind_WRONG_FOOD: 'गलत या अधूरा भोजन',
     disputeKind_OTHER: 'अन्य समस्या',
     disputeResolutionLabel: 'निर्णय',
@@ -414,7 +402,7 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
       'आपका खाता गुमनाम कर दिया गया है और सभी सत्र समाप्त हो गए हैं।',
     deleteAccountBlockedTitle: 'खाता अभी नहीं हटाया जा सकता',
     deleteAccountBlocked409:
-      'आपके पास अभी भी कोई सक्रिय होल्ड, पुष्ट पिकअप, लंबित नो-शो निर्णय या खुला विवाद है। कृपया पहले उन्हें पूरा या हल करें।',
+      'आपके पास अभी भी कोई सक्रिय होल्ड, पुष्ट पिकअप, या खुला विवाद है। कृपया पहले उन्हें पूरा या हल करें।',
     language: 'भाषा',
 
     // Discovery & Location

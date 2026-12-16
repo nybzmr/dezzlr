@@ -25,6 +25,7 @@ import {
 } from '@dezzlr/shared-ui';
 import { Link, useNavigate } from 'react-router-dom';
 import { PhoneVerificationGate } from '../components/PhoneVerificationGate';
+import { t } from '../lib/translations';
 import { PolicyNotice } from '../components/PolicyNotice';
 import { PricingBreakdown } from '../components/PricingBreakdown';
 import { useAuthCart } from '../context/AuthCartContext';
@@ -266,7 +267,7 @@ export function CheckoutPage() {
                 Sign in or create an account to confirm this reservation and receive your pickup QR code.
               </div>
             )}
-
+            <p className="text-sm font-bold text-stone-900">{t(locale, 'policyLine1')}</p>
             <AsyncButton
               type="button"
               busy={reserving}

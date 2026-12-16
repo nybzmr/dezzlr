@@ -1,3 +1,4 @@
+import { CANCELLATION_POLICY, MISSED_PICKUP_POLICY, PAYMENT_EXCEPTIONS } from '@dezzlr/shared';
 import { useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -16,13 +17,8 @@ export function PolicyNotice({
 }) {
   const [open, setOpen] = useState(false);
 
-  const cancellationText =
-    publicConfig?.policies?.cancellationPolicyText ??
-    fallbackPolicyText ??
-    'Cancel before the pickup cutoff for a full refund. Late cancellations follow the store decision flow.';
-  const noShowText =
-    publicConfig?.policies?.noShowPolicyText ??
-    'If you miss pickup, the store decides whether to refund the food price. The platform fee is never refunded for missed pickups.';
+  const cancellationText = publicConfig?.policies?.cancellationPolicyText ?? fallbackPolicyText ?? CANCELLATION_POLICY;
+  const noShowText = publicConfig?.policies?.noShowPolicyText ?? MISSED_PICKUP_POLICY;
 
   return (
     <>
@@ -54,6 +50,7 @@ export function PolicyNotice({
                   {t(locale, 'noShowPolicyHeading')}
                 </Text>
                 <Text style={styles.bodyText}>{noShowText}</Text>
+                <Text style={styles.bodyText}>{PAYMENT_EXCEPTIONS}</Text>
 
                 {publicConfig?.grievanceOfficer ? (
                   <View style={styles.grievanceBox}>

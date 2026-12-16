@@ -1,3 +1,4 @@
+import { CANCELLATION_POLICY, MISSED_PICKUP_POLICY, PAYMENT_EXCEPTIONS } from '@dezzlr/shared';
 import { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
@@ -86,10 +87,8 @@ export function InboxSupportPage() {
       a: 'Every listing and order clearly displays its pickup slot window (e.g. Today, 7:00 PM – 10:00 PM). Once payment is confirmed, your single-use QR ticket and 6-character code stay ready in Orders.',
     },
     {
-      q: 'What happens if I cancel early or miss my pickup window?',
-      a:
-        publicConfig?.policies?.cancellationPolicyText ??
-        'Cancel before the store cutoff window for a refund. For missed pickups (No-Show), the store decides whether to refund the food amount while the platform fee is retained.',
+      q: 'Can I cancel or get a refund if I miss pickup?',
+      a: [CANCELLATION_POLICY, MISSED_PICKUP_POLICY, PAYMENT_EXCEPTIONS].join(' '),
     },
     {
       q: 'How are bakery freshness and food safety checked?',

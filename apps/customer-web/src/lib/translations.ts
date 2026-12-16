@@ -114,8 +114,8 @@ export const TRANSLATIONS = {
     prepaidFeedTag: 'Prepay online',
 
     // Policy Notice
-    policyLine1: 'Missed pickup: the store decides whether to refund the food price.',
-    policyLine2: 'The platform fee is never refunded for missed pickups.',
+    policyLine1: 'No cancellation after payment',
+    policyLine2: 'You can release an unpaid hold. Missed pickups are not refunded. The store receives the food price.',
     viewFullPolicy: 'View full cancellation & no-show policy',
     fullPolicyTitle: 'Cancellation & No-Show Policy',
     cancellationPolicyHeading: 'Cancellation Policy',
@@ -157,7 +157,7 @@ export const TRANSLATIONS = {
     noPastOrders: 'No past orders yet',
     receiptPrefix: 'Receipt',
     holdLabel: 'Hold',
-    cancelHold: 'Cancel Hold',
+    cancelHold: 'Release unpaid hold',
     payNowButton: 'Pay Now',
     retryPaymentButton: 'Retry Payment',
     initiatingPayment: 'Opening Checkout...',
@@ -166,12 +166,7 @@ export const TRANSLATIONS = {
     paymentModalClosed: 'Payment not completed, you can retry until',
     holdExpiredMessage: 'Reservation hold expired before payment was completed.',
     paymentVerifyFailed: 'Could not verify payment automatically. Please wait or retry.',
-    cancelledBeforeCutoff:
-      'Reservation cancelled before cutoff; full refund queued.',
-    cancelledLateDecisionPending:
-      'Reservation cancelled inside cutoff; store decision on food refund is pending.',
-    cancelledHoldReleased:
-      'Reservation cancelled and held stock returned to store.',
+    cancelledHoldReleased: 'Unpaid hold released.',
 
     // Confirmed QR Ticket
     pickupTicketTitle: 'Single-Use Pickup Ticket',
@@ -179,7 +174,6 @@ export const TRANSLATIONS = {
     pickupWindowEnded: 'Pickup window ended',
     copyQrToken: 'Copy QR Token',
     qrTokenCopied: 'QR Token Copied!',
-    cancelOrder: 'Cancel',
 
     // Status Badges
     status_RESERVED: 'Payment pending',
@@ -191,25 +185,18 @@ export const TRANSLATIONS = {
     status_CANCELLED: 'Cancelled by you',
     status_MERCHANT_CANCELLED: 'Cancelled by partner',
     status_FOOD_SAFETY_BLOCKED: 'Food safety stop',
-    status_NO_SHOW: 'Missed pickup · Action needed',
     status_NO_SHOW_FORFEITED: 'Missed pickup · Forfeited',
     status_REFUND_REQUIRED: 'Refunding',
     status_REFUNDED: 'Refunded',
 
     // Status & Money Explanations
-    noShowPendingTitle: 'Missed pickup — store decision pending',
-    noShowDeadlineLabel: 'Store decision deadline',
-    noShowPendingNote:
-      'The store decides whether to refund your food price. Platform fee is not refunded for missed pickups.',
-    noShowForfeitedTitle: 'Store kept the food payment',
-    noShowForfeitedDetail:
-      'The store marked this order unsold. Food payment was kept by the store and the platform fee was retained.',
+    noShowForfeitedTitle: 'Pickup missed',
+    noShowForfeitedDetail: 'The store receives the food price. Missed pickups are not refunded. If the store was closed or you could not collect on time due to a store issue, report it within 24 hours.',
     refundedLabel: 'Refunded',
     ofPaidLabel: 'of',
     platformFeeRetained: 'Platform fee retained',
     refundProcessingMessage:
       'Your refund is queued and will be credited automatically.',
-    lateCancelPendingTitle: 'Late cancellation — store decision pending',
     collectedLabel: 'Collected',
 
     // Disputes
@@ -228,6 +215,7 @@ export const TRANSLATIONS = {
     disputeStatus_RESOLVED_MERCHANT: 'Resolved for store',
     disputeKind_I_WAS_THERE: 'I was at the store on time',
     disputeKind_STORE_CLOSED: 'Store was closed',
+    disputeKind_UNSAFE_FOOD: 'Unsafe food',
     disputeKind_WRONG_FOOD: 'Wrong or missing food',
     disputeKind_OTHER: 'Other issue',
     disputeResolutionLabel: 'Resolution',
@@ -245,7 +233,7 @@ export const TRANSLATIONS = {
     reserveFailedFallback: 'Could not complete reservation. Stock may have changed.',
     loadOrdersFailed: 'Failed to load reservations',
     paymentInitFailed: 'Payment initiation failed',
-    cancelFailed: 'Could not cancel reservation',
+    cancelFailed: 'Could not release the hold',
     otpSendFailed: 'Could not send OTP',
     otpVerifyFailed: 'OTP verification failed',
     disputeSubmitFailed: 'Could not submit report',
@@ -363,8 +351,8 @@ export const TRANSLATIONS = {
     prepaidFeedTag: 'ऑनलाइन भुगतान',
 
     // Policy Notice
-    policyLine1: 'पिकअप छूटने पर: भोजन मूल्य रिफंड करना है या नहीं, यह स्टोर तय करेगा।',
-    policyLine2: 'छूटे हुए पिकअप पर प्लेटफ़ॉर्म शुल्क कभी रिफंड नहीं किया जाता।',
+    policyLine1: 'भुगतान के बाद ऑर्डर रद्द नहीं कर सकते',
+    policyLine2: 'बिना भुगतान वाला होल्ड छोड़ सकते हैं। पिकअप छूटने पर रिफंड नहीं मिलता और भोजन की राशि स्टोर को मिलती है।',
     viewFullPolicy: 'पूरी रद्दीकरण और नो-शो नीति देखें',
     fullPolicyTitle: 'रद्दीकरण और नो-शो नीति',
     cancellationPolicyHeading: 'रद्दीकरण नीति',
@@ -406,7 +394,7 @@ export const TRANSLATIONS = {
     noPastOrders: 'अभी कोई पिछला ऑर्डर नहीं है',
     receiptPrefix: 'रसीद',
     holdLabel: 'होल्ड',
-    cancelHold: 'होल्ड रद्द करें',
+    cancelHold: 'बिना भुगतान वाला होल्ड छोड़ें',
     payNowButton: 'अभी भुगतान करें',
     retryPaymentButton: 'भुगतान फिर से करें',
     initiatingPayment: 'चेकआउट खुल रहा है...',
@@ -415,10 +403,7 @@ export const TRANSLATIONS = {
     paymentModalClosed: 'भुगतान पूरा नहीं हुआ, आप इस समय तक फिर प्रयास कर सकते हैं:',
     holdExpiredMessage: 'भुगतान पूरा होने से पहले आरक्षण होल्ड समाप्त हो गया।',
     paymentVerifyFailed: 'भुगतान स्वतः सत्यापित नहीं हो सका। कृपया प्रतीक्षा करें या पुनः प्रयास करें।',
-    cancelledBeforeCutoff: 'समय-सीमा से पहले आरक्षण रद्द; पूरा रिफंड कतार में है।',
-    cancelledLateDecisionPending:
-      'समय-सीमा के बाद रद्द; भोजन रिफंड पर स्टोर का निर्णय लंबित है।',
-    cancelledHoldReleased: 'आरक्षण रद्द किया गया और स्टॉक स्टोर को लौटाया गया।',
+    cancelledHoldReleased: 'होल्ड छोड़ दिया गया है।',
 
     // Confirmed QR Ticket
     pickupTicketTitle: 'सिंगल-यूज़ पिकअप टिकट',
@@ -426,7 +411,6 @@ export const TRANSLATIONS = {
     pickupWindowEnded: 'पिकअप विंडो समाप्त हो गई',
     copyQrToken: 'QR टोकन कॉपी करें',
     qrTokenCopied: 'QR टोकन कॉपी हो गया!',
-    cancelOrder: 'रद्द करें',
 
     // Status Badges
     status_RESERVED: 'भुगतान लंबित',
@@ -438,25 +422,18 @@ export const TRANSLATIONS = {
     status_CANCELLED: 'ग्राहक द्वारा रद्द',
     status_MERCHANT_CANCELLED: 'पार्टनर द्वारा रद्द',
     status_FOOD_SAFETY_BLOCKED: 'सुरक्षा रोक',
-    status_NO_SHOW: 'पिकअप छूटा · निर्णय लंबित',
-    status_NO_SHOW_FORFEITED: 'पिकअप छूटा · ज़ब्त',
+    status_NO_SHOW_FORFEITED: 'पिकअप छूटा',
     status_REFUND_REQUIRED: 'रिफंड प्रक्रिया में',
     status_REFUNDED: 'रिफंड पूर्ण',
 
     // Status & Money Explanations
-    noShowPendingTitle: 'पिकअप छूटा — स्टोर का निर्णय लंबित है',
-    noShowDeadlineLabel: 'निर्णय समय-सीमा',
-    noShowPendingNote:
-      'भोजन मूल्य रिफंड करना है या नहीं, यह स्टोर तय करेगा। छूटे हुए पिकअप पर प्लेटफ़ॉर्म शुल्क रिफंड नहीं होता।',
-    noShowForfeitedTitle: 'स्टोर ने भोजन का भुगतान रख लिया',
-    noShowForfeitedDetail:
-      'स्टोर ने इस ऑर्डर को अनसोल्ड चिह्नित किया। भोजन राशि स्टोर के पास रही और प्लेटफ़ॉर्म शुल्क रखा गया।',
+    noShowForfeitedTitle: 'पिकअप छूटा',
+    noShowForfeitedDetail: 'भोजन की राशि स्टोर को मिलती है। पिकअप छूटने पर रिफंड नहीं मिलता। अगर स्टोर बंद था या उसकी वजह से पिकअप नहीं हुआ, तो 24 घंटे में शिकायत करें।',
     refundedLabel: 'रिफंड राशि',
     ofPaidLabel: 'कुल भुगतान',
     platformFeeRetained: 'प्लेटफ़ॉर्म शुल्क रखा गया',
     refundProcessingMessage:
       'आपका रिफंड कतार में है और स्वचालित रूप से जमा किया जाएगा।',
-    lateCancelPendingTitle: 'देरी से रद्दीकरण — स्टोर का निर्णय लंबित है',
     collectedLabel: 'पिकअप पूर्ण',
 
     // Disputes
@@ -475,6 +452,7 @@ export const TRANSLATIONS = {
     disputeStatus_RESOLVED_MERCHANT: 'स्टोर के पक्ष में सुलझाया गया',
     disputeKind_I_WAS_THERE: 'मैं समय पर स्टोर पर मौजूद था',
     disputeKind_STORE_CLOSED: 'स्टोर बंद था',
+    disputeKind_UNSAFE_FOOD: 'असुरक्षित भोजन',
     disputeKind_WRONG_FOOD: 'गलत या अधूरा भोजन',
     disputeKind_OTHER: 'अन्य समस्या',
     disputeResolutionLabel: 'निर्णय',
@@ -492,7 +470,7 @@ export const TRANSLATIONS = {
     reserveFailedFallback: 'आरक्षण पूरा नहीं हो सका। स्टॉक बदल गया हो सकता है।',
     loadOrdersFailed: 'आरक्षण लोड करने में विफल',
     paymentInitFailed: 'भुगतान शुरू करने में विफल',
-    cancelFailed: 'आरक्षण रद्द नहीं हो सका',
+    cancelFailed: 'होल्ड नहीं छोड़ा जा सका',
     otpSendFailed: 'OTP भेजा नहीं जा सका',
     otpVerifyFailed: 'OTP सत्यापन विफल रहा',
     disputeSubmitFailed: 'रिपोर्ट जमा नहीं हो सकी',

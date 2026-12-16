@@ -316,8 +316,8 @@ export default function OrderDetailScreen() {
     },
     onError: (err) => {
       Alert.alert(
-        'Cancellation failed',
-        err instanceof MobileApiError ? err.message : 'Cannot cancel reservation',
+        'Could not release hold',
+        err instanceof MobileApiError ? err.message : 'Please try again.',
       );
     },
   });
@@ -371,8 +371,6 @@ export default function OrderDetailScreen() {
   const isUnpaidHold = ['FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING'].includes(
     order.status,
   );
-  const isLateCancelPending =
-    order.status === 'CANCELLED' && order.noShow?.decision === 'PENDING';
   const showRefundBox =
     order.status === 'REFUNDED' ||
     (money.refundedPaise > 0 &&
@@ -384,7 +382,6 @@ export default function OrderDetailScreen() {
     showRefundBox ||
     order.status === 'CONFIRMED' ||
     order.status === 'COLLECTED' ||
-    order.status === 'NO_SHOW' ||
     order.status === 'NO_SHOW_FORFEITED' ||
     order.status === 'REFUND_REQUIRED' ||
     order.reservationFeePaymentStatus === 'PAID';
@@ -586,32 +583,9 @@ export default function OrderDetailScreen() {
           <Text style={styles.prepaidBanner}>
             {t(locale, 'prepaidOnlineSummary')}
           </Text>
-          <Pressable
-            onPress={() => setCancelConfirmOpen(true)}
-            style={styles.cancelLink}
-          >
-            <Text style={styles.cancelLinkText}>{t(locale, 'cancelHold')}</Text>
-          </Pressable>
         </View>
       ) : null}
 
-      {/* NO_SHOW / Late Cancel Pending */}
-      {order.status === 'NO_SHOW' || isLateCancelPending ? (
-        <View style={styles.noShowPendingCard}>
-          <Text style={styles.noShowPendingTitle}>
-            {order.status === 'NO_SHOW'
-              ? t(locale, 'noShowPendingTitle')
-              : t(locale, 'lateCancelPendingTitle')}
-          </Text>
-          {order.noShow?.deadlineAt ? (
-            <Text style={styles.noShowDeadline}>
-              {t(locale, 'noShowDeadlineLabel')}:{' '}
-              {formatDateTime(order.noShow.deadlineAt)}
-            </Text>
-          ) : null}
-          <Text style={styles.noShowNote}>{t(locale, 'noShowPendingNote')}</Text>
-        </View>
-      ) : null}
 
       {/* NO_SHOW_FORFEITED */}
       {order.status === 'NO_SHOW_FORFEITED' ? (
@@ -764,18 +738,10 @@ export default function OrderDetailScreen() {
       />
 
       <ConfirmDialog
-        visible={cancelConfirmOpen}
-        title={
-          order.status === 'CONFIRMED'
-            ? 'Cancel reservation?'
-            : 'Release reservation hold?'
-        }
-        message={
-          order.status === 'CONFIRMED'
-            ? `Cancel order ${order.orderNumber} from ${order.businessName}?`
-            : `Release unpaid hold ${order.orderNumber}?`
-        }
-        confirmLabel={t(locale, 'cancelOrder')}
+        visible={isUnpaidHold && cancelConfirmOpen}
+        title={t(locale, 'cancelHold')}
+        message={`${t(locale, 'cancelHold')} · ${order.orderNumber}?`}
+        confirmLabel={t(locale, 'cancelHold')}
         cancelLabel={t(locale, 'cancel')}
         tone="danger"
         busy={cancelMutation.isPending}
@@ -901,17 +867,6 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     fontWeight: '800',
   },
-  noShowPendingCard: {
-    backgroundColor: '#fff7ed',
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: '#fed7aa',
-    gap: 4,
-  },
-  noShowPendingTitle: { fontSize: 14, fontWeight: '800', color: '#9a3412' },
-  noShowDeadline: { fontSize: 12, fontWeight: '700', color: '#7c2d12' },
-  noShowNote: { fontSize: 12, color: '#9a3412', lineHeight: 17 },
   forfeitedCard: {
     backgroundColor: '#fff1f2',
     borderRadius: 14,

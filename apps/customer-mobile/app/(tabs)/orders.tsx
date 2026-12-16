@@ -25,7 +25,6 @@ const ACTIVE_STATUSES = new Set([
   'RESERVED',
   'PAYMENT_PENDING',
   'CONFIRMED',
-  'NO_SHOW',
   'REFUND_REQUIRED',
 ]);
 
@@ -155,7 +154,7 @@ export default function OrdersTab() {
             (refundedPaise > 0 && item.status !== 'NO_SHOW_FORFEITED');
           const wasPaid =
             isRefunded ||
-            ['CONFIRMED', 'COLLECTED', 'NO_SHOW', 'NO_SHOW_FORFEITED', 'REFUND_REQUIRED'].includes(
+            ['CONFIRMED', 'COLLECTED', 'NO_SHOW_FORFEITED', 'REFUND_REQUIRED'].includes(
               item.status,
             );
 

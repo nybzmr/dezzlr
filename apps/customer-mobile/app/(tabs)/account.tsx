@@ -1,3 +1,4 @@
+import { CANCELLATION_POLICY, MISSED_PICKUP_POLICY, PAYMENT_EXCEPTIONS } from '@dezzlr/shared';
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -1200,13 +1201,14 @@ export default function YouAccountScreen() {
             <Text style={styles.modalTitle}>{t(locale, 'termsPrivacyRefunds')}</Text>
             <Text style={styles.rowTitle}>Cancellation Policy</Text>
             <Text style={styles.rowSub}>
-              {publicConfig?.policies?.cancellationPolicyText ??
-                'Cancel before cutoff for an automated refund.'}
+              {CANCELLATION_POLICY}
             </Text>
             <Text style={styles.rowTitle}>Missed Pickup (No-Show)</Text>
             <Text style={styles.rowSub}>
-              {publicConfig?.policies?.noShowPolicyText ??
-                'Stores decide whether to refund food price on missed pickups; platform fee is retained.'}
+              {MISSED_PICKUP_POLICY}
+            </Text>
+            <Text style={styles.rowSub}>
+              {PAYMENT_EXCEPTIONS}
             </Text>
             <Pressable onPress={() => setActiveModal(null)} style={styles.primaryBtn}>
               <Text style={styles.primaryBtnText}>{t(locale, 'close')}</Text>

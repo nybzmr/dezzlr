@@ -126,6 +126,7 @@ describe('OrdersPage UX', () => {
     expect(screen.queryByText(/pay food price via UPI\/cash/i)).toBeNull();
     expect(screen.getByText(/DZ-20261215-FDA3DA · Valid for this order only/)).toBeTruthy();
 
+    expect(screen.queryByRole('button', { name: /^(cancel( order| reservation)?|release.*hold)$/i })).toBeNull();
     // Receipt & breakdown starts collapsed
     expect(screen.queryByText('DZ-FEE-20261215-49F778')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /Receipt & breakdown/i }));
@@ -242,6 +243,9 @@ describe('OrdersPage UX', () => {
     await waitFor(() => {
       expect(screen.getByText('Total to pay now')).toBeTruthy();
     });
-    expect(screen.getByRole('button', { name: /Retry Payment · ₹180/i })).toBeTruthy();
+    const pay = screen.getByRole('button', { name: /Retry Payment · ₹180/i });
+    const notice = screen.getByText('No cancellation after payment');
+    expect(notice.compareDocumentPosition(pay) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole('button', { name: /release.*hold/i })).toBeTruthy();
   });
 });

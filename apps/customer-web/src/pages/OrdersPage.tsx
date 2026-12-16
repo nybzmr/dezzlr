@@ -48,7 +48,6 @@ const ACTIVE_ORDER_STATUSES = new Set([
   'RESERVED',
   'PAYMENT_PENDING',
   'CONFIRMED',
-  'NO_SHOW',
   'REFUND_REQUIRED',
 ]);
 
@@ -68,7 +67,7 @@ function wasOrderPaid(
     ['PAID', 'REFUND_PENDING', 'PARTIALLY_REFUNDED', 'REFUNDED'].includes(
       order.reservationFeePaymentStatus,
     ) ||
-    ['CONFIRMED', 'COLLECTED', 'NO_SHOW', 'NO_SHOW_FORFEITED', 'REFUND_REQUIRED', 'REFUNDED'].includes(
+    ['CONFIRMED', 'COLLECTED', 'NO_SHOW_FORFEITED', 'REFUND_REQUIRED', 'REFUNDED'].includes(
       order.status,
     ) ||
     money.refundedPaise > 0
@@ -457,19 +456,11 @@ export function OrdersPage() {
     setCancelError('');
     setActionMessage('');
     try {
-      const res = await apiFetch<{
-        id: string;
-        status: string;
-        refundEligible?: boolean;
-      }>(`/orders/${order.id}/cancel`, {
+      await apiFetch(`/orders/${order.id}/cancel`, {
         method: 'POST',
         body: JSON.stringify({}),
       });
-      const msg = res.refundEligible
-        ? t(locale, 'cancelledBeforeCutoff')
-        : order.status === 'CONFIRMED'
-          ? t(locale, 'cancelledLateDecisionPending')
-          : t(locale, 'cancelledHoldReleased');
+      const msg = t(locale, 'cancelledHoldReleased');
       setActionMessage(msg);
       toast.success(msg);
       setCancelTarget(null);
@@ -1209,24 +1200,6 @@ export function OrdersPage() {
                     </div>
                   )}
 
-                  {/* No-show / Refunding notices */}
-                  {order.status === 'NO_SHOW' && (
-                    <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
-                      <div className="font-extrabold">
-                        {t(locale, 'noShowPendingTitle')}
-                      </div>
-                      {order.noShow?.deadlineAt && (
-                        <div className="mt-0.5 text-[11px] font-semibold">
-                          {t(locale, 'noShowDeadlineLabel')}:{' '}
-                          {formatIstDateTime(order.noShow.deadlineAt)}
-                        </div>
-                      )}
-                      <p className="mt-1 text-[11px] text-amber-900">
-                        {t(locale, 'noShowPendingNote')}
-                      </p>
-                    </div>
-                  )}
-
                   {order.status === 'REFUND_REQUIRED' && (
                     <div className="rounded-2xl border border-sky-200 bg-sky-50 p-3 text-xs font-semibold text-sky-900">
                       {t(locale, 'refundProcessingMessage')}
@@ -1373,14 +1346,6 @@ export function OrdersPage() {
                                 </>
                               )}
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => setCancelTarget(order)}
-                              disabled={busyOrderId === order.id}
-                              className="rounded-xl border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50 disabled:opacity-50"
-                            >
-                              {t(locale, 'cancelOrder')}
-                            </button>
                           </div>
                         </div>
                       </div>
@@ -1404,7 +1369,7 @@ export function OrdersPage() {
                           {t(locale, 'checkingPaymentStatus')}
                         </div>
                       )}
-
+                      <p className="text-sm font-bold text-stone-900">{t(locale, 'policyLine1')}</p>
                       <div className="flex flex-wrap gap-2">
                         <AsyncButton
                           type="button"
@@ -1595,21 +1560,11 @@ export function OrdersPage() {
       )}
 
       <ConfirmDialog
-        open={Boolean(cancelTarget)}
-        title={
-          cancelTarget?.status === 'CONFIRMED'
-            ? 'Cancel reservation?'
-            : 'Release reservation hold?'
-        }
-        message={
-          cancelTarget
-            ? cancelTarget.status === 'CONFIRMED'
-              ? `Cancel order ${cancelTarget.orderNumber} from ${cancelTarget.businessName}?`
-              : `Release unpaid hold ${cancelTarget.orderNumber}?`
-            : 'Cancel this order?'
-        }
+        open={Boolean(cancelTarget && ['RESERVED', 'PAYMENT_PENDING', 'FEE_PENDING'].includes(cancelTarget.status))}
+        title={t(locale, 'cancelHold')}
+        message={`${t(locale, 'cancelHold')} · ${cancelTarget?.orderNumber ?? ''}?`}
         error={cancelError}
-        confirmLabel={t(locale, 'cancelOrder')}
+        confirmLabel={t(locale, 'cancelHold')}
         cancelLabel={t(locale, 'cancel')}
         tone="danger"
         busy={Boolean(cancelTarget && busyOrderId === cancelTarget.id)}

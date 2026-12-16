@@ -127,6 +127,7 @@ export const ORDER_STATUSES = [
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
 export const CANCELLATION_POLICY = 'No cancellation after payment. You can release an unpaid hold. If the store cancels or cannot fulfil your order, we refund the full amount, including the platform fee.';
+export const PAYMENT_EXCEPTIONS = 'We refund duplicate charges in full. After an unpaid hold expires, we can confirm a late payment only if all items are still available and valid for your pickup slot. Otherwise, we refund the full charge.';
 export const MISSED_PICKUP_POLICY = 'Missed pickups are not refunded. The store receives the food price. Report a closed store, wrong or unsafe food within 24 hours. Disputes decided in your favour are refunded in full, including the platform fee.';
 
 export const SETTLEMENT_OUTCOMES = [

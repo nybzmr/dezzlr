@@ -17,10 +17,6 @@ export const API_BASE_URL =
 export const ASSET_BASE_URL = API_BASE_URL.replace(/\/api\/v1$/, '');
 
 export interface PublicPolicies {
-  cancellationRefundCutoffMinutes: number;
-  refundFeeOnEarlyCancel: boolean;
-  sellerDecisionHours: number;
-  noShowDefaultOutcome: string;
   payoutHoldHours: number;
   maxOpenHoldsPerUser: number;
   cancellationPolicyText: string;
@@ -65,8 +61,7 @@ export interface InitiatePaymentResponse {
 
 export interface CustomerOrderNoShow {
   state: string;
-  deadlineAt: string | null;
-  decision: string | null;
+  missedAt: string | null;
   refundedPaise: number;
   settlementOutcome: string | null;
   platformFeeRetainedPaise: number;

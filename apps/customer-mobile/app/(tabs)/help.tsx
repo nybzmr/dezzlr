@@ -1,3 +1,4 @@
+import { CANCELLATION_POLICY, MISSED_PICKUP_POLICY, PAYMENT_EXCEPTIONS } from '@dezzlr/shared';
 import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -53,8 +54,8 @@ const FAQS = [
     a: 'Every counter and order highlights its exact pickup window (e.g. Today, 7:00 PM – 10:00 PM). Your single-use QR & 6-character code stay ready in Orders.',
   },
   {
-    q: 'What if I cancel early or miss pickup?',
-    a: 'Cancel before the store cutoff for an automated refund. For missed pickups (No-Show), the store decides whether to refund the food amount while the platform fee is retained.',
+    q: 'Can I cancel or get a refund if I miss pickup?',
+    a: [CANCELLATION_POLICY, MISSED_PICKUP_POLICY, PAYMENT_EXCEPTIONS].join(' '),
   },
 ];
 
