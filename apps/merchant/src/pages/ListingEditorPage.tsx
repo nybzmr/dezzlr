@@ -1,3 +1,4 @@
+import { listingPaise, listingRupees } from '../lib/listing-price';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ALLERGENS,
@@ -164,8 +165,10 @@ export function ListingEditorPage({
 
   // Daily listing fields
   const [locationId, setLocationId] = useState(locations[0]?.id ?? '');
-  const [originalRupees, setOriginalRupees] = useState(320);
-  const [discountedRupees, setDiscountedRupees] = useState(149);
+  const [originalRupees, setOriginalRupees] = useState('320');
+  const [discountedRupees, setDiscountedRupees] = useState('149');
+  const originalPricePaise = listingPaise(originalRupees);
+  const discountedPricePaise = listingPaise(discountedRupees);
   const [totalQty, setTotalQty] = useState(8);
   const [maxPerOrder, setMaxPerOrder] = useState(5);
   const [batchCode, setBatchCode] = useState('');
@@ -294,8 +297,8 @@ export function ListingEditorPage({
         setSelectedProductId(found.productId ?? '');
         setLocationId(found.locationId);
         applyProductFields(found);
-        setOriginalRupees(Math.round(found.originalPricePaise / 100));
-        setDiscountedRupees(Math.round(found.discountedPricePaise / 100));
+        setOriginalRupees(listingRupees(found.originalPricePaise));
+        setDiscountedRupees(listingRupees(found.discountedPricePaise));
         setTotalQty(found.totalQty);
         setMaxPerOrder(found.maxPerOrder);
         setBatchCode(found.batchCode ?? '');
@@ -317,8 +320,8 @@ export function ListingEditorPage({
         if (source) {
           applyProductFields(source);
           setLocationId(source.locationId);
-          setOriginalRupees(Math.round(source.originalPricePaise / 100));
-          setDiscountedRupees(Math.round(source.discountedPricePaise / 100));
+          setOriginalRupees(listingRupees(source.originalPricePaise));
+          setDiscountedRupees(listingRupees(source.discountedPricePaise));
           setTotalQty(Math.max(1, source.totalQty));
           setMaxPerOrder(source.maxPerOrder);
           setBatchCode(source.batchCode ?? '');
@@ -534,11 +537,11 @@ export function ListingEditorPage({
       showValidationError('Counter collection instructions must be between 5 and 300 characters.', 'listing-collection-input');
       return false;
     }
-    if (!Number.isFinite(originalRupees) || originalRupees < 11 || originalRupees > 10000) {
+    if (!Number.isFinite(originalPricePaise) || originalPricePaise < 1100 || originalPricePaise > 1_000_000) {
       showValidationError('Original price must be between ₹11 and ₹10,000.', 'listing-original-price');
       return false;
     }
-    if (!Number.isFinite(discountedRupees) || discountedRupees < 10 || discountedRupees >= originalRupees) {
+    if (!Number.isFinite(discountedPricePaise) || discountedPricePaise < 1000 || discountedPricePaise >= originalPricePaise) {
       showValidationError('Selling price must be at least ₹10 and strictly lower than original price.', 'listing-selling-price');
       return false;
     }
@@ -619,8 +622,8 @@ export function ListingEditorPage({
           body: JSON.stringify({
             productId: selectedProductId,
             locationId,
-            originalPricePaise: Math.round(originalRupees * 100),
-            discountedPricePaise: Math.round(discountedRupees * 100),
+            originalPricePaise,
+            discountedPricePaise,
             totalQty,
             maxPerOrder,
             pickupStart: selectedSlotWindow.pickupStart,
@@ -652,8 +655,8 @@ export function ListingEditorPage({
           dietaryType,
           portionLabel: portionLabel.trim() || undefined,
           imageUrl,
-          originalPricePaise: Math.round(originalRupees * 100),
-          discountedPricePaise: Math.round(discountedRupees * 100),
+          originalPricePaise,
+          discountedPricePaise,
           totalQty,
           maxPerOrder,
           pickupStart: selectedSlotWindow.pickupStart,
@@ -697,8 +700,8 @@ export function ListingEditorPage({
         listingType,
         portionLabel: portionLabel.trim() || undefined,
         imageUrl,
-        originalPricePaise: Math.round(originalRupees * 100),
-        discountedPricePaise: Math.round(discountedRupees * 100),
+        originalPricePaise,
+        discountedPricePaise,
         totalQty,
         maxPerOrder,
         storageInstructions: storageInstructions.trim(),
@@ -824,8 +827,8 @@ export function ListingEditorPage({
   }
 
   const discountPct =
-    originalRupees > 0 && discountedRupees < originalRupees
-      ? calculateDiscountPercent(originalRupees * 100, discountedRupees * 100)
+    originalPricePaise > 0 && discountedPricePaise < originalPricePaise
+      ? calculateDiscountPercent(originalPricePaise, discountedPricePaise)
       : 0;
 
   const isExpiredOrArchivedEdit = Boolean(
@@ -1485,9 +1488,10 @@ export function ListingEditorPage({
                     type="number"
                     min={10}
                     max={10000}
+                    step="0.01"
                     required
                     value={discountedRupees}
-                    onChange={(e) => setDiscountedRupees(Number(e.target.value))}
+                    onChange={(e) => setDiscountedRupees(e.target.value)}
                     className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-xs font-bold text-[#0B5D3B]"
                   />
                 </label>
@@ -1498,9 +1502,10 @@ export function ListingEditorPage({
                     type="number"
                     min={11}
                     max={10000}
+                    step="0.01"
                     required
                     value={originalRupees}
-                    onChange={(e) => setOriginalRupees(Number(e.target.value))}
+                    onChange={(e) => setOriginalRupees(e.target.value)}
                     className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-xs font-semibold"
                   />
                 </label>
@@ -1806,11 +1811,11 @@ export function ListingEditorPage({
                   <div className="flex items-baseline justify-between border-t border-[#E4DDD0] pt-3">
                     <div>
                       <span className="text-lg font-extrabold text-[#0B5D3B]">
-                        {formatInr(Math.max(0, Math.round(discountedRupees * 100)))}
+                        {formatInr(Math.max(0, discountedPricePaise || 0))}
                       </span>
-                      {originalRupees > discountedRupees && (
+                      {originalPricePaise > discountedPricePaise && (
                         <span className="ml-1.5 text-xs text-stone-400 line-through">
-                          {formatInr(Math.round(originalRupees * 100))}
+                          {formatInr(originalPricePaise)}
                         </span>
                       )}
                       <div className="text-[10px] text-stone-500">
