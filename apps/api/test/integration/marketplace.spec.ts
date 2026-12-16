@@ -5935,10 +5935,10 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     }
   });
 
-  it('resolves the supported actor and merchant context for every controller permission', async () => {
-    const owner = await registerVerifiedMerchant('roles');
-    const customer = await registerCustomer('roles');
-    const email = 'roles-staff@test.local';
+  async function shopTeam(tag: string) {
+    const owner = await registerVerifiedMerchant(tag);
+    const customer = await registerCustomer(tag);
+    const email = `${tag}-staff@test.local`;
     const password = crypto.randomBytes(18).toString('hex') + 'Aa1!';
     await request(app.getHttpServer()).post(`${prefix}/merchant/staff`)
       .set('Authorization', `Bearer ${owner.token}`)
@@ -5946,17 +5946,28 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(201);
     const { body: staff } = await request(app.getHttpServer()).post(`${prefix}/auth/login`)
       .send({ email, password }).expect(200);
+    return { owner, customer, staff };
+  }
 
-    const actors = {
-      ADMIN: { token: adminToken, merchantId: null },
-      CUSTOMER: { token: customer.token, merchantId: null },
-      MERCHANT_OWNER: { token: owner.token, merchantId: owner.merchantId },
-      MERCHANT_STAFF: { token: staff.accessToken, merchantId: owner.merchantId },
-    };
+  it('resolves the supported actor and merchant context for every controller permission', async () => {
+    const actors: Array<{ role: string; token: string; merchantId: string | null; id?: string }> = [
+      { role: 'ADMIN', token: adminToken, merchantId: null },
+    ];
+    for (const tag of ['a-roles', 'b-roles']) {
+      const { owner, customer, staff } = await shopTeam(tag);
+      actors.push(
+        { role: 'CUSTOMER', id: customer.userId, token: customer.token, merchantId: null },
+        { role: 'MERCHANT_OWNER', id: owner.owner.id, token: owner.token, merchantId: owner.merchantId },
+        { role: 'MERCHANT_STAFF', id: staff.user.id, token: staff.accessToken, merchantId: owner.merchantId },
+      );
+    }
+    expect(new Set(actors.slice(1).map(actor => actor.id))).toHaveProperty('size', 6);
+    expect(new Set(actors.map(actor => actor.merchantId).filter(Boolean))).toHaveProperty('size', 2);
     const reflector = app.get(Reflector);
     const guard = app.get(JwtAuthGuard);
     let routes = 0;
     let allowed = 0;
+    let pairings = 0;
     for (const module of app.get(ModulesContainer).values()) {
       for (const { metatype: controller } of module.controllers.values()) {
         if (!controller) continue;
@@ -5968,20 +5979,65 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
           if (reflector.getAllAndOverride(PUBLIC_KEY, targets)) {
             expect(await guard.canActivate(new ExecutionContextHost([{}], controller as Type, handler))).toBe(true);
             allowed++;
+            pairings++;
             continue;
           }
           const roles = reflector.getAllAndOverride<string[]>(ROLES_KEY, targets);
-          for (const [role, actor] of Object.entries(actors)) {
+          const matchedRoles = new Set<string>();
+          for (const actor of actors) {
+            const { role } = actor;
             if (roles?.length && !roles.includes(role)) continue;
             const req = { headers: { authorization: `Bearer ${actor.token}` }, user: undefined };
             const context = new ExecutionContextHost([req], controller as Type, handler);
             expect(await guard.canActivate(context)).toBe(true);
             expect(req.user).toMatchObject({ role, merchantId: actor.merchantId });
-            allowed++;
+            if (actor.id) expect(req.user).toMatchObject({ id: actor.id });
+            matchedRoles.add(role);
+            pairings++;
           }
+          allowed += matchedRoles.size;
         }
       }
     }
     expect({ routes, allowed }).toEqual({ routes: 134, allowed: 226 });
+    expect(pairings).toBe(375);
+  });
+
+  it('keeps two shop teams and their customer orders independent through pickup', async () => {
+    const http = request(app.getHttpServer());
+    const createSale = async (tag: string) => {
+      const { owner, customer, staff } = await shopTeam(tag);
+      const listing = await publishListing(owner.token, owner.locationId);
+      const { body: order } = await http.post(`${prefix}/reservations`)
+        .set('Authorization', `Bearer ${customer.token}`)
+        .send({ locationId: owner.locationId, items: [{ listingId: listing.id, quantity: 1 }] })
+        .expect(201);
+      const { body: paid } = await http.post(`${prefix}/orders/${order.id}/payment/simulate`)
+        .set('Authorization', `Bearer ${customer.token}`).send({ outcome: 'success' }).expect(200);
+      return { owner, customer, staff, listing, orderId: order.id, qrToken: paid.qrToken };
+    };
+    const first = await createSale('east-shop');
+    const second = await createSale('west-shop');
+    expect(first.orderId).not.toBe(second.orderId);
+    const check = async (sale: typeof first, status: string) => {
+      const { owner, staff, customer, orderId, listing } = sale;
+      const read = async (token: string, route: string) =>
+        (await http.get(prefix + route).set('Authorization', `Bearer ${token}`).expect(200)).body;
+      expect(await read(customer.token, '/orders/my')).toMatchObject([{ id: orderId, status }]);
+      expect(await read(customer.token, '/orders/' + orderId)).toMatchObject({ id: orderId, status });
+      for (const token of [owner.token, staff.accessToken]) {
+        expect(await read(token, '/merchant/listings')).toMatchObject([{ id: listing.id }]);
+        expect(await read(token, '/merchant/orders')).toMatchObject([{ id: orderId, status }]);
+        expect(await read(token, '/merchant/orders?locationId=' + owner.locationId))
+          .toMatchObject([{ id: orderId, status }]);
+      }
+    };
+    await check(first, 'CONFIRMED');
+    await check(second, 'CONFIRMED');
+    await http.post(`${prefix}/merchant/qr/collect`)
+      .set('Authorization', `Bearer ${first.staff.accessToken}`)
+      .send({ qrToken: first.qrToken, foodHandedOverConfirmed: true }).expect(200);
+    await check(first, 'COLLECTED');
+    await check(second, 'CONFIRMED');
   });
 });
