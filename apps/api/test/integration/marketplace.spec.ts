@@ -1,3 +1,4 @@
+import { QrCollectionService } from '../../src/modules/qr-collection/qr-collection.service';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -263,6 +264,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       merchantId,
       locationId,
       docId: uploadRes.body.id as string,
+      owner: { ...regRes.body.user, merchantId },
     };
   }
 
@@ -5658,5 +5660,97 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       expect(decryptField(row.bank_account_enc, next)).toBe(decryptField(original.bank_account_enc, current));
     }
     expect(await rotatePayoutKey(db, next, current, 'apply')).toBe(count);
+  });
+
+  it('preserves one INR settlement when provider events arrive out of order', async () => {
+    const shop = await registerVerifiedMerchant('settle');
+    const listing = await publishListing(shop.token, shop.locationId);
+    const customer = await registerCustomer('settle');
+    const auth = `Bearer ${customer.token}`;
+    const { body: order } = await request(app.getHttpServer()).post(`${prefix}/reservations`)
+      .set('Authorization', auth)
+      .send({ locationId: shop.locationId, items: [{ listingId: listing.id, quantity: 1 }] })
+      .expect(201);
+    const { body: attempt } = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${order.id}/payment/initiate`)
+      .set('Authorization', auth).send({}).expect(201);
+    const payment = {
+      id: 'pay_' + crypto.randomUUID(), order_id: attempt.gatewayOrderId,
+      amount: order.totalPayablePaise, currency: 'INR',
+    };
+    const deliver = async (event: string, entity = payment) => {
+      const raw = JSON.stringify({ event, payload: { payment: { entity } } }, null, 2) + '\n';
+      const response = await request(app.getHttpServer())
+        .post(`${prefix}/payments/webhooks/razorpay`)
+        .set('Content-Type', 'application/json')
+        .set('X-Razorpay-Event-Id', crypto.randomUUID())
+        .set('X-Razorpay-Signature', hmacSha256Hex(config.RAZORPAY_WEBHOOK_SECRET, raw))
+        .send(raw).expect(200);
+      return response.body;
+    };
+    const state = async () => (await db.query<mysql.RowDataPacket[]>(
+      `SELECT o.status, o.reservation_fee_payment_status AS paid, o.pickup_code,
+        o.dezzlr_receipt_number, pa.status AS attempt, pa.gateway_payment_id
+       FROM orders o JOIN payment_attempts pa ON pa.order_id = o.id WHERE o.id = ?`,
+      [order.id],
+    ))[0]!;
+    const pending = await state();
+    expect(pending).toMatchObject({ status: 'PAYMENT_PENDING', attempt: 'CREATED', pickup_code: null });
+    expect(await deliver('payment.captured', { ...payment, currency: 'USD' }))
+      .toMatchObject({ status: 'FAILED', code: 'PAYMENT_AMOUNT_MISMATCH' });
+    expect(await state()).toEqual(pending);
+    await deliver('payment.captured');
+    const settled = await state();
+    expect(settled).toMatchObject({
+      status: 'CONFIRMED', paid: 'PAID', attempt: 'CAPTURED', gateway_payment_id: payment.id,
+    });
+    expect(settled.pickup_code).toHaveLength(6);
+    await deliver('payment.authorized');
+    await deliver('payment.failed', { ...payment, id: 'pay_earlier' });
+    expect(await state()).toEqual(settled);
+    expect(await db.query("SELECT id FROM order_events WHERE order_id = ? AND to_status = 'CONFIRMED'", [order.id]))
+      .toHaveLength(1);
+    expect(await db.query('SELECT id FROM refunds WHERE order_id = ?', [order.id])).toHaveLength(0);
+  });
+
+  it.each(['qrToken', 'pickupCode'] as const)('checks both ends of the collection window with %s', async kind => {
+    const shop = await registerVerifiedMerchant('timing-' + kind.toLowerCase());
+    const listing = await publishListing(shop.token, shop.locationId);
+    const customer = await registerCustomer('timing-' + kind.toLowerCase());
+    const auth = `Bearer ${customer.token}`;
+    const { body: order } = await request(app.getHttpServer()).post(`${prefix}/reservations`)
+      .set('Authorization', auth)
+      .send({ locationId: shop.locationId, items: [{ listingId: listing.id, quantity: 1 }] })
+      .expect(201);
+    const { body: ticket } = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${order.id}/payment/simulate`)
+      .set('Authorization', auth).send({ outcome: 'success' }).expect(200);
+    expect(ticket[kind]).toBeTruthy();
+    const [slot] = await db.query<mysql.RowDataPacket[]>(
+      'SELECT pickup_slot_start, pickup_slot_end FROM orders WHERE id = ?', [order.id],
+    );
+    const opens = slot!.pickup_slot_start.getTime() - config.QR_EARLY_PICKUP_MINUTES * 60000;
+    const closes = slot!.pickup_slot_end.getTime() + config.QR_LATE_GRACE_MINUTES * 60000;
+    const pickup = app.get(QrCollectionService);
+    const owner = shop.owner;
+    const input = { [kind]: ticket[kind] };
+    const collect = () => pickup.verifyAndCollect(owner, { ...input, foodHandedOverConfirmed: true });
+    const clock = jest.spyOn(Date, 'now');
+    try {
+      for (const time of [opens - 1, closes + 1]) {
+        clock.mockReturnValue(time);
+        const outside = { response: { code: 'OUTSIDE_PICKUP_WINDOW' } };
+        await expect(pickup.inspectQr(owner, input)).rejects.toMatchObject(outside);
+        await expect(collect()).rejects.toMatchObject(outside);
+      }
+      for (const time of [opens, opens + 1, closes - 1, closes]) {
+        clock.mockReturnValue(time);
+        await expect(pickup.inspectQr(owner, input)).resolves.toMatchObject({ orderId: order.id });
+      }
+      clock.mockReturnValue(kind === 'qrToken' ? opens : closes);
+      await expect(collect()).resolves.toMatchObject({ status: 'COLLECTED', orderId: order.id });
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
