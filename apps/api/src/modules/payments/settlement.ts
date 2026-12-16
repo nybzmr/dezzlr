@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { OrderStatus } from '@dezzlr/shared';
 import { Errors } from '../../common/errors';
@@ -18,6 +19,7 @@ export async function lockSettlement(
   conn: PoolConnection,
   audit: AuditService,
   input: SettlementInput,
+  captured: boolean,
 ) {
   const [attemptLookup] = await conn.query<RowDataPacket[]>(
     'SELECT id, order_id FROM payment_attempts WHERE gateway_order_id = ? LIMIT 1',
@@ -100,12 +102,45 @@ export async function lockSettlement(
   }
 
   const settled = attemptRows.find(row => row.status !== 'CREATED' && row.status !== 'FAILED');
+  let duplicate = null;
   if (settled && (settled.id !== attempt.id || settled.gateway_payment_id !== input.gatewayPaymentId)) {
-    throw Errors.conflict('PAYMENT_SETTLEMENT_CONFLICT', 'A different payment already settled this order');
+    if (!captured || settled.gateway_payment_id === input.gatewayPaymentId) {
+      throw Errors.conflict('PAYMENT_SETTLEMENT_CONFLICT', 'A different payment already settled this order');
+    }
+    duplicate = await queueDuplicateRefund(conn, orderId, String(attempt.id), input.gatewayPaymentId, expectedAmountPaise);
   }
   return {
     orderId, order, attempt, expectedAmountPaise, expectedCurrency,
     currentStatus: order.status as OrderStatus,
-    replay: Boolean(settled),
+    duplicate, replay: Boolean(settled),
   };
+}
+
+// Called with the order locked, after verifying the gateway order, currency and full amount.
+async function queueDuplicateRefund(
+  conn: PoolConnection, orderId: string, attemptId: string, paymentId: string, amount: number,
+) {
+  const [primary] = await conn.query<RowDataPacket[]>(
+    'SELECT id FROM payment_attempts WHERE gateway_payment_id = ? FOR UPDATE', [paymentId],
+  );
+  const [rows] = await conn.query<RowDataPacket[]>(
+    'SELECT * FROM duplicate_payment_refunds WHERE gateway_payment_id = ? FOR UPDATE', [paymentId],
+  );
+  const row = rows[0];
+  if (primary.length || (row && (row.payment_attempt_id !== attemptId || row.amount_paise !== amount))) {
+    throw Errors.conflict('PAYMENT_SETTLEMENT_CONFLICT', 'Payment belongs to a different attempt');
+  }
+  const duplicateRefundId = row ? String(row.id) : crypto.randomUUID();
+  if (!row) {
+    await conn.execute(
+      `INSERT INTO duplicate_payment_refunds (id, order_id, payment_attempt_id, gateway_payment_id, amount_paise)
+       VALUES (?, ?, ?, ?, ?)`, [duplicateRefundId, orderId, attemptId, paymentId, amount],
+    );
+    await conn.execute(
+      `INSERT INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
+       VALUES (?, 'AUTO_REFUND', ?, ?, 'PENDING', NOW(3))`,
+      [crypto.randomUUID(), 'duplicate:' + duplicateRefundId, JSON.stringify({ duplicateRefundId, orderId })],
+    );
+  }
+  return { orderId, duplicateRefundId, status: row?.status === 'PROCESSED' ? 'DUPLICATE_REFUNDED' : 'DUPLICATE_REFUND_REQUIRED' };
 }

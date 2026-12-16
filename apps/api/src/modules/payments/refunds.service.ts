@@ -221,6 +221,54 @@ export class RefundsService {
     };
   }
 
+  private async submitOrFindRefund(refund: RowDataPacket, gatewayPaymentId: string, refundId: string) {
+    let gatewayRefundId: string;
+    let pending: boolean;
+    const existingGwRefunds = await this.gateway.fetchRefunds(gatewayPaymentId);
+    const reused = existingGwRefunds.find(
+      (r) => r.notes?.ref === refundId && r.status !== 'failed',
+    );
+    if (reused) {
+      if (
+        !reused.id || reused.paymentId !== gatewayPaymentId ||
+        reused.amountPaise !== Number(refund.amount_paise) ||
+        !['pending', 'processed'].includes(reused.status)
+      ) {
+        throw new Error('Gateway refund does not match the requested refund');
+      }
+      gatewayRefundId = reused.id;
+      pending = reused.status === 'pending';
+    } else {
+      if (refund.status === 'PENDING' && refund.gateway_refund_id) {
+        throw new Error('Pending refund not found at gateway');
+      }
+      const gwRefund = await this.gateway.refundPayment({
+        gatewayPaymentId,
+        amountPaise: Number(refund.amount_paise),
+        reason: String(refund.reason),
+        ref: refundId,
+      });
+      gatewayRefundId = gwRefund.gatewayRefundId;
+      pending = gwRefund.status === 'PENDING';
+    }
+    return { gatewayRefundId, pending };
+  }
+
+  async processDuplicateRefund(id: string) {
+    const [row] = await this.db.query<RowDataPacket[]>(
+      "SELECT *, 'Duplicate payment' AS reason FROM duplicate_payment_refunds WHERE id = ?", [id],
+    );
+    if (!row) throw Errors.notFound('REFUND_NOT_FOUND', 'Duplicate payment refund not found');
+    if (row.status === 'PROCESSED') return { status: 'PROCESSED' };
+    const { gatewayRefundId, pending } = await this.submitOrFindRefund(row, String(row.gateway_payment_id), id);
+    const status = pending ? 'PENDING' : 'PROCESSED';
+    await this.db.execute(
+      `UPDATE duplicate_payment_refunds SET gateway_refund_id = ?, status = ?
+       WHERE id = ? AND status <> 'PROCESSED'`, [gatewayRefundId, status, id],
+    );
+    return { status };
+  }
+
   async processRefund(refundId: string) {
     const rows = await this.db.query<RowDataPacket[]>(
       `SELECT r.*, pa.gateway_payment_id
@@ -261,33 +309,7 @@ export class RefundsService {
     let gatewayRefundId: string;
     let pending: boolean;
     try {
-      const existingGwRefunds = await this.gateway.fetchRefunds(gatewayPaymentId);
-      const reused = existingGwRefunds.find(
-        (r) => r.notes?.ref === refundId && r.status !== 'failed',
-      );
-      if (reused) {
-        if (
-          !reused.id || reused.paymentId !== gatewayPaymentId ||
-          reused.amountPaise !== Number(refund.amount_paise) ||
-          !['pending', 'processed'].includes(reused.status)
-        ) {
-          throw new Error('Gateway refund does not match the requested refund');
-        }
-        gatewayRefundId = reused.id;
-        pending = reused.status === 'pending';
-      } else {
-        if (refund.status === 'PENDING' && refund.gateway_refund_id) {
-          throw new Error('Pending refund not found at gateway');
-        }
-        const gwRefund = await this.gateway.refundPayment({
-          gatewayPaymentId,
-          amountPaise: Number(refund.amount_paise),
-          reason: String(refund.reason),
-          ref: refundId,
-        });
-        gatewayRefundId = gwRefund.gatewayRefundId;
-        pending = gwRefund.status === 'PENDING';
-      }
+      ({ gatewayRefundId, pending } = await this.submitOrFindRefund(refund, gatewayPaymentId, refundId));
       if (pending) {
         await this.db.execute(
           `UPDATE refunds SET gateway_refund_id = ?, status = 'PENDING'

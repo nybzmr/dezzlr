@@ -1510,7 +1510,7 @@ export class PayoutsService {
     const dateFilterSql =
       dateConditions.length > 0 ? ` AND ${dateConditions.join(' AND ')}` : '';
 
-    const [orderRows, payableStatusRows, unsettledRows] = await Promise.all([
+    const [orderRows, payableStatusRows, unsettledRows, duplicateRows] = await Promise.all([
       this.db.query<RowDataPacket[]>(
         `SELECT
            COUNT(*) AS order_count,
@@ -1550,6 +1550,12 @@ export class PayoutsService {
          WHERE o.settlement_outcome IS NULL
            AND o.reservation_fee_payment_status IN ('PAID', 'REFUND_PENDING')${dateFilterSql}`,
         dateParams,
+      ),
+      this.db.query<RowDataPacket[]>(
+        `SELECT COALESCE(SUM(IF(d.status = 'PROCESSED', d.amount_paise, 0)), 0) AS refunded,
+                COALESCE(SUM(IF(d.status <> 'PROCESSED', d.amount_paise, 0)), 0) AS outstanding
+         FROM duplicate_payment_refunds d JOIN orders o ON o.id = d.order_id
+         WHERE 1 = 1${dateFilterSql}`, dateParams,
       ),
     ]);
 
@@ -1598,6 +1604,10 @@ export class PayoutsService {
       merchantPayableByStatus,
       paidOutPaise,
       checkPaise,
+      duplicateCharges: {
+        refundedPaise: Number(duplicateRows[0]?.refunded ?? 0),
+        outstandingPaise: Number(duplicateRows[0]?.outstanding ?? 0),
+      },
       unsettledCaptured: {
         orderCount: Number(unsettled?.order_count ?? 0),
         amountPaise: Number(unsettled?.amount_paise ?? 0),

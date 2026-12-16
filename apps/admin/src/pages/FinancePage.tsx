@@ -25,6 +25,7 @@ interface FinanceSummaryResponse {
   merchantPayableByStatus: Record<string, number>;
   paidOutPaise: number;
   checkPaise: number;
+  duplicateCharges: { refundedPaise: number; outstandingPaise: number };
   unsettledCaptured: {
     orderCount: number;
     amountPaise: number;
@@ -245,6 +246,15 @@ export function FinancePage({
               Settled Orders: <strong>{summary.orderCount}</strong>
             </div>
           </div>
+
+          <section className="rounded-2xl border border-stone-200 bg-white p-4">
+            <h3 className="font-bold">Duplicate charges</h3>
+            <p className="text-sm">Refunded · {formatInr(summary.duplicateCharges.refundedPaise)}</p>
+            <p className={summary.duplicateCharges.outstandingPaise ? 'font-bold text-amber-800' : 'text-sm'}>
+              Awaiting refund · {formatInr(summary.duplicateCharges.outstandingPaise)}
+            </p>
+            <p className="text-xs text-stone-600">Extra charges are tracked separately from order revenue. Check refund jobs for delays.</p>
+          </section>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
             <div className="rounded-2xl border border-[#E4DDD0] bg-white p-4">

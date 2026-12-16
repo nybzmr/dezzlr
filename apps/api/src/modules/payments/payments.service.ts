@@ -829,6 +829,14 @@ export class PaymentsService {
           return { received: true, deduplicated: false, ignoredEvent: eventType, reason: 'REFUND_NOT_FOUND' };
         }
 
+        if (match.is_duplicate) {
+          const status = eventType === 'refund.processed' ? 'PROCESSED' : 'FAILED';
+          await conn.execute(
+            `UPDATE duplicate_payment_refunds SET status = ?, gateway_refund_id = ?
+             WHERE id = ? AND status <> 'PROCESSED'`, [status, gwRefundId, match.id],
+          );
+          return { received: true, deduplicated: false, duplicateRefundId: match.id, status };
+        }
         const targetRefundId = String(match.id);
         if (eventType === 'refund.processed') {
           const processed = await this.refunds.markRefundProcessedInTx(
@@ -1009,8 +1017,9 @@ export class PaymentsService {
 
   private async prepareOrderForSettlementInTx(
     conn: PoolConnection,
-    input: SettlementInput,
+    input: SettlementInput & { alreadyCaptured: boolean },
   ): Promise<
+    | { outcome: 'DUPLICATE'; result: { orderId: string; duplicateRefundId: string; status: string } }
     | {
         outcome: 'ALREADY_CONFIRMED';
         alreadyRefunded: boolean;
@@ -1038,8 +1047,9 @@ export class PaymentsService {
         reason: string;
       }
   > {
-    const { orderId, order, attempt, currentStatus, replay, expectedAmountPaise, expectedCurrency } =
-      await lockSettlement(conn, this.audit, input);
+    const { orderId, order, attempt, currentStatus, replay, expectedAmountPaise, expectedCurrency, duplicate } =
+      await lockSettlement(conn, this.audit, input, input.alreadyCaptured);
+    if (duplicate) return { outcome: 'DUPLICATE', result: duplicate };
     if (replay || currentStatus === 'CONFIRMED' || currentStatus === 'COLLECTED') {
       return {
         outcome: 'ALREADY_CONFIRMED',
@@ -1292,6 +1302,7 @@ export class PaymentsService {
       this.prepareOrderForSettlementInTx(conn, input),
     );
 
+    if (prep.outcome === 'DUPLICATE') return prep.result;
     if (prep.outcome === 'ALREADY_CONFIRMED') {
       return {
         orderId: prep.orderId,
@@ -1368,8 +1379,9 @@ export class PaymentsService {
     conn: PoolConnection,
     input: SettlementInput & { rawPayload: unknown },
   ) {
-    const { orderId, order, attempt, currentStatus, replay } =
-      await lockSettlement(conn, this.audit, input);
+    const { orderId, order, attempt, currentStatus, replay, duplicate } =
+      await lockSettlement(conn, this.audit, input, true);
+    if (duplicate) return duplicate;
     if (replay || currentStatus === 'CONFIRMED' || currentStatus === 'COLLECTED') {
       return {
         orderId,

@@ -81,10 +81,14 @@ export async function matchRefundEvent(
   if (!entity.id || !entity.payment_id) return null;
   const ref = entity.notes?.ref;
   const [rows] = await conn.query<RowDataPacket[]>(
-    `SELECT r.id, r.amount_paise, r.gateway_refund_id
+    `SELECT r.id, r.amount_paise, r.gateway_refund_id, 0 AS is_duplicate
      FROM refunds r JOIN payment_attempts pa ON pa.id = r.payment_attempt_id
-     WHERE pa.gateway_payment_id = ? AND ${ref ? 'r.id' : 'r.gateway_refund_id'} = ?`,
-    [entity.payment_id, ref || entity.id],
+     WHERE pa.gateway_payment_id = ? AND ${ref ? 'r.id' : 'r.gateway_refund_id'} = ?
+     UNION ALL
+     SELECT r.id, r.amount_paise, r.gateway_refund_id, 1 AS is_duplicate
+     FROM duplicate_payment_refunds r
+     WHERE r.gateway_payment_id = ? AND ${ref ? 'r.id' : 'r.gateway_refund_id'} = ?`,
+    [entity.payment_id, ref || entity.id, entity.payment_id, ref || entity.id],
   );
   const refund = rows[0];
   if (!refund || (refund.gateway_refund_id && refund.gateway_refund_id !== entity.id)) return null;

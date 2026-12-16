@@ -99,6 +99,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
         'order_events',
         'order_items',
         'orders',
+        'duplicate_payment_refunds',
         'payment_attempts',
         'payment_webhook_events',
         'products',
@@ -5431,8 +5432,34 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .toHaveLength(1);
     expect(await db.query('SELECT id FROM refunds WHERE order_id = ?', [order.id])).toHaveLength(0);
 
-    expect(await deliver('payment.captured', { ...payment, id: 'pay_other_capture' }))
-      .toMatchObject({ status: 'FAILED', code: 'PAYMENT_SETTLEMENT_CONFLICT' });
+    const extra = { ...payment, id: 'pay_' + crypto.randomUUID() };
+    expect(await deliver('payment.authorized', extra)).toMatchObject({ code: 'PAYMENT_SETTLEMENT_CONFLICT' });
+    const finance = async () => (await request(app.getHttpServer()).get(`${prefix}/admin/finance/summary`)
+      .set('Authorization', `Bearer ${adminToken}`).expect(200)).body;
+    const before = await finance();
+    const duplicate = await deliver('payment.captured', extra);
+    expect((await finance()).duplicateCharges).toMatchObject({ outstandingPaise: payment.amount, refundedPaise: 0 });
+    expect(duplicate).toMatchObject({ status: 'DUPLICATE_REFUND_REQUIRED' });
+    expect(await deliver('payment.captured', extra)).toMatchObject({ duplicateRefundId: duplicate.duplicateRefundId });
+    // Other scenarios leave more than one batch of notifications queued. Run this job first.
+    await db.execute("UPDATE background_jobs SET run_at = '2000-01-01' WHERE dedupe_key = ?", ['duplicate:' + duplicate.duplicateRefundId]);
+    await jobsWorker.runOnce();
+    expect(await db.query('SELECT status FROM background_jobs WHERE dedupe_key = ?', ['duplicate:' + duplicate.duplicateRefundId]))
+      .toEqual([{ status: 'COMPLETED' }]);
+    await jobsWorker.executeJob('AUTO_REFUND', { duplicateRefundId: duplicate.duplicateRefundId });
+    expect(await paymentGateway.fetchRefunds(extra.id)).toMatchObject([
+      { paymentId: extra.id, amountPaise: payment.amount, status: 'processed' },
+    ]);
+    expect(await paymentGateway.fetchRefunds(payment.id)).toHaveLength(0);
+    expect(await finance()).toMatchObject({
+      duplicateCharges: { outstandingPaise: 0, refundedPaise: payment.amount },
+      grossChargedPaise: before.grossChargedPaise, checkPaise: before.checkPaise,
+    });
+    expect(await db.query('SELECT amount_paise, status FROM duplicate_payment_refunds WHERE order_id = ?', [order.id]))
+      .toEqual([{ amount_paise: payment.amount, status: 'PROCESSED' }]);
+    expect(await deliver('payment.captured', extra)).toMatchObject({ status: 'DUPLICATE_REFUNDED' });
+    expect(await db.query('SELECT id FROM background_jobs WHERE dedupe_key = ?', ['duplicate:' + duplicate.duplicateRefundId])).toHaveLength(1);
+    expect(await db.query('SELECT id FROM refunds WHERE order_id = ?', [order.id])).toHaveLength(0);
     expect(await state()).toEqual(settled);
   });
 
@@ -5979,6 +6006,45 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       ]);
     } finally {
       pass.mockRestore();
+    }
+  });
+
+  it('reconciles a pending duplicate reversal without refunding the sale', async () => {
+    const { orderId, amount } = await paidOrder('dupwait');
+    const [attempt] = await db.query<mysql.RowDataPacket[]>(
+      'SELECT gateway_order_id, gateway_payment_id FROM payment_attempts WHERE order_id = ?', [orderId],
+    );
+    const extra = 'pay_' + crypto.randomUUID();
+    const send = async (event: string, item: string, entity: object) => {
+      const payload = { event, payload: { [item]: { entity } } };
+      const raw = Buffer.from(JSON.stringify(payload));
+      return app.get(PaymentsService).handleRazorpayWebhook(
+        raw, hmacSha256Hex(config.RAZORPAY_WEBHOOK_SECRET, raw), crypto.randomUUID(), payload,
+      );
+    };
+    const capture = { id: extra, order_id: attempt!.gateway_order_id, amount, currency: 'INR' };
+    const [a, b] = await Promise.all([
+      send('payment.captured', 'payment', capture), send('payment.captured', 'payment', capture),
+    ]);
+    if (!('duplicateRefundId' in a)) throw new Error('Expected a duplicate reversal');
+    const ref = a.duplicateRefundId;
+    expect(b).toMatchObject({ duplicateRefundId: ref });
+    const id = 'rfnd_' + crypto.randomUUID();
+    const refund = jest.spyOn(paymentGateway, 'refundPayment').mockResolvedValue({ gatewayRefundId: id, status: 'PENDING' });
+    try {
+      await expect(jobsWorker.executeJob('AUTO_REFUND', { duplicateRefundId: ref })).rejects.toThrow('still pending');
+      const entity = { id, amount, payment_id: extra, notes: { ref } };
+      await send('refund.processed', 'refund', { ...entity, payment_id: attempt!.gateway_payment_id });
+      expect(await db.query('SELECT status FROM duplicate_payment_refunds WHERE id = ?', [ref])).toEqual([{ status: 'PENDING' }]);
+      await send('refund.processed', 'refund', entity);
+      await send('refund.failed', 'refund', entity);
+      await jobsWorker.executeJob('AUTO_REFUND', { duplicateRefundId: ref });
+      expect(refund).toHaveBeenCalledTimes(1);
+      expect(await db.query('SELECT status FROM duplicate_payment_refunds WHERE id = ?', [ref])).toEqual([{ status: 'PROCESSED' }]);
+      expect(await db.query('SELECT status, refunded_paise FROM orders WHERE id = ?', [orderId]))
+        .toEqual([{ status: 'CONFIRMED', refunded_paise: 0 }]);
+    } finally {
+      refund.mockRestore();
     }
   });
 
