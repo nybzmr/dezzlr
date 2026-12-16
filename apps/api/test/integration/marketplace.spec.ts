@@ -6263,4 +6263,26 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
         .toEqual([{ status: 'PROCESSED' }, { status: 'PROCESSED' }]);
     } finally { lookup.mockRestore(); }
   });
+
+  it('stores one inbox reminder across retries and suppresses overdue reminders', async () => {
+    const { orderId } = await paidOrder('reminder');
+    const [row] = await db.query<mysql.RowDataPacket[]>('SELECT customer_id FROM orders WHERE id=?', [orderId]);
+    const run = () => jobsWorker.executeJob('PICKUP_REMINDER', { orderId, userId: row!.customer_id });
+    await Promise.all([run(), run()]);
+    const pushes = await db.query<mysql.RowDataPacket[]>(
+      'SELECT payload_json FROM background_jobs WHERE dedupe_key=?', ['notify:pickup:' + orderId],
+    );
+    expect(pushes).toHaveLength(1);
+    const deliver = jest.spyOn(app.get(NotificationsService), 'deliverNotificationJob');
+    try {
+      await jobsWorker.executeJob('NOTIFY_USER', pushes[0]!.payload_json);
+      expect(deliver).toHaveBeenCalledTimes(1);
+      await db.execute('UPDATE orders SET pickup_slot_end = NOW(3) WHERE id=?', [orderId]);
+      await jobsWorker.executeJob('NOTIFY_USER', pushes[0]!.payload_json);
+      expect(deliver).toHaveBeenCalledTimes(1);
+    } finally { deliver.mockRestore(); }
+    await db.execute("UPDATE notifications SET created_at=NOW(3)-INTERVAL 5 MINUTE WHERE user_id=? AND type='PICKUP_REMINDER'", [row!.customer_id]);
+    await run();
+    expect(await db.query("SELECT id FROM notifications WHERE user_id=? AND type='PICKUP_REMINDER'", [row!.customer_id])).toHaveLength(1);
+  });
 });

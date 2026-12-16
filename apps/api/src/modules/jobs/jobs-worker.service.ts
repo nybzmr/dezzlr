@@ -256,6 +256,14 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
       if (!payload.userId || !payload.title || !payload.body) {
         throw new Error('NOTIFY_USER payload incomplete');
       }
+      if (payload.type === 'PICKUP_REMINDER') {
+        const [active] = await this.db.query<RowDataPacket[]>(
+          `SELECT id FROM orders WHERE id = ? AND customer_id = ?
+           AND status = 'CONFIRMED' AND pickup_slot_end > NOW(3)`,
+          [payload.metadata?.orderId ?? null, payload.userId],
+        );
+        if (!active) return;
+      }
       await this.notifications.deliverNotificationJob({
         userId: String(payload.userId),
         type: String(payload.type ?? 'GENERAL'),
@@ -281,20 +289,31 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
       if (!payload.orderId || !payload.userId) {
         throw new Error('PICKUP_REMINDER payload incomplete');
       }
-      const rows = await this.db.query<RowDataPacket[]>(
-        'SELECT status, order_number, pickup_code FROM orders WHERE id = ? LIMIT 1',
-        [String(payload.orderId)],
-      );
-      const order = rows[0];
-      if (!order || order.status !== 'CONFIRMED') {
-        return; // Order already collected, cancelled, or expired; reminder no longer needed
-      }
-      await this.notifications.deliverNotificationJob({
-        userId: String(payload.userId),
-        type: 'PICKUP_REMINDER',
-        title: `Pickup reminder: ${order.order_number}`,
-        body: `Your pickup window ends soon! Show QR/code ${order.pickup_code} at the store counter.`,
-        metadata: { orderId: String(payload.orderId), pickupCode: order.pickup_code },
+      // Serialize the inbox write with collection and competing deliveries.
+      await this.db.withTransaction(async conn => {
+        const [rows] = await conn.query<RowDataPacket[]>(
+          `SELECT customer_id, order_number, pickup_code FROM orders
+           WHERE id = ? AND status = 'CONFIRMED' AND pickup_slot_end > NOW(3) FOR UPDATE`,
+          [payload.orderId],
+        );
+        const order = rows[0];
+        if (!order || order.customer_id !== payload.userId) return null;
+        const [sent] = await conn.query<RowDataPacket[]>(
+          `SELECT id FROM notifications WHERE user_id = ? AND type = 'PICKUP_REMINDER'
+           AND metadata_json->>'$.orderId' = ? LIMIT 1`, [order.customer_id, payload.orderId],
+        );
+        if (sent.length) return null;
+        const message = {
+          userId: String(order.customer_id),
+          type: 'PICKUP_REMINDER',
+          title: `Pickup reminder: ${order.order_number}`,
+          body: `Your pickup window ends soon! Show QR/code ${order.pickup_code} at the store counter.`,
+          metadata: { orderId: String(payload.orderId), pickupCode: order.pickup_code },
+        };
+        const notificationId = await this.notifications.create(message, conn);
+        await this.notifications.enqueueNotifyUserJob({
+          ...message, notificationId, dedupeKey: `notify:pickup:${payload.orderId}`,
+        }, conn);
       });
       return;
     }
