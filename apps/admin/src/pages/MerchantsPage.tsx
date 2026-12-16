@@ -60,12 +60,7 @@ export interface AdminMerchantItem {
 }
 
 interface WindowNoShowStats {
-  decisionsCount: number;
-  unsoldCount: number;
-  resoldCount: number;
-  defaultRefundCount: number;
-  unsoldRate: number;
-  unsoldRatePercent: number;
+  missedPickups: number;
   disputesOpened: number;
   disputesLost: number;
 }
@@ -636,22 +631,7 @@ export function MerchantsPage({
                               <div className="font-bold text-stone-700">Last 30 Days</div>
                               <div className="mt-1 space-y-0.5 text-[11px] text-stone-600">
                                 <div>
-                                  Decisions: <strong>{stats.last30Days.decisionsCount}</strong>{' '}
-                                  (Unsold {stats.last30Days.unsoldCount} / Resold{' '}
-                                  {stats.last30Days.resoldCount} / Timeout{' '}
-                                  {stats.last30Days.defaultRefundCount})
-                                </div>
-                                <div>
-                                  Unsold Rate:{' '}
-                                  <strong
-                                    className={
-                                      stats.last30Days.unsoldRatePercent > 70
-                                        ? 'text-red-700'
-                                        : 'text-[#18221D]'
-                                    }
-                                  >
-                                    {stats.last30Days.unsoldRatePercent}%
-                                  </strong>
+                                  Missed pickups · <strong>{stats.last30Days.missedPickups}</strong>
                                 </div>
                                 <div>
                                   Disputes: {stats.last30Days.disputesOpened} opened ·{' '}
@@ -672,14 +652,7 @@ export function MerchantsPage({
                               <div className="font-bold text-stone-700">Last 90 Days</div>
                               <div className="mt-1 space-y-0.5 text-[11px] text-stone-600">
                                 <div>
-                                  Decisions: <strong>{stats.last90Days.decisionsCount}</strong>{' '}
-                                  (Unsold {stats.last90Days.unsoldCount} / Resold{' '}
-                                  {stats.last90Days.resoldCount} / Timeout{' '}
-                                  {stats.last90Days.defaultRefundCount})
-                                </div>
-                                <div>
-                                  Unsold Rate:{' '}
-                                  <strong>{stats.last90Days.unsoldRatePercent}%</strong>
+                                  Missed pickups · <strong>{stats.last90Days.missedPickups}</strong>
                                 </div>
                                 <div>
                                   Disputes: {stats.last90Days.disputesOpened} opened ·{' '}

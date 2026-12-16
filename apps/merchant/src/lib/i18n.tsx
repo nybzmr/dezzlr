@@ -41,7 +41,7 @@ export const MERCHANT_TRANSLATIONS = {
       'Complete your FSSAI licence and verification documents under KYC & FSSAI so customers can discover and reserve from your store.',
     accessRestrictedTitle: 'Access Restricted',
     accessRestrictedBody:
-      'Only store owners and managers can access missed-pickup decisions, payouts, and store administration.',
+      'Only store owners and managers can access missed-pickup history, payouts and store administration.',
 
     // Scanner & Handover
     scannerTitle: 'Prepaid Pickup Verification & Handover',
@@ -82,7 +82,6 @@ export const MERCHANT_TRANSLATIONS = {
     awaitingPickupSubLabel: 'Awaiting pickup',
     noShowForfeitsTitle: 'No-Show Forfeits',
     forfeitedOrdersSubLabel: 'forfeited orders',
-    pendingDecisionSubLabel: 'pending decision',
     refundsTitle: 'Refunds',
     refundedOrdersSubLabel: 'refunded orders',
     platformFeesTitle: 'Platform Fees',
@@ -104,31 +103,15 @@ export const MERCHANT_TRANSLATIONS = {
     colAvailResColl: 'Avail / Res / Coll',
 
     // No-Shows Page
-    noShowsTitle: 'Missed Pickup (No-Show) Decisions',
-    noShowsSubtitle:
-      'Decide within the deadline whether missed-pickup stock was resold or remained unsold.',
-    pendingTab: 'Pending',
-    decidedTab: 'Decided',
-    noPendingNoShows: 'No pending missed-pickup decisions right now.',
-    noDecidedNoShows: 'No decided no-show history yet.',
+    noShowsTitle: 'Missed pickups',
+    noShowsSubtitle: 'Your store earns the food price for missed pickups. Normal payout holds and dispute reviews apply.',
+    noMissedPickups: 'No missed pickups yet.',
+    missedLoadError: 'Could not load missed pickups.',
     amountChargedLabel: 'Amount charged',
     foodPortionLabel: 'Food portion',
     platformFeeLabel: 'Platform fee',
     refundedAmountLabel: 'Refunded',
-    deadlineLabel: 'Decision deadline',
-    deadlinePassed: 'Deadline passed — auto-outcome pending',
-    resoldBtn: 'I sold this elsewhere (refund customer food price)',
-    unsoldBtn: 'I could not sell it (I keep the payment)',
-    confirmDecisionTitle: 'Confirm Missed-Pickup Decision',
-    resoldMoneySummary:
-      'Customer is refunded {food} (food portion). Platform keeps {fee} (platform fee). Store receives ₹0.',
-    unsoldMoneySummary:
-      'Store keeps {food} (food portion, paid after hold). Platform keeps {fee} (platform fee). Customer receives ₹0.',
-    optionalNotePlaceholder: 'Optional note (e.g. resold at counter / unsold after close)',
-    confirmDecisionBtn: 'Confirm Decision',
     submitting: 'Submitting...',
-    decisionSavedMsg: 'Decision recorded successfully.',
-    decidedAtLabel: 'Decided',
 
     // Payouts Page
     payoutsTitle: 'Payouts & Settlement Account',
@@ -202,7 +185,7 @@ export const MERCHANT_TRANSLATIONS = {
       'स्टोर, KYC व स्टाफ में अपना FSSAI प्रमाणपत्र और पहचान पत्र अपलोड करें। लिस्टिंग लाइव करने के लिए एडमिन सत्यापन आवश्यक है।',
     accessRestrictedTitle: 'पहुंच सीमित',
     accessRestrictedBody:
-      'केवल स्टोर मालिक और मैनेजर ही नो-शो निर्णय और पेआउट देख सकते हैं।',
+      'केवल स्टोर मालिक और मैनेजर छूटे हुए पिकअप और पेआउट देख सकते हैं।',
 
     // Scanner & Handover
     scannerTitle: 'प्रीपेड पिकअप सत्यापन व हैंडओवर',
@@ -243,7 +226,6 @@ export const MERCHANT_TRANSLATIONS = {
     awaitingPickupSubLabel: 'पिकअप प्रतीक्षारत',
     noShowForfeitsTitle: 'नो-शो ज़ब्त राशि',
     forfeitedOrdersSubLabel: 'ज़ब्त ऑर्डर',
-    pendingDecisionSubLabel: 'लंबित निर्णय',
     refundsTitle: 'रिफंड',
     refundedOrdersSubLabel: 'रिफंड ऑर्डर',
     platformFeesTitle: 'प्लेटफ़ॉर्म शुल्क',
@@ -265,31 +247,15 @@ export const MERCHANT_TRANSLATIONS = {
     colAvailResColl: 'उपलब्ध / होल्ड / पूर्ण',
 
     // No-Shows Page
-    noShowsTitle: 'छूटे हुए पिकअप (नो-शो) निर्णय',
-    noShowsSubtitle:
-      'समय-सीमा के भीतर तय करें कि छूटा हुआ भोजन दोबारा बिका या बिना बिके रह गया।',
-    pendingTab: 'लंबित',
-    decidedTab: 'निर्णित',
-    noPendingNoShows: 'अभी कोई लंबित नो-शो निर्णय नहीं है।',
-    noDecidedNoShows: 'अभी कोई निर्णित नो-शो इतिहास नहीं है।',
+    noShowsTitle: 'छूटे हुए पिकअप',
+    noShowsSubtitle: 'पिकअप छूटने पर भोजन की राशि स्टोर को मिलती है। भुगतान की प्रतीक्षा अवधि और विवाद की समीक्षा के नियम लागू हैं।',
+    noMissedPickups: 'अभी कोई पिकअप नहीं छूटा है।',
+    missedLoadError: 'छूटे पिकअप लोड नहीं हो सके।',
     amountChargedLabel: 'कुल शुल्क लिया गया',
     foodPortionLabel: 'भोजन हिस्सा',
     platformFeeLabel: 'प्लेटफ़ॉर्म शुल्क',
     refundedAmountLabel: 'रिफंड राशि',
-    deadlineLabel: 'निर्णय समय-सीमा',
-    deadlinePassed: 'समय-सीमा समाप्त — स्वतः परिणाम प्रक्रियाधीन',
-    resoldBtn: 'मैंने इसे कहीं और बेच दिया (ग्राहक को भोजन मूल्य रिफंड करें)',
-    unsoldBtn: 'मैं इसे नहीं बेच सका (भुगतान मैं रखूंगा)',
-    confirmDecisionTitle: 'नो-शो निर्णय की पुष्टि करें',
-    resoldMoneySummary:
-      'ग्राहक को {food} (भोजन हिस्सा) रिफंड होगा। प्लेटफ़ॉर्म {fee} (प्लेटफ़ॉर्म शुल्क) रखेगा। स्टोर को ₹0 मिलेंगे।',
-    unsoldMoneySummary:
-      'स्टोर {food} (भोजन हिस्सा, होल्ड अवधि के बाद देय) रखेगा। प्लेटफ़ॉर्म {fee} (प्लेटफ़ॉर्म शुल्क) रखेगा। ग्राहक को ₹0 मिलेंगे।',
-    optionalNotePlaceholder: 'वैकल्पिक टिप्पणी (जैसे काउंटर पर बिका / बंद होने पर नहीं बिका)',
-    confirmDecisionBtn: 'निर्णय की पुष्टि करें',
     submitting: 'जमा हो रहा है...',
-    decisionSavedMsg: 'निर्णय सफलतापूर्वक दर्ज हो गया।',
-    decidedAtLabel: 'निर्णित समय',
 
     // Payouts Page
     payoutsTitle: 'पेआउट व भुगतान खाता',

@@ -110,8 +110,6 @@ function statusBadgeClass(displayStatus: string): string {
     case 'FEE_PENDING':
     case 'PAYMENT_PENDING':
       return 'bg-amber-100 text-amber-900';
-    case 'NO_SHOW':
-      return 'bg-orange-100 text-orange-900';
     case 'NO_SHOW_FORFEITED':
       return 'bg-rose-100 text-rose-900';
     case 'MERCHANT_CANCELLED':

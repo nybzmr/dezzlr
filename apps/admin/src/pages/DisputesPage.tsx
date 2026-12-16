@@ -10,7 +10,6 @@ import {
   formatIstWindow,
   formatOrderStatusLabel,
   formatPayableStatusLabel,
-  formatSellerDecisionLabel,
   formatSettlementOutcomeLabel,
 } from '@dezzlr/shared';
 import { AsyncButton, CollapsibleSection } from '@dezzlr/shared-ui';
@@ -24,7 +23,6 @@ interface AdminDisputeTimeline {
   collectedAt: string | null;
   cancelledAt: string | null;
   noShowAt: string | null;
-  sellerDecisionAt: string | null;
   disputeOpenedAt: string;
   disputeResolvedAt: string | null;
 }
@@ -51,9 +49,6 @@ interface AdminDisputeItem {
   platformFeeTaxPaise: number;
   refundedPaise: number;
   settlementOutcome: string | null;
-  sellerDecision: string | null;
-  sellerDecisionNote: string | null;
-  sellerDecisionAt: string | null;
   payableStatus: string | null;
   payableAmountPaise: number | null;
   timeline: AdminDisputeTimeline;
@@ -82,12 +77,8 @@ function buildTimelineEvents(d: AdminDisputeItem): Array<{ label: string; time: 
         : null,
     },
     { label: 'Collected at Counter', time: d.timeline.collectedAt },
-    { label: 'Customer Cancelled', time: d.timeline.cancelledAt },
+    { label: 'Order cancelled', time: d.timeline.cancelledAt },
     { label: 'Marked No-Show', time: d.timeline.noShowAt },
-    {
-      label: `Partner decision (${d.sellerDecision ? formatSellerDecisionLabel(d.sellerDecision) : 'None'})`,
-      time: d.sellerDecision ? d.timeline.sellerDecisionAt : null,
-    },
     { label: 'Dispute Opened', time: d.timeline.disputeOpenedAt },
     { label: 'Dispute Resolved', time: d.timeline.disputeResolvedAt },
   ];
@@ -137,26 +128,9 @@ function computeRupeeMovements(
     };
   }
 
-  if (resolution === 'REFUND_FOOD_ONLY') {
-    const refundAdditionalPaise = food;
-    const refundTotalPaise = priorRefunded + refundAdditionalPaise;
-    return {
-      title: 'Refund Food Only (Retain Platform Fee)',
-      refundAdditionalPaise,
-      refundTotalPaise,
-      merchantSharePaise: 0,
-      platformRetainedPaise: Math.max(0, charged - refundTotalPaise),
-      payableNote: alreadyDisbursed
-        ? `Partner payable is already ${formatPayableStatusLabel(d.payableStatus)}; a negative recovery adjustment of -${formatInr(payableAmt)} will be deducted from the next payout batch.`
-        : d.payableStatus && d.payableStatus !== 'VOID'
-          ? `Held partner payable (${formatInr(payableAmt)}, currently ${formatPayableStatusLabel(d.payableStatus)}) will be voided.`
-          : 'No active partner payable to reverse.',
-    };
-  }
-
   const merchantSharePaise = payableAmt;
   return {
-    title: 'Uphold Merchant Decision',
+    title: 'Resolve in favour of merchant',
     refundAdditionalPaise: 0,
     refundTotalPaise: priorRefunded,
     merchantSharePaise,
@@ -233,10 +207,8 @@ export function DisputesPage({
     setPendingAction({ dispute, resolution });
     if (resolution === 'REFUND_FULL') {
       setAdminNote('Full refund approved after dispute review');
-    } else if (resolution === 'REFUND_FOOD_ONLY') {
-      setAdminNote('Food subtotal refunded; platform fee retained');
     } else {
-      setAdminNote('Verified merchant evidence; order decision upheld');
+      setAdminNote('Merchant evidence verified. No refund due.');
     }
   };
 
@@ -291,7 +263,7 @@ export function DisputesPage({
             Customer Disputes Queue
           </h1>
           <p className="text-stone-500">
-            Review customer reason, timeline, and merchant decision before refunding or releasing payout holds.
+            Review the customer report and pickup timeline before refunding or releasing the payout.
           </p>
         </div>
 
@@ -339,7 +311,6 @@ export function DisputesPage({
           {disputes.map((d) => {
             const timelineEvents = buildTimelineEvents(d);
             const totalFeePaise = d.platformFeePaise + d.platformFeeTaxPaise;
-            const foodAlreadyRefunded = d.refundedPaise >= d.foodSubtotalPaise;
 
             return (
               <div
@@ -389,7 +360,7 @@ export function DisputesPage({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <div>
                   <div className="rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-3">
                     <div className="font-bold text-[#18221D]">Customer Reason</div>
                     <p className="mt-1 text-stone-700">{d.description}</p>
@@ -398,32 +369,6 @@ export function DisputesPage({
                     </div>
                   </div>
 
-                  <div className="rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-3">
-                    <div className="font-bold text-[#18221D]">
-                      Merchant Decision & Note
-                    </div>
-                    <div className="mt-1 text-stone-700">
-                      Decision:{' '}
-                      <strong>
-                        {d.sellerDecision
-                          ? formatSellerDecisionLabel(d.sellerDecision)
-                          : 'None recorded'}
-                      </strong>
-                      {d.settlementOutcome && (
-                        <span className="ml-2 text-[11px] text-stone-500">
-                          ({formatSettlementOutcomeLabel(d.settlementOutcome)})
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-1 text-stone-600">
-                      Note: {d.sellerDecisionNote ?? 'No merchant note provided'}
-                    </p>
-                    {d.sellerDecisionAt && (
-                      <div className="mt-1 text-[11px] text-stone-500">
-                        Decided: {formatIstDateTime(d.sellerDecisionAt)}
-                      </div>
-                    )}
-                  </div>
                 </div>
 
                 <CollapsibleSection
@@ -451,20 +396,7 @@ export function DisputesPage({
                       onClick={() => openConfirmModal(d, 'REFUND_FULL')}
                       className="rounded-xl bg-red-700 px-3.5 py-2 font-bold text-white hover:bg-red-800"
                     >
-                      Refund Full
-                    </button>
-                    <button
-                      type="button"
-                      disabled={foodAlreadyRefunded}
-                      title={
-                        foodAlreadyRefunded
-                          ? 'Food subtotal has already been refunded'
-                          : undefined
-                      }
-                      onClick={() => openConfirmModal(d, 'REFUND_FOOD_ONLY')}
-                      className="rounded-xl bg-amber-600 px-3.5 py-2 font-bold text-white hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      Refund Food Only
+                      Refund in full including platform fee
                     </button>
                     <button
                       type="button"

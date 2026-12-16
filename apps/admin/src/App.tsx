@@ -24,7 +24,6 @@ import {
 } from 'lucide-react';
 import {
   formatInr,
-  NoShowDefaultOutcome,
   TaxMode,
 } from '@dezzlr/shared';
 import { ConfirmDialog, ToastProvider, useToast } from '@dezzlr/shared-ui';
@@ -269,17 +268,8 @@ function AdminShell() {
           feeMaxPaise: Number(settingsForm.feeMaxPaise),
           taxMode: settingsForm.taxMode as TaxMode,
           taxRateBps: Number(settingsForm.taxRateBps),
-          cancellationRefundCutoffMinutes: Number(
-            settingsForm.cancellationRefundCutoffMinutes,
-          ),
-          refundFeeOnEarlyCancel: Boolean(settingsForm.refundFeeOnEarlyCancel),
-          sellerDecisionHours: Number(settingsForm.sellerDecisionHours),
-          noShowDefaultOutcome:
-            settingsForm.noShowDefaultOutcome as NoShowDefaultOutcome,
           payoutHoldHours: Number(settingsForm.payoutHoldHours),
           maxOpenHoldsPerUser: Number(settingsForm.maxOpenHoldsPerUser),
-          cancellationPolicyText: settingsForm.cancellationPolicyText,
-          noShowPolicyText: settingsForm.noShowPolicyText,
           grievanceOfficerName: settingsForm.grievanceOfficerName,
           grievanceOfficerEmail: settingsForm.grievanceOfficerEmail,
           grievanceOfficerPhone: settingsForm.grievanceOfficerPhone,
@@ -475,12 +465,9 @@ function AdminShell() {
       target: 'disputes' as TabKey,
     },
     {
-      title: 'Refunds & Missed Pickups',
-      count:
-        Number(ops.refundRequiredOrders ?? 0) + Number(ops.noShowPendingOrders ?? 0),
-      subtitle: `${Number(ops.refundRequiredOrders ?? 0)} refund req · ${Number(
-        ops.noShowPendingOrders ?? 0,
-      )} no-show pending`,
+      title: 'Refunds',
+      count: Number(ops.refundRequiredOrders ?? 0),
+      subtitle: 'Orders awaiting refund',
       target: 'orders' as TabKey,
     },
     {

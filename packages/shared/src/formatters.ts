@@ -240,7 +240,7 @@ export const ORDER_FILTER_OPTIONS: readonly OrderFilterOption[] = [
   {
     value: 'NO_SHOW_FORFEITED',
     label: 'Missed pickup',
-    description: 'Pickup window ended uncollected; either awaiting store decision or forfeited.',
+    description: 'Pickup missed. The store earns the food price, subject to dispute review.',
   },
   {
     value: 'MERCHANT_CANCELLED,FOOD_SAFETY_BLOCKED',
@@ -250,7 +250,7 @@ export const ORDER_FILTER_OPTIONS: readonly OrderFilterOption[] = [
   {
     value: 'CANCELLED',
     label: 'Cancelled by customer',
-    description: 'Cancelled by the customer before pickup.',
+    description: 'The customer released an unpaid hold.',
   },
   {
     value: 'REFUNDED,REFUND_REQUIRED',
@@ -368,7 +368,7 @@ const PAYABLE_KIND_LABELS: Record<string, string> = {
 
 const SETTLEMENT_OUTCOME_LABELS: Record<string, string> = {
   COLLECTED: 'Collected at store',
-  FORFEITED_TO_MERCHANT: 'Missed pickup · Merchant paid',
+  FORFEITED_TO_MERCHANT: 'Missed pickup · Merchant earning',
   REFUNDED_FULL: 'Full refund',
   REFUNDED_FOOD: 'Food refund',
   MERCHANT_CANCELLED_REFUND: 'Cancelled by partner (refunded)',

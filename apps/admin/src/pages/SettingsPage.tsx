@@ -1,9 +1,7 @@
 import { useState } from 'react';
 import {
-  formatNoShowDefaultLabel,
+  CANCELLATION_POLICY, MISSED_PICKUP_POLICY, PAYMENT_EXCEPTIONS,
   formatTaxModeLabel,
-  NO_SHOW_DEFAULT_OUTCOMES,
-  NoShowDefaultOutcome,
   TAX_MODES,
   TaxMode,
 } from '@dezzlr/shared';
@@ -15,14 +13,8 @@ export interface PlatformSettingsFormState {
   feeMaxPaise: number | string;
   taxMode: TaxMode | string;
   taxRateBps: number | string;
-  cancellationRefundCutoffMinutes: number | string;
-  refundFeeOnEarlyCancel: boolean;
-  sellerDecisionHours: number | string;
-  noShowDefaultOutcome: NoShowDefaultOutcome | string;
   payoutHoldHours: number | string;
   maxOpenHoldsPerUser: number | string;
-  cancellationPolicyText: string;
-  noShowPolicyText: string;
   grievanceOfficerName: string;
   grievanceOfficerEmail: string;
   grievanceOfficerPhone: string;
@@ -98,7 +90,7 @@ export function SettingsPage({
 
         <CollapsibleSection
           title="Platform Fee Formula & Tax Rules"
-          subtitle="Percentage fee, minimum/maximum bounds, tax mode, and cancellation cutoff."
+          subtitle="Percentage fee, minimum and maximum amounts, and tax mode."
           defaultOpen={true}
         >
           <div className="space-y-4">
@@ -179,103 +171,16 @@ export function SettingsPage({
                   className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
                 />
               </label>
-              <label className="block font-bold text-[#18221D]">
-                Cancellation Refund Cutoff (minutes)
-                <input
-                  type="number"
-                  min={0}
-                  max={1440}
-                  disabled={saving}
-                  value={settingsForm.cancellationRefundCutoffMinutes}
-                  onChange={(e) =>
-                    setSettingsForm({
-                      ...settingsForm,
-                      cancellationRefundCutoffMinutes: e.target.value,
-                    })
-                  }
-                  className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
-                />
-              </label>
             </div>
           </div>
         </CollapsibleSection>
 
         <CollapsibleSection
-          title="No-Show, Payout Hold & Anti-Hoarding Rules"
-          subtitle="Partner missed-pickup windows, payout release hold hours, and customer hold caps."
+          title="Payout and reservation holds"
+          subtitle="Set payout hold hours and the maximum open holds per customer."
           defaultOpen={false}
         >
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <div className="rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-3">
-              <label className="flex items-start gap-2 font-bold text-[#18221D]">
-                <input
-                  type="checkbox"
-                  disabled={saving}
-                  checked={Boolean(settingsForm.refundFeeOnEarlyCancel)}
-                  onChange={(e) =>
-                    setSettingsForm({
-                      ...settingsForm,
-                      refundFeeOnEarlyCancel: e.target.checked,
-                    })
-                  }
-                  className="mt-0.5 h-4 w-4 rounded accent-[#0B5D3B]"
-                />
-                <span>Refund platform fee on early cancellation</span>
-              </label>
-              <p className="mt-1.5 text-[11px] text-stone-500">
-                When checked, early customer cancellations refund food + platform fee. When unchecked, only food subtotal is refunded.
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-3">
-              <label className="block font-bold text-[#18221D]">
-                Partner decision window (hours)
-                <input
-                  type="number"
-                  min={1}
-                  max={168}
-                  disabled={saving}
-                  value={settingsForm.sellerDecisionHours}
-                  onChange={(e) =>
-                    setSettingsForm({
-                      ...settingsForm,
-                      sellerDecisionHours: e.target.value,
-                    })
-                  }
-                  className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-white px-3 py-2 font-medium"
-                />
-              </label>
-              <p className="mt-1.5 text-[11px] text-stone-500">
-                Hours (1–168) after a missed pickup for the store to choose resold or unsold.
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-3">
-              <label className="block font-bold text-[#18221D]">
-                No-show timeout outcome
-                <select
-                  disabled={saving}
-                  value={settingsForm.noShowDefaultOutcome}
-                  onChange={(e) =>
-                    setSettingsForm({
-                      ...settingsForm,
-                      noShowDefaultOutcome: e.target.value,
-                    })
-                  }
-                  className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-white px-3 py-2 font-medium"
-                >
-                  {NO_SHOW_DEFAULT_OUTCOMES.map((outcome) => (
-                    <option key={outcome} value={outcome}>
-                      {formatNoShowDefaultLabel(outcome)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <p className="mt-1.5 text-[11px] text-stone-500">
-                Default outcome when partner misses the decision deadline.
-              </p>
-            </div>
-
             <div className="rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-3">
               <label className="block font-bold text-[#18221D]">
                 Partner payout hold (hours)
@@ -330,38 +235,12 @@ export function SettingsPage({
           defaultOpen={false}
         >
           <div className="space-y-4">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <label className="block font-bold text-[#18221D]">
-                Cancellation Policy Copy
-                <textarea
-                  rows={2}
-                  disabled={saving}
-                  value={settingsForm.cancellationPolicyText}
-                  onChange={(e) =>
-                    setSettingsForm({
-                      ...settingsForm,
-                      cancellationPolicyText: e.target.value,
-                    })
-                  }
-                  className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] p-2.5 font-normal"
-                />
-              </label>
-              <label className="block font-bold text-[#18221D]">
-                No-Show Policy Copy
-                <textarea
-                  rows={2}
-                  disabled={saving}
-                  value={settingsForm.noShowPolicyText}
-                  onChange={(e) =>
-                    setSettingsForm({
-                      ...settingsForm,
-                      noShowPolicyText: e.target.value,
-                    })
-                  }
-                  className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] p-2.5 font-normal"
-                />
-              </label>
-            </div>
+            <section className="space-y-2 rounded-xl bg-stone-50 p-3 text-sm">
+              <h3 className="font-bold">Payment and pickup policy</h3>
+              <p>{CANCELLATION_POLICY}</p>
+              <p>{MISSED_PICKUP_POLICY}</p>
+              <p>{PAYMENT_EXCEPTIONS}</p>
+            </section>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <label className="block font-bold text-[#18221D]">
