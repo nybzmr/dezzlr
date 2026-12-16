@@ -36,14 +36,11 @@ Defined in [`packages/shared/src/state-machine.ts`](packages/shared/src/state-ma
 - **Reservation & Prepay**: `FEE_PENDING` / `RESERVED` -> `PAYMENT_PENDING` -> `CONFIRMED`
 - **Cancellation & Expiry**:
   - Unpaid expiry (`EXPIRE_RESERVATION`) -> `EXPIRED` (stock released)
-  - Customer early cancel before cutoff -> `CANCELLED` (automated refund queued)
+  - An unpaid release moves to `CANCELLED`. No cancellation after payment.
   - Merchant cancel -> `MERCHANT_CANCELLED` or `FOOD_SAFETY_BLOCKED` (full refund queued)
 - **Pickup Collection**: `CONFIRMED` -> `COLLECTED` (`merchant_payables` row created in `PENDING_HOLD` -> `ELIGIBLE` after hold period)
-- **Missed Pickup (No-Show)**:
-  - Expired pickup window + grace -> `NO_SHOW` with merchant decision deadline (`seller_decision_hours`)
-  - Merchant chooses `RESOLD` -> `REFUNDED` (food amount refunded to customer; platform fee retained)
-  - Merchant chooses `UNSOLD` -> `NO_SHOW_FORFEITED` (food payable created for merchant; platform fee retained)
-  - Deadline timeout (`SELLER_DECISION_TIMEOUT`) -> applies configured default outcome (`REFUND_CUSTOMER` or `KEEP_FOR_MERCHANT`)
+- **Late payments** can recover an expired hold only while the booked pickup and all items remain valid and available. Otherwise refund the full capture. A second captured payment has its own reversal in `duplicate_payment_refunds`.
+- **Missed pickup** goes directly from `CONFIRMED` to `NO_SHOW_FORFEITED` after grace. The merchant earns the food price. A dispute resolved for the customer refunds the whole charge and reverses the merchant liability.
 
 ---
 
@@ -53,12 +50,12 @@ Scheduled inside the MySQL `background_jobs` table (`SELECT ... FOR UPDATE SKIP 
 
 - `EXPIRE_RESERVATION` — releases held stock on unconfirmed orders past TTL + grace
 - `AUTO_REFUND` — dispatches refunds and reconciles settlement ledgers
-- `RECONCILE_PAYMENT` / `RECONCILE_GATEWAY` — checks pending gateway capture/refund state
+- `RECONCILE_PAYMENT` / `RECONCILE_GATEWAY` — checks pending gateway payments
 - `PICKUP_REMINDER` — sends upcoming pickup notifications
-- `DETECT_NO_SHOWS` — transitions overdue uncollected `CONFIRMED` orders to `NO_SHOW`
-- `SELLER_DECISION_REMINDER` / `SELLER_DECISION_TIMEOUT` — notifies merchants and settles overdue no-show decisions
+- `DETECT_NO_SHOWS` settles missed pickups once, including the stock change and merchant payable.
 - `PAYOUT_ELIGIBILITY` — promotes `PENDING_HOLD` payables to `ELIGIBLE` once hold/dispute windows clear
 - `NOTIFY_USER` — writes inbox alerts and dispatches Expo push notifications
+- `CHECK_PUSH_RECEIPTS` checks the outcome of accepted Expo tickets.
 
 ---
 

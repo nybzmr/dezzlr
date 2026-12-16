@@ -9,7 +9,7 @@
   - Every food listing requires **`VEG` (Veg Eggless)**, **`EGG` (Contains Egg)**, or **`NON_VEG`**.
   - Cross-field Zod validation in [`createListingSchema`](../packages/shared/src/schemas.ts) rejects incompatible combinations (for example, `VEG` declared alongside allergen `EGGS`, or `EGG` tagged alongside `VEGAN` or `JAIN`).
 - **Allergens & Traceability**: Listings require allergen declarations, `preparedAt`, `bestBefore` (`>= pickupEnd`), storage guidance, and pickup instructions displayed across discovery cards, checkout summaries, order tickets, and the counter QR scanner.
-- **Food Safety Recall / Stop-Sale**: Store staff or owners can cancel an active order/listing with `unsafeFood: true`, transitioning affected orders to `FOOD_SAFETY_BLOCKED` for full automatic refunds and creating an Admin record in `food_safety_incidents`.
+- **Food Safety Recall / Stop-Sale**: Store staff or owners can cancel an active order/listing with `unsafeFood: true`, transitioning affected orders to `FOOD_SAFETY_BLOCKED` for full automatic refunds including the platform fee.
 
 ---
 
@@ -23,6 +23,6 @@
 
 ## 3. Data Privacy & Grievance Redressal
 
-- **Self-Serve Customer Account Deletion (`DELETE /api/v1/auth/me`)**: Clears customer PII (`full_name`, `email`, `google_sub`, `avatar_url`, `phone`, `verified_phone`, `phone_verified_at`, `preferred_city`, `preferred_locality_id`, `notifications_enabled = 0`), sets `status = 'SUSPENDED'`, deletes `user_favorites`, `push_tokens`, and `phone_verification_otps`, and revokes active refresh tokens while keeping historical order accounting records intact. Deletion returns `409 Conflict` while active holds (`FEE_PENDING`, `PAYMENT_PENDING`), confirmed pickups (`CONFIRMED`), pending `NO_SHOW` orders, or `OPEN` disputes remain.
+- **Self-Serve Customer Account Deletion (`DELETE /api/v1/auth/me`)**: Clears customer PII (`full_name`, `email`, `google_sub`, `avatar_url`, `phone`, `verified_phone`, `phone_verified_at`, `preferred_city`, `preferred_locality_id`, `notifications_enabled = 0`), sets `status = 'SUSPENDED'`, deletes `user_favorites`, `push_tokens`, and `phone_verification_otps`, and revokes active refresh tokens while keeping historical order accounting records intact. Deletion returns `409 Conflict` while active holds (`FEE_PENDING`, `PAYMENT_PENDING`), confirmed pickups (`CONFIRMED`), or `OPEN` disputes remain.
 - **Session & Token Hygiene**: Refresh tokens are stored hashed in `refresh_tokens` and rotated on every use; web clients store refresh tokens exclusively in surface-scoped `HttpOnly` cookies (`dezzlr_refresh_customer`, `dezzlr_refresh_merchant`, `dezzlr_refresh_admin`).
 - **Grievance Desk**: Published via `GET /api/v1/config/public` (`grievanceOfficerName`, `email`, `phone`) and displayed inside the Customer Web/Mobile **Help** screen.

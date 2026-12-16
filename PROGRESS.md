@@ -1,5 +1,7 @@
 # Dezzlr Progress & Payout Reference
 
+For the ongoing hardening work, see [current status](docs/review/STATUS.md) and [payment policy](docs/PRICING_AND_SETTLEMENT.md).
+
 ## 1. Customer (`apps/customer-web`, `apps/customer-mobile`)
 - **Web pages (`src/pages/`)**: `DiscoverPage` (`/`), `OrdersPage` (`/orders`), `ImpactPage` (`/impact`), `InboxSupportPage` (`/help`, `/inbox`), `AuthPage` (`/account`).
 - **Web components (`src/components/`)**: `DietaryBadge`, `DisputeModal`, `EmailVerificationGate`, `OrderStatusBadge`, `PasswordRecoveryModal`, `PhoneVerificationGate`, `PickupSlotBanner`, `PolicyNotice`, `PricingBreakdown`, `QrCanvas`.
@@ -26,7 +28,7 @@
 - **Merchant APIs (`/api/v1/...`)**:
   - Store & team: `POST /auth/register/merchant`, `GET|PATCH /merchant/me`, `POST /merchant/documents/upload`, `POST /merchant/documents` (disabled stub), `GET /merchant/documents/:docId/file`, `POST /merchant/locations`, `PATCH /merchant/locations/:locationId/status`, `POST /merchant/staff`, `GET /merchant/analytics`.
   - Listings & products: `GET|POST /merchant/products`, `GET|PATCH|DELETE /merchant/products/:id`, `POST /merchant/products/:id/archive`; `GET|POST /merchant/listings`, `PATCH|DELETE /merchant/listings/:id`, `POST /merchant/listings/:id/pause|resume|withdraw|archive`, `GET /merchant/orders`, `POST /merchant/orders/:id/cancel`.
-  - Handover, no-shows & payouts: `POST /merchant/qr/inspect|collect|verify`, `GET /merchant/no-shows`, `POST /merchant/no-shows/:orderId/decision`, `GET|PUT /merchant/payout-account`, `GET /merchant/payouts` (legacy alias `GET /merchant/settlements`).
+  - Handover, no-shows & payouts: `POST /merchant/qr/inspect|collect|verify`, `GET /merchant/no-shows`, `GET|PUT /merchant/payout-account`, `GET /merchant/payouts` (legacy alias `GET /merchant/settlements`).
 
 ## 3. Admin (`apps/admin`)
 - **Pages (`src/pages/` + tabs in `App.tsx`)**: `AdminLoginPage`; tabs `PayoutsPage`, `DisputesPage`, `MerchantsPage`, `FinancePage`, `JobsPage`, `SettingsPage`; inline tabs in `App.tsx` for `Analytics`, `Moderation`, `Orders & Refunds`, `Food Safety`, `Support Desk`, `Users`, `Audit Logs`.
@@ -37,6 +39,9 @@
   - Disputes & payouts: `GET /admin/disputes`, `POST /admin/disputes/:id/resolve`, `POST /admin/merchants/:id/payout-account/verify`, `GET /admin/payouts/eligible-preview`, `POST|GET /admin/payouts/batches`, `GET /admin/payouts/batches/:id`, `GET /admin/payouts/batches/:id/export.csv`, `POST /admin/payouts/batches/:id/mark-paid`, `GET /admin/finance/summary`.
 
 ## 4. Collected Order to Merchant Payout Trace
+
+The same payout hold applies to missed pickups. After the grace period, the detection job creates a payable for the food price without a seller decision. A dispute resolved for the customer refunds the entire payment including the fee.
+
 1. **Collection creates payable**: Customer prepays online (food subtotal + platform fee + tax). At pickup, `POST /merchant/qr/collect` (`QrCollectionService.verifyAndCollect`) sets the order to `COLLECTED` and calls `PayoutsService.createPayableInTx`. That inserts one `merchant_payables` row (`kind = PAYABLE`, `amount_paise = food_subtotal_paise`) in `PENDING_HOLD` (or `HELD_DISPUTE` if `dispute_status = OPEN`). Platform fee and tax stay with Dezzlr.
 2. **Hold period**: `eligible_at = now + payout_hold_hours`. Default is **24 hours** (configurable `0–720` in `platform_settings` via Admin Settings). If a customer opens a dispute within 24h (`POST /orders/:id/dispute`), `holdForDispute` moves the row to `HELD_DISPUTE` until Admin resolves it (`UPHELD` restores hold/eligibility; refund sets `VOID`).
 3. **What releases it**: The `PAYOUT_ELIGIBILITY` job calls `PayoutsService.processPayoutEligibilityPass()`. It promotes `PENDING_HOLD` rows to `ELIGIBLE` when `eligible_at <= NOW(3)`, `dispute_status != 'OPEN'`, and `refunded_paise = 0`, then schedules the next run 10 minutes later.

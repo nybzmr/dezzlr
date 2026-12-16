@@ -1,14 +1,39 @@
-# Phase 2 · follow-up checks passed, two gaps remain
+# Phase 3 · order policy and correctness checkpoint
 
-16 December 2026 · hardening. Read [FINDINGS](FINDINGS.md) next. Leave the user's untracked DEZZLR_CODEX_PROMPT.md in place. Phase 0 evidence is in [BASELINE](BASELINE.md), [MAP](MAP.md) and [ROUTES](ROUTES.md). The old benchmark still fails on missing product_id.
+17 December 2026 · hardening. Work started at f7e6a00. Leave the untracked DEZZLR_CODEX_PROMPT.md in place. Read [FINDINGS](FINDINGS.md), [MAP](MAP.md), [ROUTES](ROUTES.md) and [settlement rules](../PRICING_AND_SETTLEMENT.md). Phase 0 results are in [BASELINE](BASELINE.md).
 
-## Scope and decisions
+## Owner decisions and completed work
+
+- No cancellation after payment. Only an unpaid hold can be released. Customer web, Expo, hosted checkout and terms reflect the rule. Merchant cancellation or inability to fulfil means a full refund including the platform fee. Missed pickup after grace pays the merchant through the normal hold. The merchant history is read-only. Customer-favour disputes include the entire charge. Other manual administrative accounting actions remain separate. See ae5aa1b, 7c9b2e9, f8025a8 and 71df733.
+- Keep conditional recovery after expiry only while all items are available, valid and within the booked pickup. Unfulfillable authorizations stay uncaptured. Refund unfulfillable captures and extra charges in full. Repeat delivery of the original capture cannot generate a refund. See 17cf5ea, e3aecad, d1d2893 and 5ebfff0. The previous cutoff and database upgrade review decisions were superseded. The owner confirmed there are only development fixtures. There is no legacy settlement workflow.
+- 5e7404f, 42a53dd, f781202 and 28f43ac cover refund reservations and provider status, database constraints, safe paise bounds, IST validation and pickup overlap. 6690cdb and 8915d1d guard job ownership, recurring work and interrupted payment receipts. Settlement locking, stock validation and webhook receipts now live in focused payments modules. Migrations 018–023 are listed in [DATABASE](../DATABASE.md).
+- Provider reference checked against Razorpay [normal refunds](https://razorpay.com/docs/api/refunds/create-normal/) and [capture](https://razorpay.com/docs/api/payments/capture/). The refund UUID is reused for the idempotency header and reference, and pending is distinct from processed. Provider responses were simulated locally.
+
+## Verification on 17 December
+
+Used Node 26.4.0, npm 12.0.2 and a Git export without the local .env. Installed with `npm ci --offline --ignore-scripts --no-audit` (1170 packages). Compared the committed changes under apps, packages and scripts through 5ebfff0 to the tested files with cmp. No differences.
+
+- `npm run build` and `npm run typecheck` exited 0. Vite warned about chunks over 500 kB on all three web builds.
+- `npm run test:unit` exited 0 with 25 shared, 89 API, 13 customer web and 15 portal checks, 142 total. Portal checks include rendered terms and refund policy, admin dispute options, merchant history and web/mobile translations. The shared tests also ran in America/Los_Angeles during IST work.
+- `npm run test:integration -w @dezzlr/api` passed 55/55 in 19.994 s with simulated payments and disposable MySQL 8.4.13 on loopback port 50622. SQL found 90 orders, 71 settled attempts with zero currency, charge or refund mismatches, no negative stock, and zero paise error on each of 55 settled outcomes. Those comprised 14 collected, 16 missed, 23 full and 2 administrative food refunds. Two duplicate reversals totalled 31,600 paise separately. Zero incorrect customer dispute resolutions.
+- Offline Expo exports with `npm run export:android -w @dezzlr/customer-mobile` and `npm run export:ios -w @dezzlr/customer-mobile` succeeded in separate temporary output directories, 4.9 MB bundles. Native device builds, browser E2E and live payments were not tested.
+- `npm run db:reset:dev` on a second disposable MySQL 8.4 instance at port 54470 applied all 23 migrations and seeded fixtures. Gross 246,700 − refunded 55,600 − fee 8,900 − merchant share 182,200 = 0 paise. Both temporary containers stopped. Run integration tests only on disposable databases because setup truncates tables.
+- The owner authorized rebuilding the development database. Checked NODE_ENV=development, exact database dezzlr, 127.0.0.1:3307, MySQL 9.7.1 and the checkout’s .dev/mysql/data directory, including a same-connection check before DROP DATABASE. It held 15 migrations and 16 orders. Recreated only dezzlr, ran `npm run db:migrate`, `npm run db:seed` with simulated payments and reran migration (up to date). No upload directory cleanup. Verified 23 migrations, 13 users, 16 orders, 13 settled attempts, 11 final outcomes, no payment mismatches, no negative stock, zero error per settled order. Restored the prior stopped server state. The local .env still selects Razorpay. Override PAYMENT_PROVIDER=simulated_razorpay when running local simulations.
+
+## Remaining Phase 3 work
+
+This is the first Phase 3 checkpoint. The requested paid-order policy is implemented. Continue with tests for outstanding order and payout state transitions, additional job retry paths, provider reconciliation after lost deliveries and remaining paise and IST call sites. Review service boundaries and duplicated contracts, validation and error handling with tests first. At 5ebfff0 auth.service.ts still has 2,805 lines and payments.service.ts 1,712. No open product question on this policy. Stop before Phase 4 for owner approval.
+
+The owner explicitly carried remaining Phase 2 work as known risks. Full per-record checks, independent dependency review, file validation, signed-in checkout and email prompts remain open. Temporary overrides, unexplained earlier worker warning, live integrations and device validation are still tracked. No production deployment or launch sign-off.
+
+
+## Phase 2 scope and decisions
 
 The user approved customer web, merchant, admin and Expo mobile for launch, with SMS only for verification. Existing email/password login remains. No email provider or Google client IDs are wired. The user approved 200 paid SMS requests across all flows per IST day. Migrations 016 and 017 add SMS usage and a push receipt job type. No live deployment, provider activation, domain purchase, pricing or refund changes. Caddy is the Compose HTTPS gateway. Hosting choice remains open for Phase 6.
 
-## Current handoff · 16 December 2026
+## Phase 2 handoff · 16 December 2026
 
-**Phase 3 is paused at the owner's request.** Obtain independent verification of per-record isolation and current dependency advisories before closing Phase 2. I recommend completing these checks before refactoring so that authorization behavior has a baseline. No other known issue needs to hold up Phase 3.
+These figures are historical. The Phase 3 route table now lists 133 routes including 55 explicit record references, with 371 permitted actor contexts across 224 role and route combinations.
 
 | Request | Result | Outstanding |
 |---|---|---|
@@ -17,7 +42,7 @@ The user approved customer web, merchant, admin and Expo mobile for launch, with
 | 3. SMS alerts | 715f057 adds a persistent admin dashboard alert and optional HTTPS callback. Synthetic tests passed for warning at 150, critical at 200, reset at 00:00 IST and independent attempts on two IST days. | **Locally verified.** No live recipient contacted. Owner configuration is optional for an external destination. See [deployment](../DEPLOYMENT.md#sms-and-push-delivery). |
 | 4. Jest and email recovery | The worker warning did not recur. 3b01248 corrected the three forgot-password screens and the merchant reset route. | **Known risks.** Original warning cause remains unknown. Separate signed-in email verification and password-change prompts still need alignment before launch. |
 
-### Latest checks
+### Phase 2 checks
 
 Used a fresh Git export without the local .env and compared changed files using cmp. Node 26.4.0, npm 12.0.2, eight available CPUs. Only synthetic SMS and notification requests were used. No live service changes.
 
@@ -32,9 +57,9 @@ Used a fresh Git export without the local .env and compared changed files using 
 
 ### Known risks and owner dependencies
 
-- **Independent verification needed** for the two open requests, full file validation and signed-in hosted checkout. Keep findings 04–11, 13 and 15–17 tracked. The two temporary dependency overrides exceed the parent ranges. See [SECURITY](SECURITY.md).
+- **Independent verification needed** for the two open requests, full file validation and signed-in hosted checkout. Keep findings 04–05, 08–11, 13 and 15–17 tracked. The two temporary dependency overrides exceed the parent ranges. See [SECURITY](SECURITY.md).
 - **Owner or environment dependent** work includes optional outgoing webhook configuration, delivery on live MSG91 and Expo devices, Razorpay activation and settlement, DNS/TLS, native builds, populated upgrades and backup restoration. No outbound alert URL was configured in the reviewed launch setup. The admin dashboard works without one.
-- Preserve conditional stock reclaim after expiry and the inclusive cancellation cutoff until the owner decides 06–07. Hosting selection remains for Phase 6. No Phase 3 changes made.
+- The owner resolved findings 06 and 07 in Phase 3. Hosting selection remains open for Phase 6.
 
 ## Earlier evidence
 

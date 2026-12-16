@@ -8,6 +8,8 @@ Hyperlocal surplus food marketplace connecting bakeries, cafes, and kitchens wit
 
 Dezzlr enables verified food businesses to list unsold daily inventory across explicit product categories—pastries, cakes, breads, savoury snacks, desserts, meal boxes, cafe combos, groceries, and individual items—paired with clear portion details, dietary classification (**Veg Eggless**, **Contains Egg**, **Non-Veg**), allergen declarations, and pickup time windows. Customers pay the full order total (food price plus platform fee and applicable tax) online via Razorpay and collect orders using single-use QR tickets or 6-character pickup codes.
 
+**No cancellation after payment.** Customers can release unpaid holds. Merchant cancellations, unfulfillable orders, duplicate captures and customer-favour disputes receive full refunds including fees. A missed pickup pays the merchant. See [payment and dispute policy](docs/PRICING_AND_SETTLEMENT.md).
+
 ---
 
 ## Repository Structure
@@ -96,7 +98,7 @@ npm run build
 - [MANUAL_TESTING.md](MANUAL_TESTING.md) — Manual QA checklist across web, mobile, merchant, and admin surfaces
 - [BENCHMARKS.md](BENCHMARKS.md) — Concurrency and database benchmark runner guide
 - [docs/API.md](docs/API.md) — HTTP `/api/v1` endpoint reference
-- [docs/DATABASE.md](docs/DATABASE.md) — Schema design and forward-only SQL migrations (`001`–`009`)
+- [docs/DATABASE.md](docs/DATABASE.md) — Schema design and forward-only SQL migrations (`001`–`023`)
 - [docs/PRICING_AND_SETTLEMENT.md](docs/PRICING_AND_SETTLEMENT.md) — Integer-paise fee calculation, cancellation rules, no-show settlement, and disputes
 - [docs/REGULATORY_COMPLIANCE.md](docs/REGULATORY_COMPLIANCE.md) — FSSAI traceability, encrypted payout storage, and account deletion
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — Production environment variables, migration ordering, and hosting notes

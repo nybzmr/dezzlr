@@ -21,7 +21,7 @@ All currency amounts use **integer paise**. All timestamps are ISO-8601 UTC stri
 | `POST /auth/referral/redeem` | `CUSTOMER` | Redeem an invite code prior to placing an active or paid order |
 | `POST /auth/phone/request-otp` | `CUSTOMER` | Issue a 6-digit phone verification OTP (`console` in dev/test; MSG91 in production) |
 | `POST /auth/phone/verify-otp` | `CUSTOMER` | Verify phone OTP and set `verified_phone` and `phone_verified_at` |
-| `DELETE /auth/me` | `CUSTOMER` | Anonymize customer PII and deactivate account (returns `409` while active holds, confirmed pickups, pending no-show decisions, or open disputes exist) |
+| `DELETE /auth/me` | `CUSTOMER` | Anonymize customer PII and deactivate account (returns `409` while active holds, confirmed pickups, or open disputes exist) |
 
 ---
 
@@ -42,10 +42,10 @@ All currency amounts use **integer paise**. All timestamps are ISO-8601 UTC stri
 | Method & Path | Auth | Purpose |
 | --- | --- | --- |
 | `POST /reservations` | `CUSTOMER` | Acquire inventory lock (`orders` -> `food_listings`), verify verified phone eligibility, compute integer prepay breakdown, and create order (`FEE_PENDING`) |
-| `GET /orders/my` | `CUSTOMER` | Customer orders with pickup window bounds, itemized details (`dietaryType`, `listingType`, `portionLabel`), no-show decision state, dispute state, `pickupCode`, and `qrToken` |
+| `GET /orders/my` | `CUSTOMER` | Customer orders with pickup window bounds, itemized details (`dietaryType`, `listingType`, `portionLabel`), missed-pickup time and settlement, dispute state, `pickupCode`, and `qrToken` |
 | `GET /orders/impact` | `CUSTOMER` | Personal and community rescued order/savings metrics (`totalMoneySavedPaise`, `estimatedFoodSavedKg`, `estimatedCo2AvoidedKg`, `recentRescues`) |
 | `GET /orders/:id` | `CUSTOMER` | Full order detail with pickup instructions and store coordinates |
-| `POST /orders/:id/cancel` | `CUSTOMER` | Release hold or cancel confirmed order (full refund before cutoff; post-cutoff cancellations route to merchant no-show decision) |
+| `POST /orders/:id/cancel` | `CUSTOMER` | Release an unpaid hold. Paid orders return 409. |
 | `POST /orders/:orderId/payment/initiate` | `CUSTOMER` | Create `payment_attempts` row and return Razorpay order payload or hosted mobile checkout URL |
 | `POST /orders/:orderId/payment/verify` | `CUSTOMER` | Verify Razorpay signature (`gatewayOrderId`, `gatewayPaymentId`, `signature`) and confirm order |
 | `POST /orders/:orderId/payment/simulate` | `CUSTOMER` | Non-production outcome simulator (`success`, `failure`, `duplicate_webhook`, `delayed_after_expiry`) |
@@ -69,9 +69,9 @@ All currency amounts use **integer paise**. All timestamps are ISO-8601 UTC stri
 | `GET /merchant/analytics` | `MERCHANT_*` | Store revenue, rescued units, and order status breakdown |
 | `GET /merchant/listings` · `POST /merchant/listings` · `PATCH /merchant/listings/:id` | `MERCHANT_*` | Manage itemized food listings with mandatory `dietaryType` (`VEG\|EGG\|NON_VEG`) |
 | `POST /merchant/listings/:id/pause` · `/resume` · `/withdraw` | `MERCHANT_*` | Listing availability transitions |
-| `GET /merchant/orders` · `POST /merchant/orders/:id/cancel` | `MERCHANT_*` | List store orders or cancel (`unsafeFood: true` triggers full refund and safety incident) |
+| `GET /merchant/orders` · `POST /merchant/orders/:id/cancel` | `MERCHANT_*` | List or cancel store orders. Paid cancellations refund the complete charge, including the fee. Unsafe food also blocks the listing. |
 | `POST /merchant/qr/inspect` · `/collect` · `/verify` | `MERCHANT_*` | Validate signed QR token or 6-character pickup code and atomically transition order to `COLLECTED` |
-| `GET /merchant/no-shows` · `POST /merchant/no-shows/:orderId/decision` | `MERCHANT_OWNER` | Review pending `NO_SHOW` orders and record `RESOLD` or `UNSOLD` decision |
+| `GET /merchant/no-shows` | Owner, staff | Read-only missed pickup history scoped to the merchant and assigned location. |
 | `GET /merchant/payout-account` · `PUT /merchant/payout-account` | `MERCHANT_OWNER` | Read masked or update UPI VPA / AES-256-GCM encrypted bank payout details |
 | `GET /merchant/payouts` · `GET /merchant/settlements` | `MERCHANT_*` | View `merchant_payables` holds, eligible items, and payout batch history |
 
@@ -86,3 +86,12 @@ All currency amounts use **integer paise**. All timestamps are ISO-8601 UTC stri
 | Public Config | `GET /config/public` |
 | Admin (`ADMIN`) | `GET /admin/analytics`, `GET /admin/merchants`, `GET /admin/merchants/:id/no-show-stats`, `GET /admin/documents/:docId/file`, `POST /admin/merchants/:id/verify`, `POST /admin/merchants/:id/payout-account/verify`, `GET /admin/listings`, `POST /admin/listings/:id/moderate`, `GET /admin/orders`, `GET /admin/users`, `PATCH /admin/users/:id/status`, `GET /admin/tickets`, `PATCH /admin/tickets/:id`, `GET /admin/incidents`, `PATCH /admin/incidents/:id`, `GET /admin/jobs`, `POST /admin/jobs/:id/retry`, `GET /admin/audit-logs`, `GET /admin/disputes`, `POST /admin/disputes/:id/resolve`, `GET /admin/payouts/eligible-preview`, `GET/POST /admin/payouts/batches`, `GET /admin/payouts/batches/:id`, `GET /admin/payouts/batches/:id/export.csv`, `POST /admin/payouts/batches/:id/mark-paid`, `GET /admin/finance/summary`, `POST /orders/:orderId/refund`, `GET/PATCH /admin/settings` |
 | Health & Metrics | `GET /health`, `GET /ready`, `GET /metrics` (optional `X-Metrics-Token` header) |
+
+## Payment and dispute policy
+
+- The customer sees **No cancellation after payment** before paying and in the terms.
+- Dispute kinds include `STORE_CLOSED`, `I_WAS_THERE`, `WRONG_FOOD`, `UNSAFE_FOOD` and `OTHER`. Collected orders allow only wrong or unsafe food. Admin resolution accepts `REFUND_FULL` or `UPHELD`. Manual refunds cannot bypass these rules.
+- Settings expose fixed policy descriptions. Admins can still set payout hold hours and open hold limits. Retired cancellation and merchant decision keys are rejected.
+- A duplicate capture can return `DUPLICATE_REFUND_REQUIRED` or `DUPLICATE_REFUNDED` and a `duplicateRefundId`. The original order keeps its payment and pickup state. Finance reports extra captures in `duplicateCharges.outstandingPaise` and `duplicateCharges.refundedPaise` for the selected order dates.
+
+See [settlement rules](PRICING_AND_SETTLEMENT.md).

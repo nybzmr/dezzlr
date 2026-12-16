@@ -1,6 +1,6 @@
 # ADR-008: Full Online Prepay, Seller No-Show Settlement, Payouts & Itemized Dietary UX
 
-- **Status**: Accepted (Supersedes the commercial collection model and legacy mystery-bag listing type of ADR-007)
+- **Status** Updated 17 December 2026. [Paid order policy](../PRICING_AND_SETTLEMENT.md) supersedes the original seller-decision and cancellation rules. Other decisions remain in place.
 - **Date**: 2026-12-11
 
 ## Context
@@ -13,7 +13,7 @@
 
 1. **Full Online Prepay & Double-Entry Settlement**:
    - Customers prepay `foodSubtotalPaise + platformFeePaise + platformFeeTaxPaise` online in integer paise via Razorpay (`calculateOrderTotals`).
-   - Uncollected `CONFIRMED` orders transition to `NO_SHOW` with a configurable Seller Decision window (default `12h`): `RESOLD` refunds the food amount while retaining the platform fee; `UNSOLD` retains the food amount in `merchant_payables` after a 24h dispute hold.
+   - After grace, a missed pickup credits the merchant automatically. This removes discretionary resale reporting and timeout refunds. A closed shop or failed fulfilment is handled through the dispute process, with a full refund when decided for the customer.
    - Payout settlement adds `merchant_payout_accounts` (AES-256-GCM bank credential encryption + UPI VPA), `payout_batches`, `order_disputes`, and mandatory checkout phone OTP verification (`005`–`007`).
 2. **Itemized Listings & Mandatory `VEG` / `EGG` / `NON_VEG`**:
    - Retire `SURPRISE_BAG` from `@dezzlr/shared` (`LISTING_TYPES`), UIs, and seed fixtures, with a forward-only backfill in `008_ux_features.sql`.

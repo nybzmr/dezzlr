@@ -16,7 +16,7 @@ docker compose --env-file .env.production up --build --wait --wait-timeout 180
 docker compose --env-file .env.production ps
 ```
 
-The API applies pending SQL files in filename order and records completed filenames in schema_migrations. List the release set with `ls apps/api/migrations/*.sql` (17 through 017 at Phase 2). Never seed production. Use a single migrator. If DDL fails, stop the rollout and inspect the actual schema before retrying. Partial files can commit changes.
+The API applies pending SQL files in filename order and records completed filenames in schema_migrations. List the release set with `ls apps/api/migrations/*.sql` (23 through 023 at this Phase 3 checkpoint). Migration 022 targets a fresh pre-launch database and removes the previous seller-decision columns and job types. Only development fixtures existed when the policy changed. Never seed production. Use a single migrator. If DDL fails, stop the rollout and inspect the actual schema before retrying. Partial files can commit changes.
 
 ## First admin and checks
 

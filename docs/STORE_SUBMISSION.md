@@ -10,7 +10,7 @@ Unified pre-submission checklist covering **Google Play Console** and **Apple Ap
 - **URL Scheme**: `dezzlr://` (used by hosted Razorpay checkout redirect `dezzlr://payment-result`)
 - **Required Live HTTPS URLs**:
   - **Privacy Policy URL**: `https://dezzlr.in/privacy`
-  - **Terms of Service / Cancellation & No-Show Policy URL**: `https://dezzlr.in/terms`
+  - **Terms of Service / Cancellation & No-Show Policy URL**: `https://dezzlr.in/legal/terms`
   - **Support & Grievance Contact URL**: `https://dezzlr.in/support`
   - **Web Account Deletion URL**: `https://dezzlr.in/account/delete` (in-app deletion triggers `DELETE /api/v1/auth/me` from **You -> Delete my account**)
 
@@ -37,7 +37,7 @@ Supply a dedicated non-admin customer reviewer account in **App Access** (Google
 - **Reviewer Email**: `<reviewer-customer-email>` (pre-verified phone attached so checkout can be tested end-to-end without SMS blockers, plus OTP test instructions if reviewing verification)
 - **Reviewer Password**: `<reviewer-customer-password>`
 - **Checkout Mode**: Hosted Razorpay test mode (`PAYMENT_PROVIDER=razorpay` with test key credentials) and test UPI/card instructions in Review Notes.
-- **Account Deletion Test Note**: Provide a disposable test account or registration flow instructions demonstrating **You -> Delete my account** (blocked with `409 Conflict` if active holds, confirmed orders, no-show decisions, or open disputes exist).
+- **Account Deletion Test Note**: Provide a disposable test account or registration flow instructions demonstrating **You -> Delete my account** (blocked with `409 Conflict` if active holds, confirmed orders, or open disputes exist).
 
 ## 5. Binary & Visual Asset Checklist
 

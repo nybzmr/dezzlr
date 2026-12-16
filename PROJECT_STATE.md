@@ -1,5 +1,7 @@
 # Project Implementation State
 
+For the ongoing hardening work, see [current status](docs/review/STATUS.md) and [payment policy](docs/PRICING_AND_SETTLEMENT.md).
+
 This document summarizes the current implemented capabilities across all workspaces in the Dezzlr monorepo and lists remaining external configuration items required for production deployment.
 
 ---
@@ -7,7 +9,7 @@ This document summarizes the current implemented capabilities across all workspa
 ## 1. Shared Domain (`packages/shared`)
 
 - **Money & Settlement (`src/money.ts`)**: Strictly integer-paise arithmetic (`calculateOrderTotals`, `calculateReservationFee`, `calculateSettlement`, `formatInr`) enforcing exact accounting conservation (`amount_charged_paise = refunded_paise + merchant_gross_payable_paise + platform_fee_kept_paise`).
-- **State Machine (`src/state-machine.ts`)**: Strict order transition guards covering pre-payment holds (`FEE_PENDING`, `RESERVED`, `PAYMENT_PENDING`), `CONFIRMED`, `COLLECTED`, `CANCELLED`, `EXPIRED`, `MERCHANT_CANCELLED`, `FOOD_SAFETY_BLOCKED`, `NO_SHOW`, `NO_SHOW_FORFEITED`, `REFUND_REQUIRED`, and `REFUNDED`.
+- **State Machine (`src/state-machine.ts`)**: Strict order transition guards covering pre-payment holds (`FEE_PENDING`, `RESERVED`, `PAYMENT_PENDING`), `CONFIRMED`, `COLLECTED`, `CANCELLED`, `EXPIRED`, `MERCHANT_CANCELLED`, `FOOD_SAFETY_BLOCKED`, `NO_SHOW_FORFEITED`, `REFUND_REQUIRED`, and `REFUNDED`.
 - **Validation & Catalog Rules (`src/constants.ts`, `src/schemas.ts`)**:
   - Product types (`PASTRY`, `CAKE`, `BREAD_BUN`, `SAVOURY_SNACK`, `DESSERT`, `MEAL`, `CAFE_COMBO`, `GROCERY_PACK`, `ITEM`) with display labels (`LISTING_TYPE_LABELS`).
   - Mandatory dietary classification (`VEG`, `EGG`, `NON_VEG`) and cross-field validation (`resolveListingDietary`, `createListingSchema`) preventing contradictory allergen/tag combinations.
@@ -16,7 +18,7 @@ This document summarizes the current implemented capabilities across all workspa
 
 ---
 
-## 2. Backend API & Database (`apps/api`, Migrations `001`–`009`)
+## 2. Backend API & Database (`apps/api`, Migrations `001`–`023`)
 
 - **Authentication, Google Sign-In & Phone Gating (`modules/auth`)**:
   - Password registration/login, JWT access tokens paired with rotated single-use refresh tokens, and surface-scoped `HttpOnly` cookies (`dezzlr_refresh_customer`, `dezzlr_refresh_merchant`, `dezzlr_refresh_admin`).
@@ -33,8 +35,8 @@ This document summarizes the current implemented capabilities across all workspa
   - Single-use HMAC-SHA256 QR ticket and 6-character counter pickup code verification.
   - Customer impact summary endpoint (`GET /api/v1/orders/impact`) aggregating money saved, rescued unit counts, and recent pickups.
 - **No-Show Settlement, Disputes, Payouts & Worker (`modules/no-show`, `modules/disputes`, `modules/payouts`, `modules/jobs`)**:
-  - Automated `NO_SHOW` transition after pickup grace elapses, 12-hour Seller Decision window (`RESOLD` food refund vs `UNSOLD` merchant settlement), and configurable timeout fallback.
-  - 24-hour customer dispute workflow holding eligible merchant payables until Admin resolution (`REFUND_FULL`, `REFUND_FOOD_ONLY`, `UPHELD`).
+  - Missed pickups settle to the merchant after grace. No cancellation after payment. Full refunds include the fee for merchant cancellation, failed fulfilment, duplicate charges and disputes decided for the customer.
+  - 24-hour customer dispute workflow holding eligible merchant payables until Admin resolution (`REFUND_FULL`, `UPHELD`).
   - AES-256-GCM encrypted merchant bank details (`PAYOUT_DATA_KEY`), UPI VPA support, payable hold release job (`PAYOUT_ELIGIBILITY`), CSV payout batch export, and UTR settlement recording.
   - Transactional MySQL job queue (`SELECT ... FOR UPDATE SKIP LOCKED`) with exponential backoff and Admin dead-letter retry.
 
@@ -44,7 +46,7 @@ This document summarizes the current implemented capabilities across all workspa
 
 - **Customer Web (`apps/customer-web`)**: Responsive web client adapting between mobile bottom navigation and desktop multi-column grids (`Tonight`, `Orders`, `Impact`, `Help`, `You`), featuring map/list toggles, store favorites bar, Veg/Egg/Non-Veg badges, pickup slot banners, `Active`/`Past` order tabs, profile/diet/area/notification editors, profile-scoped referral sharing, Google Sign-In, Razorpay Web Checkout, and EN/HI localization.
 - **Customer Mobile (`apps/customer-mobile`)**: Expo SDK 58 / Expo Router native application matching the 5-tab architecture (`Tonight`, `Orders`, `Impact`, `Help`, `You`), `SecureStore` session persistence, hosted WebBrowser checkout, Google OIDC / dev login, native share sheet invites, GPS with locality preset fallback, push notifications, and high-contrast pickup QR display.
-- **Merchant Portal (`apps/merchant`)**: Landscape-oriented operations dashboard with sidebar navigation, itemized listing composer enforcing Veg/Egg/Non-Veg and allergen consistency, split QR scanner & counter handover queue, live confirmed-order polling with audio/browser alerts, No-Show Seller Decision queue, payout ledger, and EN/HI switcher.
+- **Merchant Portal (`apps/merchant`)**: Landscape-oriented operations dashboard with sidebar navigation, itemized listing composer enforcing Veg/Egg/Non-Veg and allergen consistency, split QR scanner & counter handover queue, live confirmed-order polling with audio/browser alerts, read-only missed pickup history, payout ledger, and EN/HI switcher.
 - **Admin Console (`apps/admin`)**: Landscape-oriented governance workspace covering platform analytics, financial ledger reconciliation (`checkPaise`), payout batch creation/CSV export/UTR marking, dispute resolution with split previews, merchant KYC & payout verification, listing moderation (with product type & dietary tags), food safety incidents, support desk, settings, and dead-letter job management.
 
 ---

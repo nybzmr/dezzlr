@@ -21,8 +21,8 @@ This verifies the configured target is the local development database (`127.0.0.
 | Role / Persona | Email | Password | Verified State | Notes |
 | --- | --- | --- | --- | --- |
 | Primary Customer | `customer@dezzlr.local` | `CustomerPass123!` | Email & Phone verified | Diya Verma · `VEG` pref · Active `CONFIRMED` QR ticket (`BAK401`), collected history, favorites, impact metrics |
-| Customer (Retry Hold / Dispute) | `rahul@dezzlr.local` | `CustomerPass123!` | Email & Phone verified | Rahul Mishra · `ALL` pref · Active `PAYMENT_PENDING` hold for Retry Payment testing + open `NO_SHOW` dispute + failed refund case |
-| Customer (Refund & Disputes) | `neha@dezzlr.local` | `CustomerPass123!` | Email & Phone verified | Neha Kapoor · `EGG` pref · Early full refund history + forfeited disputed pickup |
+| Customer (Retry Hold / Dispute) | `rahul@dezzlr.local` | `CustomerPass123!` | Email & Phone verified | Rahul Mishra · `ALL` pref · Active `PAYMENT_PENDING` hold for Retry Payment testing + open missed-pickup dispute + failed refund case |
+| Customer (Refund & Disputes) | `neha@dezzlr.local` | `CustomerPass123!` | Email & Phone verified | Neha Kapoor · `EGG` pref · Merchant cancellation with full refund + forfeited disputed pickup |
 | New Customer (Unverified) | `newuser@dezzlr.local` | `CustomerPass123!` | **Unverified Email & Phone** | Kabir Joshi · `NON_VEG` pref · Zero orders; ideal for testing checkout Phone OTP gate & Email verification |
 
 ---
@@ -35,7 +35,7 @@ This verifies the configured target is the local development database (`127.0.0.
 | Bakehouse Counter Staff | `staff@dezzlr.local` | `MerchantPass123!` | `MERCHANT_STAFF` (`COUNTER_STAFF`) | Assigned to Sadar Bazar Counter; scan active ticket `BAK401` on Scanner / Orders |
 | Bakehouse Branch Manager | `manager@dezzlr.local` | `MerchantPass123!` | `MERCHANT_STAFF` (`MANAGER`) | Assigned to Civil Lines Outlet |
 | Civil Lines Brew & Bites | `cafe@dezzlr.local` | `MerchantPass123!` | `MERCHANT_OWNER` · `VERIFIED` | Verified payout account, pending storefront profile change request |
-| Station Road Homestyle Kitchen | `kitchen@dezzlr.local` | `MerchantPass123!` | `MERCHANT_OWNER` · `VERIFIED` (`review_flag`) | Unverified payout destination (blocks payout batching until admin verifies), `NO_SHOW` pending seller decision, moderated listing |
+| Station Road Homestyle Kitchen | `kitchen@dezzlr.local` | `MerchantPass123!` | `MERCHANT_OWNER` · `VERIFIED` (`review_flag`) | Unverified payout destination (blocks payout batching until admin verifies), missed pickup with payout held for dispute, moderated listing |
 | Gola Road Fresh Basket | `pending@dezzlr.local` | `MerchantPass123!` | `MERCHANT_OWNER` · `PENDING` | Pending KYC FSSAI PDF review in Admin Portal |
 | Kutchery Craft Patisserie | `patisserie@dezzlr.local` | `MerchantPass123!` | `MERCHANT_OWNER` · `UNDER_REVIEW` | Uploaded KYC docs & cover media ready for admin review |
 

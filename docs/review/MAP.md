@@ -1,4 +1,6 @@
-# System map at f2b9cd0
+# System map · Phase 3 payment and job updates
+
+Baseline paths refer to f2b9cd0. The lifecycle, jobs and new tables below reflect migrations through 023.
 
 ## Request and persistence paths
 
@@ -11,22 +13,22 @@ Under apps/api/src/modules, actor selection is visible in merchants/merchants.se
 ## Lifecycle
 
 - **Hold** — reservations.service.ts:78–398 locks the customer, checks phone and hold eligibility, validates store and stock, reserves quantities and writes an order with items in FEE_PENDING. RESERVED is also accepted by legacy paths. Unpaid holds can expire or cancel and release stock (482–653).
-- **Checkout** — payments.service.ts:139–239 creates or reuses an attempt. CREATED goes with PAYMENT_PENDING. The order's separate payment field moves from UNPAID to PENDING. Failure can leave the hold retryable while the attempt is FAILED (771–844,1387–1442). Verification, provider events and reconciliation converge on payment handling. Accepted capture records CAPTURED, CONFIRMED and PAID with pickup credentials (1783–1903).
-- **Late payment** — EXPIRED can return to PAYMENT_PENDING when stock and time checks permit reclaim (1226–1329). A capture that cannot be fulfilled can queue a full refund instead (1650–1738). The shared transition list omits reclaim.
-- **Pickup** — QR or pickup code collection moves CONFIRMED to COLLECTED (qr-collection.service.ts:339–424). Customer cancellation moves to CANCELLED, with qualifying refunds based on cutoff and fee settings. Late cancellation enters seller decision handling. Merchant cancellation uses MERCHANT_CANCELLED or FOOD_SAFETY_BLOCKED and queues a refund when paid (reservations.service.ts:659–850).
-- **Missed pickup** — after grace, CONFIRMED becomes NO_SHOW. The seller or configured timeout selects RESOLD for a food refund or UNSOLD for merchant credit. The latter changes NO_SHOW to NO_SHOW_FORFEITED and preserves a late cancellation's CANCELLED state (no-show.service.ts:69–159,494–538,557–673).
-- **Refund** — refunds.service.ts:161–195 creates a PENDING refund and AUTO_REFUND work. Unless preserving order status, the order becomes REFUND_REQUIRED and payment field REFUND_PENDING. Processing records PROCESSED or FAILED. Success records the actual amount, sets attempt PARTIALLY_REFUNDED or REFUNDED and writes order REFUNDED (351–423,596). Use amounts to distinguish partial from full.
+- **Checkout** — payments.service.ts creates or reuses a payment attempt. A failed payment can leave its hold open for retry. Verification and payment events use settlement.ts to lock the order and check the currency, amount, attempt and payment ID before and after gateway capture. A verified capture confirms the order and issues pickup credentials.
+- **Late payment** — settlement-stock.ts checks the booked slot, item validity and quantities. EXPIRED can return to PAYMENT_PENDING after a successful reclaim. A capture that cannot be fulfilled needs a full refund. An unpaid release is final. A duplicate capture uses a separate reversal, so the original sale remains intact.
+- **Pickup** — QR or code collection moves CONFIRMED to COLLECTED. Only unpaid holds allow customer release. Merchant cancellation or a safety stop releases reserved inventory and queues a full refund for paid orders.
+- **Missed pickup** — after grace, no-show.service.ts moves CONFIRMED directly to NO_SHOW_FORFEITED. In one transaction it consumes reserved quantities, records FORFEITED_TO_MERCHANT and creates a merchant payable.
+- **Refund** — refunds.service.ts reserves the amount and enqueues AUTO_REFUND. Pending or failed requests block overlapping requests. Only a processed refund updates sale totals. A dispute decided for a customer always includes the fee. The separate administrative accounting API supports partial amounts outside these cases. See [policy](../PRICING_AND_SETTLEMENT.md).
 - **Settlement** — merchant_payables tracks PENDING_HOLD → ELIGIBLE → BATCHED → PAID. Disputes are a separate dimension, OPEN → RESOLVED_CUSTOMER or RESOLVED_MERCHANT. They can freeze lines as HELD_DISPUTE, release or void them, or generate an adjustment for already batched or paid money (disputes.service.ts:151,387–433 and payouts.service.ts:97–339). Admin prepares a batch, exports CSV and records payment. An admin status alone cannot demonstrate bank settlement.
 
 ## Worker
 
-jobs/jobs-worker.service.ts:39–69,151–258,273–382 runs in the API when enabled outside test. Each poll recovers stale leases, expires listings and checks the daily hold-counter reset. A transaction claims up to 20 due PENDING rows with SKIP LOCKED, marks PROCESSING and increments attempts. Handlers run serially after claim. Completion writes COMPLETED. Failure reschedules with exponential delay capped at 300 seconds or enters DEAD_LETTER. Admin can request retry.
+jobs/jobs-worker.service.ts leases due PENDING rows with SKIP LOCKED in batches of 20 by default. Handlers run serially after claim. A stale worker cannot finalize a reassigned lease. Completion, retry with exponential delay up to 300 seconds or DEAD_LETTER and renewal of a recurring schedule share a transaction. Admins can retry dead letters. Handlers still need to tolerate repeated execution.
 
 | Schedule | Jobs and purpose |
 |---|---|
 | Seeded on start, then self-scheduled | RECONCILE_GATEWAY every 5 minutes, DETECT_NO_SHOWS every 60 seconds, PAYOUT_ELIGIBILITY every 10 minutes |
 | Per order or attempt | EXPIRE_RESERVATION releases stock, RECONCILE_PAYMENT checks a payment, AUTO_REFUND processes a refund |
-| Per notification or deadline | NOTIFY_USER dispatches messages, PICKUP_REMINDER checks pickup, SELLER_DECISION_REMINDER prompts the merchant, SELLER_DECISION_TIMEOUT applies the configured outcome |
+| Per notification | NOTIFY_USER dispatches messages, PICKUP_REMINDER checks pickup and CHECK_PUSH_RECEIPTS checks Expo tickets |
 
 ## Physical model
 
@@ -36,6 +38,7 @@ Read from information_schema.tables and key_column_usage on the migrated test in
 |---|---|
 | `audit_logs` | — |
 | `background_jobs` | — |
+| `duplicate_payment_refunds` | (order_id, payment_attempt_id) → payment_attempts(order_id, id) |
 | `email_verification_otps` | user_id → users.id |
 | `food_listings` | location_id → merchant_locations.id, merchant_id → merchants.id, product_id → products.id |
 | `food_safety_incidents` | listing_id → food_listings.id, merchant_id → merchants.id, order_id → orders.id, reported_by_user_id → users.id, resolved_by_admin_id → users.id |
@@ -64,9 +67,10 @@ Read from information_schema.tables and key_column_usage on the migrated test in
 | `products` | merchant_id → merchants.id |
 | `push_tokens` | user_id → users.id |
 | `refresh_tokens` | user_id → users.id |
-| `refunds` | order_id → orders.id, payment_attempt_id → payment_attempts.id |
+| `refunds` | order_id → orders.id, payment_attempt_id → payment_attempts.id, (order_id, payment_attempt_id) → payment_attempts(order_id, id) |
 | `reviews` | customer_id → users.id, location_id → merchant_locations.id, merchant_id → merchants.id, order_id → orders.id |
 | `schema_migrations` | — |
+| `sms_daily_usage` | — |
 | `support_tickets` | merchant_id → merchants.id, order_id → orders.id, resolved_by_admin_id → users.id, user_id → users.id |
 | `user_favorites` | location_id → merchant_locations.id, user_id → users.id |
 | `users` | referred_by_user_id → users.id |
