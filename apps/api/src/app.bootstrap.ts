@@ -76,7 +76,7 @@ export function configureApp(app: INestApplication, config: AppConfig): void {
 
   const origins = config.CORS_ORIGINS.split(',')
     .map((o) => o.trim())
-    .filter(Boolean);
+    .filter((origin) => origin && origin !== 'null' && origin !== '*');
 
   app.enableCors({
     origin: origins.length > 0 ? origins : false,
@@ -91,6 +91,23 @@ export function configureApp(app: INestApplication, config: AppConfig): void {
       'X-Razorpay-Signature',
       'X-Razorpay-Event-Id',
     ],
+  });
+
+  // CORS controls browser reads. Check the source before auth POSTs can set,
+  // rotate or clear cookies. Native clients send JSON without browser headers.
+  const authPath = '/' + config.API_PREFIX.replace(/^\/+|\/+$/g, '') + '/auth';
+  app.use(authPath, (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (req.method !== 'POST') return next();
+    const origin = req.get('Origin');
+    const allowed = origin !== undefined
+      ? origins.includes(origin)
+      : !req.get('Sec-Fetch-Site') && req.is('application/json');
+    if (allowed) return next();
+    res.status(403).json({
+      statusCode: 403,
+      code: 'AUTH_ORIGIN_DENIED',
+      message: 'Request origin not allowed',
+    });
   });
 
   app.setGlobalPrefix(config.API_PREFIX, {

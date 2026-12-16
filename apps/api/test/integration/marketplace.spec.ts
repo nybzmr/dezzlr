@@ -166,6 +166,26 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     }
   });
 
+  it('uses the configured browser origins for CORS and auth writes, preserving native JSON', async () => {
+    const origin = config.CORS_ORIGINS.split(',')[0]!.trim();
+    const route = `${prefix}/auth/logout`;
+    await request(app.getHttpServer()).options(route)
+      .set('Origin', origin).set('Access-Control-Request-Method', 'POST')
+      .expect('access-control-allow-origin', origin)
+      .expect('access-control-allow-credentials', 'true').expect(204);
+    await request(app.getHttpServer()).post(route)
+      .set('Origin', origin).send({}).expect(200);
+    await request(app.getHttpServer()).post(route)
+      .set('X-Client-Platform', 'mobile').send({}).expect(200);
+    for (const source of ['null', 'https://unlisted.example']) {
+      const result = await request(app.getHttpServer()).post(route)
+        .set('Origin', source).send({}).expect(403);
+      expect(result.headers['access-control-allow-origin']).toBeUndefined();
+      expect(result.headers['set-cookie']).toBeUndefined();
+    }
+    await request(app.getHttpServer()).post(route).type('form').send({}).expect(403);
+  });
+
   async function registerVerifiedMerchant(
     tag: string,
     lat = 27.9462,
