@@ -95,6 +95,7 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
             status: 'EXPIRED',
             currency: 'INR',
             owner_user_id: 'owner-1',
+            total_paise: 14900,
           },
         ],
       ])
@@ -212,6 +213,7 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
             status: 'EXPIRED',
             currency: 'INR',
             owner_user_id: 'owner-1',
+            total_paise: 14900,
           },
         ],
       ])
@@ -255,6 +257,7 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
             currency: 'INR',
             pickup_slot_end: futurePickupEnd,
             owner_user_id: 'owner-1',
+            total_paise: 14900,
           },
         ],
       ])

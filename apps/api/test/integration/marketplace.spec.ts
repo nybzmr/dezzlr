@@ -1,3 +1,4 @@
+import { PaymentsService } from '../../src/modules/payments/payments.service';
 import { METHOD_METADATA } from '@nestjs/common/constants';
 import { ModulesContainer, Reflector } from '@nestjs/core';
 import { ExecutionContextHost } from '@nestjs/core/helpers/execution-context-host';
@@ -5720,7 +5721,42 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(await db.query("SELECT id FROM order_events WHERE order_id = ? AND to_status = 'CONFIRMED'", [order.id]))
       .toHaveLength(1);
     expect(await db.query('SELECT id FROM refunds WHERE order_id = ?', [order.id])).toHaveLength(0);
+
+    // A different payment is not an idempotent replay, even at the same amount.
+    expect(await deliver('payment.captured', { ...payment, id: 'pay_other_capture' }))
+      .toMatchObject({ status: 'FAILED', code: 'PAYMENT_SETTLEMENT_CONFLICT' });
+    expect(await state()).toEqual(settled);
   });
+
+  it('does not refund an existing capture when the no-show decision is pending', async () => {
+    const { orderId } = await paidOrder('replay');
+    await db.execute('UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 1 DAY) WHERE id = ?', [orderId]);
+    await noShowService.detectAndMarkNoShows();
+    const [row] = await db.query<mysql.RowDataPacket[]>(
+      'SELECT * FROM payment_attempts WHERE order_id = ?', [orderId],
+    );
+    const result = await app.get(PaymentsService).settleGatewayPayment({
+      gatewayOrderId: row!.gateway_order_id, gatewayPaymentId: row!.gateway_payment_id,
+      capturedAmountPaise: row!.amount_paise, capturedCurrency: 'INR', alreadyCaptured: true,
+      actorType: 'SYSTEM', actorId: null, rawPayload: {},
+    });
+    expect(result.status).toBe('NO_SHOW');
+    expect(await db.query('SELECT id FROM refunds WHERE order_id = ?', [orderId])).toHaveLength(0);
+  });
+
+  async function paidOrder(tag: string) {
+    const shop = await registerVerifiedMerchant(tag);
+    const listing = await publishListing(shop.token, shop.locationId);
+    const customer = await registerCustomer(tag);
+    const auth = `Bearer ${customer.token}`;
+    const { body: order } = await request(app.getHttpServer()).post(`${prefix}/reservations`)
+      .set('Authorization', auth)
+      .send({ locationId: shop.locationId, items: [{ listingId: listing.id, quantity: 1 }] })
+      .expect(201);
+    await request(app.getHttpServer()).post(`${prefix}/orders/${order.id}/payment/simulate`)
+      .set('Authorization', auth).send({ outcome: 'success' }).expect(200);
+    return { orderId: order.id as string, amount: order.totalPayablePaise as number, listingId: listing.id };
+  }
 
   it.each(['qrToken', 'pickupCode'] as const)('checks both ends of the collection window with %s', async kind => {
     const shop = await registerVerifiedMerchant('timing-' + kind.toLowerCase());

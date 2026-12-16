@@ -1,0 +1,111 @@
+import { PoolConnection, RowDataPacket } from 'mysql2/promise';
+import { OrderStatus } from '@dezzlr/shared';
+import { Errors } from '../../common/errors';
+import { AuditService } from '../audit/audit.service';
+
+export interface SettlementInput {
+  gatewayOrderId: string;
+  gatewayPaymentId: string;
+  expectedCustomerId?: string;
+  capturedAmountPaise?: number | null;
+  capturedCurrency?: string | null;
+  actorType: 'CUSTOMER' | 'WEBHOOK' | 'SYSTEM';
+  actorId: string | null;
+}
+
+// Recheck under the same lock order both before and after the external capture.
+export async function lockSettlement(
+  conn: PoolConnection,
+  audit: AuditService,
+  input: SettlementInput,
+) {
+  const [attemptLookup] = await conn.query<RowDataPacket[]>(
+    'SELECT id, order_id FROM payment_attempts WHERE gateway_order_id = ? LIMIT 1',
+    [input.gatewayOrderId],
+  );
+  const lookupRow = attemptLookup[0];
+  if (!lookupRow) {
+    throw Errors.notFound(
+      'PAYMENT_ATTEMPT_NOT_FOUND',
+      `No payment attempt found for gatewayOrderId ${input.gatewayOrderId}`,
+    );
+  }
+
+  const orderId = String(lookupRow.order_id);
+  const [orderRows] = await conn.query<RowDataPacket[]>(
+    `SELECT o.*, m.owner_user_id
+     FROM orders o
+     JOIN merchants m ON m.id = o.merchant_id
+     WHERE o.id = ? FOR UPDATE`,
+    [orderId],
+  );
+  const order = orderRows[0];
+  if (!order) throw Errors.notFound('ORDER_NOT_FOUND', 'Order not found');
+  if (input.expectedCustomerId && String(order.customer_id) !== input.expectedCustomerId) {
+    throw Errors.forbidden(
+      'ORDER_ACCESS_DENIED',
+      'Reservation belongs to a different user',
+    );
+  }
+
+  const [attemptRows] = await conn.query<RowDataPacket[]>(
+    `SELECT * FROM payment_attempts WHERE order_id = ? AND
+      (id = ? OR status IN ('CAPTURED', 'REFUND_PENDING', 'PARTIALLY_REFUNDED', 'REFUNDED'))
+     FOR UPDATE`,
+    [orderId, lookupRow.id],
+  );
+  const attempt = attemptRows.find(row => row.id === lookupRow.id);
+  if (!attempt) {
+    throw Errors.notFound(
+      'PAYMENT_ATTEMPT_NOT_FOUND',
+      `No payment attempt found for gatewayOrderId ${input.gatewayOrderId}`,
+    );
+  }
+
+  const expectedAmountPaise = Number(attempt.amount_paise);
+  const expectedCurrency = String(order.currency).toUpperCase();
+  const capturedAmount = input.capturedAmountPaise;
+  const capturedCurrency = input.capturedCurrency
+    ? String(input.capturedCurrency).toUpperCase()
+    : '';
+
+  if (
+    typeof capturedAmount !== 'number' ||
+    !Number.isSafeInteger(capturedAmount) ||
+    expectedAmountPaise !== Number(order.total_paise) ||
+    String(attempt.currency).toUpperCase() !== expectedCurrency ||
+    capturedAmount !== expectedAmountPaise ||
+    capturedCurrency !== expectedCurrency
+  ) {
+    await audit.record({
+      actorUserId: input.actorId,
+      actorRole: input.actorType,
+      action: 'PAYMENT_AMOUNT_MISMATCH',
+      entityType: 'order',
+      entityId: orderId,
+      after: {
+        source: input.actorType,
+        gatewayOrderId: input.gatewayOrderId,
+        gatewayPaymentId: input.gatewayPaymentId,
+        expectedAmountPaise,
+        capturedAmountPaise: capturedAmount ?? null,
+        expectedCurrency,
+        capturedCurrency: input.capturedCurrency ?? null,
+      },
+    });
+    throw Errors.conflict(
+      'PAYMENT_AMOUNT_MISMATCH',
+      `Captured payment (${capturedAmount ?? 'unknown'} ${input.capturedCurrency ?? ''}) does not match expected (${expectedAmountPaise} ${expectedCurrency})`,
+    );
+  }
+
+  const settled = attemptRows.find(row => row.status !== 'CREATED' && row.status !== 'FAILED');
+  if (settled && (settled.id !== attempt.id || settled.gateway_payment_id !== input.gatewayPaymentId)) {
+    throw Errors.conflict('PAYMENT_SETTLEMENT_CONFLICT', 'A different payment already settled this order');
+  }
+  return {
+    orderId, order, attempt, expectedAmountPaise, expectedCurrency,
+    currentStatus: order.status as OrderStatus,
+    replay: Boolean(settled),
+  };
+}

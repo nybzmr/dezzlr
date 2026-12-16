@@ -1,3 +1,4 @@
+import { lockSettlement, SettlementInput } from './settlement';
 import crypto from 'node:crypto';
 import { forwardRef, HttpException, Inject, Injectable } from '@nestjs/common';
 import { PoolConnection, RowDataPacket } from 'mysql2/promise';
@@ -720,7 +721,7 @@ export class PaymentsService {
             resp && typeof resp === 'object' && 'code' in resp
               ? String((resp as { code?: unknown }).code)
               : '';
-          if (code === 'PAYMENT_AMOUNT_MISMATCH') {
+          if (code === 'PAYMENT_AMOUNT_MISMATCH' || code === 'PAYMENT_SETTLEMENT_CONFLICT') {
             await this.db.execute(
               `UPDATE payment_webhook_events
                SET processing_status = 'FAILED'
@@ -731,7 +732,7 @@ export class PaymentsService {
               received: true,
               deduplicated: false,
               status: 'FAILED',
-              code: 'PAYMENT_AMOUNT_MISMATCH',
+              code,
             };
           }
         }
@@ -1079,18 +1080,11 @@ export class PaymentsService {
 
   private async prepareOrderForSettlementInTx(
     conn: PoolConnection,
-    input: {
-      gatewayOrderId: string;
-      gatewayPaymentId: string;
-      expectedCustomerId?: string;
-      capturedAmountPaise?: number | null;
-      capturedCurrency?: string | null;
-      actorType: 'CUSTOMER' | 'WEBHOOK' | 'SYSTEM';
-      actorId: string | null;
-    },
+    input: SettlementInput,
   ): Promise<
     | {
         outcome: 'ALREADY_CONFIRMED';
+        alreadyRefunded: boolean;
         orderId: string;
         orderNumber: string;
         status: OrderStatus;
@@ -1115,86 +1109,12 @@ export class PaymentsService {
         reason: string;
       }
   > {
-    const [attemptLookup] = await conn.query<RowDataPacket[]>(
-      'SELECT id, order_id FROM payment_attempts WHERE gateway_order_id = ? LIMIT 1',
-      [input.gatewayOrderId],
-    );
-    const lookupRow = attemptLookup[0];
-    if (!lookupRow) {
-      throw Errors.notFound(
-        'PAYMENT_ATTEMPT_NOT_FOUND',
-        `No payment attempt found for gatewayOrderId ${input.gatewayOrderId}`,
-      );
-    }
-
-    const orderId = String(lookupRow.order_id);
-    const [orderRows] = await conn.query<RowDataPacket[]>(
-      `SELECT o.*, m.owner_user_id
-       FROM orders o
-       JOIN merchants m ON m.id = o.merchant_id
-       WHERE o.id = ? FOR UPDATE`,
-      [orderId],
-    );
-    const order = orderRows[0];
-    if (!order) throw Errors.notFound('ORDER_NOT_FOUND', 'Order not found');
-    if (input.expectedCustomerId && String(order.customer_id) !== input.expectedCustomerId) {
-      throw Errors.forbidden(
-        'ORDER_ACCESS_DENIED',
-        'Reservation belongs to a different user',
-      );
-    }
-
-    const [attemptRows] = await conn.query<RowDataPacket[]>(
-      'SELECT * FROM payment_attempts WHERE id = ? FOR UPDATE',
-      [lookupRow.id],
-    );
-    const attempt = attemptRows[0];
-    if (!attempt) {
-      throw Errors.notFound(
-        'PAYMENT_ATTEMPT_NOT_FOUND',
-        `No payment attempt found for gatewayOrderId ${input.gatewayOrderId}`,
-      );
-    }
-
-    const expectedAmountPaise = Number(attempt.amount_paise);
-    const expectedCurrency = String(order.currency).toUpperCase();
-    const capturedAmount = input.capturedAmountPaise;
-    const capturedCurrency = input.capturedCurrency
-      ? String(input.capturedCurrency).toUpperCase()
-      : '';
-
-    if (
-      typeof capturedAmount !== 'number' ||
-      !Number.isInteger(capturedAmount) ||
-      capturedAmount !== expectedAmountPaise ||
-      capturedCurrency !== expectedCurrency
-    ) {
-      await this.audit.record({
-        actorUserId: input.actorId,
-        actorRole: input.actorType,
-        action: 'PAYMENT_AMOUNT_MISMATCH',
-        entityType: 'order',
-        entityId: orderId,
-        after: {
-          source: input.actorType,
-          gatewayOrderId: input.gatewayOrderId,
-          gatewayPaymentId: input.gatewayPaymentId,
-          expectedAmountPaise,
-          capturedAmountPaise: capturedAmount ?? null,
-          expectedCurrency,
-          capturedCurrency: input.capturedCurrency ?? null,
-        },
-      });
-      throw Errors.conflict(
-        'PAYMENT_AMOUNT_MISMATCH',
-        `Captured payment (${capturedAmount ?? 'unknown'} ${input.capturedCurrency ?? ''}) does not match expected (${expectedAmountPaise} ${expectedCurrency})`,
-      );
-    }
-
-    const currentStatus = String(order.status) as OrderStatus;
-    if (currentStatus === 'CONFIRMED' || currentStatus === 'COLLECTED') {
+    const { orderId, order, attempt, currentStatus, replay, expectedAmountPaise, expectedCurrency } =
+      await lockSettlement(conn, this.audit, input);
+    if (replay || currentStatus === 'CONFIRMED' || currentStatus === 'COLLECTED') {
       return {
         outcome: 'ALREADY_CONFIRMED',
+        alreadyRefunded: attempt.status !== 'CAPTURED' && replay,
         orderId,
         orderNumber: String(order.order_number),
         status: currentStatus,
@@ -1441,27 +1361,9 @@ export class PaymentsService {
     };
   }
 
-  async settleGatewayPayment(input: {
-    gatewayOrderId: string;
-    gatewayPaymentId: string;
-    alreadyCaptured: boolean;
-    expectedCustomerId?: string;
-    capturedAmountPaise?: number | null;
-    capturedCurrency?: string | null;
-    actorType: 'CUSTOMER' | 'WEBHOOK' | 'SYSTEM';
-    actorId: string | null;
-    rawPayload: unknown;
-  }) {
+  async settleGatewayPayment(input: SettlementInput & { alreadyCaptured: boolean; rawPayload: unknown }) {
     const prep = await this.db.withTransaction((conn) =>
-      this.prepareOrderForSettlementInTx(conn, {
-        gatewayOrderId: input.gatewayOrderId,
-        gatewayPaymentId: input.gatewayPaymentId,
-        expectedCustomerId: input.expectedCustomerId,
-        capturedAmountPaise: input.capturedAmountPaise,
-        capturedCurrency: input.capturedCurrency,
-        actorType: input.actorType,
-        actorId: input.actorId,
-      }),
+      this.prepareOrderForSettlementInTx(conn, input),
     );
 
     if (prep.outcome === 'ALREADY_CONFIRMED') {
@@ -1470,7 +1372,7 @@ export class PaymentsService {
         orderNumber: prep.orderNumber,
         status: prep.status,
         dezzlrReceiptNumber: prep.dezzlrReceiptNumber,
-        alreadyConfirmed: true,
+        ...(prep.alreadyRefunded ? { alreadyRefunded: true } : { alreadyConfirmed: true }),
       };
     }
 
@@ -1489,17 +1391,7 @@ export class PaymentsService {
         );
       }
 
-      return this.db.withTransaction((conn) =>
-        this.confirmCapturedPaymentInTx(conn, {
-          gatewayOrderId: input.gatewayOrderId,
-          gatewayPaymentId: input.gatewayPaymentId,
-          capturedAmountPaise: input.capturedAmountPaise,
-          capturedCurrency: input.capturedCurrency,
-          actorType: input.actorType,
-          actorId: input.actorId,
-          rawPayload: input.rawPayload,
-        }),
-      );
+      return this.db.withTransaction(conn => this.confirmCapturedPaymentInTx(conn, input));
     }
 
     let finalPayload = input.rawPayload;
@@ -1534,109 +1426,23 @@ export class PaymentsService {
     }
 
     return this.db.withTransaction((conn) =>
-      this.confirmCapturedPaymentInTx(conn, {
-        gatewayOrderId: input.gatewayOrderId,
-        gatewayPaymentId: input.gatewayPaymentId,
-        capturedAmountPaise: input.capturedAmountPaise,
-        capturedCurrency: input.capturedCurrency,
-        actorType: input.actorType,
-        actorId: input.actorId,
-        rawPayload: finalPayload,
-      }),
+      this.confirmCapturedPaymentInTx(conn, { ...input, rawPayload: finalPayload }),
     );
   }
 
-  async confirmCapturedPaymentInTx(
+  private async confirmCapturedPaymentInTx(
     conn: PoolConnection,
-    input: {
-      gatewayOrderId: string;
-      gatewayPaymentId: string;
-      capturedAmountPaise?: number | null;
-      capturedCurrency?: string | null;
-      actorType: 'CUSTOMER' | 'WEBHOOK' | 'SYSTEM';
-      actorId: string | null;
-      rawPayload: unknown;
-    },
+    input: SettlementInput & { rawPayload: unknown },
   ) {
-    const [attemptLookup] = await conn.query<RowDataPacket[]>(
-      'SELECT id, order_id FROM payment_attempts WHERE gateway_order_id = ? LIMIT 1',
-      [input.gatewayOrderId],
-    );
-    const lookupRow = attemptLookup[0];
-    if (!lookupRow) {
-      throw Errors.notFound(
-        'PAYMENT_ATTEMPT_NOT_FOUND',
-        `No payment attempt found for gatewayOrderId ${input.gatewayOrderId}`,
-      );
-    }
-
-    const orderId = String(lookupRow.order_id);
-    const [orderRows] = await conn.query<RowDataPacket[]>(
-      `SELECT o.*, m.owner_user_id
-       FROM orders o
-       JOIN merchants m ON m.id = o.merchant_id
-       WHERE o.id = ? FOR UPDATE`,
-      [orderId],
-    );
-    const order = orderRows[0];
-    if (!order) throw Errors.notFound('ORDER_NOT_FOUND', 'Order not found');
-
-    const [attemptRows] = await conn.query<RowDataPacket[]>(
-      'SELECT * FROM payment_attempts WHERE id = ? FOR UPDATE',
-      [lookupRow.id],
-    );
-    const attempt = attemptRows[0];
-    if (!attempt) {
-      throw Errors.notFound(
-        'PAYMENT_ATTEMPT_NOT_FOUND',
-        `No payment attempt found for gatewayOrderId ${input.gatewayOrderId}`,
-      );
-    }
-
-    const expectedAmountPaise = Number(attempt.amount_paise);
-    const expectedCurrency = String(order.currency).toUpperCase();
-    const capturedAmount = input.capturedAmountPaise;
-    const capturedCurrency = input.capturedCurrency
-      ? String(input.capturedCurrency).toUpperCase()
-      : '';
-
-    if (
-      typeof capturedAmount !== 'number' ||
-      !Number.isInteger(capturedAmount) ||
-      capturedAmount !== expectedAmountPaise ||
-      capturedCurrency !== expectedCurrency
-    ) {
-      await this.audit.record({
-        actorUserId: input.actorId,
-        actorRole: input.actorType,
-        action: 'PAYMENT_AMOUNT_MISMATCH',
-        entityType: 'order',
-        entityId: orderId,
-        after: {
-          source: input.actorType,
-          gatewayOrderId: input.gatewayOrderId,
-          gatewayPaymentId: input.gatewayPaymentId,
-          expectedAmountPaise,
-          capturedAmountPaise: capturedAmount ?? null,
-          expectedCurrency,
-          capturedCurrency: input.capturedCurrency ?? null,
-        },
-      });
-      throw Errors.conflict(
-        'PAYMENT_AMOUNT_MISMATCH',
-        `Captured payment (${capturedAmount ?? 'unknown'} ${input.capturedCurrency ?? ''}) does not match expected (${expectedAmountPaise} ${expectedCurrency})`,
-      );
-    }
-
-    const currentStatus = String(order.status) as OrderStatus;
-
-    if (currentStatus === 'CONFIRMED' || currentStatus === 'COLLECTED') {
+    const { orderId, order, attempt, currentStatus, replay } =
+      await lockSettlement(conn, this.audit, input);
+    if (replay || currentStatus === 'CONFIRMED' || currentStatus === 'COLLECTED') {
       return {
         orderId,
         orderNumber: String(order.order_number),
         status: currentStatus,
         dezzlrReceiptNumber: order.dezzlr_receipt_number,
-        alreadyConfirmed: true,
+        ...(replay && attempt.status !== 'CAPTURED' ? { alreadyRefunded: true } : { alreadyConfirmed: true }),
       };
     }
 
@@ -1646,20 +1452,6 @@ export class PaymentsService {
       currentStatus !== 'RESERVED' &&
       currentStatus !== 'PAYMENT_PENDING'
     ) {
-      const attemptStatus = String(attempt.status);
-      if (
-        attemptStatus === 'REFUNDED' ||
-        attemptStatus === 'PARTIALLY_REFUNDED' ||
-        attemptStatus === 'REFUND_PENDING'
-      ) {
-        return {
-          orderId,
-          orderNumber: String(order.order_number),
-          status: currentStatus,
-          alreadyRefunded: true,
-        };
-      }
-
       const [existingRefunds] = await conn.query<RowDataPacket[]>(
         'SELECT id FROM refunds WHERE payment_attempt_id = ? LIMIT 1',
         [attempt.id],
