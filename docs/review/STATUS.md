@@ -1,21 +1,21 @@
-# Phase 0 complete · waiting for Phase 1 approval
+# Phase 1 complete · waiting for Phase 2 approval
 
-16 December 2026. Branch `hardening` from `f2b9cd0`. Read this file and [FINDINGS](FINDINGS.md) first. The root DEZZLR_CODEX_PROMPT.md is the user's untracked brief. Leave it in place. Phase 0 changed review documentation only. No product, schema, pricing or deployment decisions implemented.
+16 December 2026 · hardening. Read [FINDINGS](FINDINGS.md) next. Leave the user's untracked DEZZLR_CODEX_PROMPT.md in place. Phase 0 evidence is in [BASELINE](BASELINE.md), [MAP](MAP.md) and [ROUTES](ROUTES.md). The old benchmark still fails on missing product_id.
 
-## Done
+## Scope and decisions
 
-- [Baseline](BASELINE.md) records clean install, shared build, all six typechecks, root build, Docker image build, 106 passing unit tests and 22 passing integration tests on isolated MySQL 8.4.13. All 15 migrations applied. Temporary DB stopped. Docker Desktop was started and the local image tag dezzlr-baseline:ltcnzd remains.
-- Benchmark ran and failed at the first listing insert with MySQL 1364, missing product_id. No performance numbers. Production dependency audit reported 1 high and 7 moderate. See findings 08–09.
-- [System map](MAP.md) covers 36 tables, state changes, job scheduling and persistence. [Route inventory](ROUTES.md) covers 133 controller endpoints by role and record scope. Static inventory only. No independent adversarial testing.
-- [Findings and plan](FINDINGS.md) records 17 items. Two reproduced launch blockers are production configuration rejection and unwritable upload paths. A third is missing production web delivery assuming a web pilot.
+The user approved customer web, merchant, admin and Expo mobile for launch, with SMS only for verification. Existing email/password login remains. No email provider or Google client IDs are wired. No live deployment, provider activation, domain purchase, pricing, refund or schema changes. Caddy is the Compose HTTPS gateway. Hosting choice remains open for Phase 6.
 
-## Pending decisions
+## Phase 1 evidence
 
-1. Which surfaces must launch together? Recommend customer web, merchant and admin for the pilot. Alternative includes Expo mobile on day one and adds native build, sign-in, push and device checks.
-2. Which identity channels are required? Recommend SMS verification plus email recovery via Resend or existing SMTP. Google can follow unless required at launch. No provider activation authorized.
-3. Keep conditional stock reclaim on late payment or always refund after expiry? Recommend keeping current reclaim when still fulfillable, otherwise refund, and aligning the shared state map.
-4. Should the exact cancellation cutoff qualify? Recommend preserving inclusive behavior and updating the strict wording, subject to approval.
+- Before fixes, `node --test scripts/production.test.mjs` failed all three initial checks (six rejected config paths, missing required interpolation, absent public volume). The added HTTPS gateway check failed before implementing web delivery. See [Phase 0](BASELINE.md) for the original non-root write failures.
+- 0f6d80e passed both config checks. b736454 passed all four then-current checks including a clean MySQL boot, non-root writes, API replacement and reads. ad97651 adds three web builds, same-origin proxying and an API-only host. The first TLS probe misparsed the PEM as a Node option. Fixed the test argument delimiter before rerunning.
+- `node scripts/production.test.mjs --boot` passed 5/5 in the workspace and 5/5 in a temporary export overlaid with `git archive ad97651` (38784.920333 ms total in the export). Isolated MySQL 8.4, generated settings, no published host ports. Checked readiness, both files after replacement, first admin creation, local CA verified HTTPS, SPA fallback, JS and illustration responses, API config and internal probe isolation on the API host. Test projects removed. See [deployment](../DEPLOYMENT.md).
+- In a temporary Git export without the developer .env, `npm ci --offline --no-audit` added 1169 packages. `npm run build` and `npm run typecheck` exited 0. `npm run test:unit` passed 22 shared, 71 API, 13 customer-web. `npm run test:integration` passed 22/22 in 14.258 s on a separate disposable mysql:8.4 container (loopback random port, dezzlr_test, simulated payments). Container stopped.
+- With EXPO_OFFLINE=1 and EXPO_PUBLIC_API_URL=https://api.dezzlr.in/api/v1, ran `npm run export:android -w @dezzlr/customer-mobile` and the corresponding export:ios. Each exported one 4.4 MB Hermes bundle containing the production URL (grep -al). `npm run prebuild -w @dezzlr/customer-mobile -- --platform all` generated both projects in the export only. Android warned about missing expo-system-ui for userInterfaceStyle. `xcodebuild -version` reported CommandLineTools without Xcode. No native binary, device checkout, push delivery or store submission verified.
 
-## Resume
+## Pending and next steps
 
-Wait for explicit Phase 1 go-ahead. Begin with 01 and 02, then the approved client surfaces in 03. First reproduce each issue with a failing automated test. Use disposable MySQL only for destructive suites. Preserve tests, use new migrations and commit one concern at a time. Update STATUS and FINDINGS and pause after each phase. No live provider verification, browser acceptance, native build, operational restore or successful load test yet. The review is not a launch sign-off.
+No known open Phase 0 P0s on fresh installs. This is not launch approval. Public DNS/TLS, MSG91 delivery, Razorpay activation and real settlement, backup and restore, populated-volume upgrades, browser journeys and mobile devices remain unverified. Some screens still advertise disabled email recovery. Track 05 and 14 before launch. No independent Phase 2 security assessment yet.
+
+Wait for explicit Phase 2 approval. Follow the brief's phase boundaries and test-first rule, use disposable databases, and keep one concern per commit. Before changing money policy ask whether to keep conditional stock reclaim after expiry (recommended when fulfillable, refund otherwise) and inclusive cancellation at exactly the cutoff (recommended to preserve behavior). See 06–07.

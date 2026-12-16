@@ -1,8 +1,10 @@
-# Phase 0 findings at f2b9cd0
+# Launch findings · baseline f2b9cd0
 
-All items open. Paths beginning with src/ are relative to apps/api. [Run evidence](BASELINE.md) includes reproduction commands. Static findings identify the source comparison to repeat. P0 blocks launch, P1 needs work before launch, P2 can follow shortly, P3 is optional.
+01–03 resolved for fresh deployments and 12 resolved in Phase 1. See [STATUS](STATUS.md) for test evidence. Remaining descriptions preserve the original reproduction steps and line references at f2b9cd0. Paths beginning with src/ are relative to apps/api. [Run evidence](BASELINE.md) includes reproduction commands. Static findings identify the source comparison to repeat. P0 blocks launch, P1 needs work before launch, P2 can follow shortly, P3 is optional.
 
-## P0
+## P0 · resolved for clean installations
+
+Phase 1 verification used scripts/production.test.mjs --boot. Commit 0f6d80e wires the required settings. b736454 provisions two node-owned named volumes and waits for database readiness. ad97651 serves all three portals plus the Expo API host through deploy/Caddyfile. Existing deployments must preserve the old public tree and verify volume ownership before replacement. See [upgrade guidance](../DEPLOYMENT.md).
 
 **01 · Production API rejects its environment.** Reproduced. Render docker-compose.yml:34–59 with every required interpolation, then validate the API environment as in BASELINE. src/config/env.ts:208–285 rejects CHECKOUT_TOKEN_SECRET, PAYOUT_DATA_KEY, SMS_PROVIDER, SMS_AUTH_KEY, SMS_TEMPLATE_ID and SMS_SENDER_ID. The entrypoint runs the migrator first (apps/api/Dockerfile:39 and src/database/cli-migrate.ts:4–6), so even migrations cannot start. Pass all six explicitly, test missing and complete configurations and boot on an empty volume.
 
@@ -14,7 +16,7 @@ All items open. Paths beginning with src/ are relative to apps/api. [Run evidenc
 
 **04 · Migration restart and concurrency risk.** Static. Trace src/database/migrator.ts:10–19,31–47. Each process snapshots applied filenames and executes whole files before recording them, without a shared lock. Compare apps/api/migrations/013_products_slots_archiving.sql:37,127–130. A committed ADD COLUMN can survive a later failure, causing a retry to repeat the ADD. [MySQL implicit commits](https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html) explain why a transaction around the file is insufficient. A rollout can stall. Test two runners and interrupted DDL on disposable databases, serialize runners and document partial-file recovery. The connection also omits the pool's DB_SSL_MODE handling (src/database/database.service.ts:28–33), relevant for managed databases requiring TLS. No failure injection performed.
 
-**05 · Email recovery unavailable in stock Compose.** Compare docker-compose.yml:34–59 against src/common/email/email.module.ts:10–14,27–36. With no provider credentials, production auto selects disabled. Users cannot rely on email verification or recovery. Wire the chosen channel and test delivery failure. Google sign-in is also disabled without client IDs (src/modules/platform/platform-settings.service.ts:144–162). Both are separate from startup validation. Confirm launch channels first.
+**05 · SMS-only launch decision.** Email delivery deferred by user. SMS reset requires a verified phone (src/modules/auth/auth.service.ts:2142). The mobile recovery dialog still offers email (apps/customer-mobile/src/components/PasswordRecoveryModal.tsx:285). Open recovery with email disabled to see the unavailable option. Align account and recovery screens with the configured channels before launch. Baseline evidence follows. Compare docker-compose.yml:34–59 against src/common/email/email.module.ts:10–14,27–36. With no provider credentials, production auto selects disabled. Users cannot rely on email verification or recovery. Wire the chosen channel and test delivery failure. Google sign-in is also disabled without client IDs (src/modules/platform/platform-settings.service.ts:144–162). Both are separate from startup validation. The user chose SMS only.
 
 **06 · Two definitions of expired orders.** Compare packages/shared/src/state-machine.ts:17 and PROJECT_STATE.md:10 with src/modules/payments/payments.service.ts:1226–1329. The shared helper rejects EXPIRED → PAYMENT_PENDING. The API can reclaim available stock and confirm, also exercised by apps/api/test/integration/marketplace.spec.ts:1040–1057. Consumers using the helper can reject a valid recovery. Confirm policy, then test both reclaim and refund against one shared definition. No evidence here of lost funds.
 
@@ -28,15 +30,15 @@ All items open. Paths beginning with src/ are relative to apps/api. [Run evidenc
 
 **11 · Backup scope excludes uploaded files.** Inspect scripts/db-backup.sh:5–35 and src/common/storage.service.ts:55–58. The local SQL dump and checksum omit KYC and public file bytes. Restoring SQL alone leaves unusable references. Plan an off-host backup of DB and both trees with separate key recovery, then demonstrate a restore on a fresh instance. No restore result claimed.
 
+**14 · Push success can be overstated.** Inspect src/modules/notifications/notifications.service.ts:195–225 with a response containing fewer tickets than tokens. The missing-ticket branch increments success. No receipt lookup was found in src. [Expo's delivery guide](https://docs.expo.dev/push-notifications/sending-notifications/) distinguishes provider acceptance from subsequent handoff. Pickup reminders can appear successful despite unknown delivery. Test truncated responses, separate accepted and unknown counts and track receipts before relying on mobile push. Raised to P1 after mobile was confirmed for launch.
+
 ## P2
 
-**12 · Probe instructions point to the wrong URLs.** Compare docs/DEPLOYMENT.md:20 with src/app.bootstrap.ts:120–126 and docs/API.md:88. Use /ready and /metrics at the root. Check src/modules/observability/health.controller.ts:29–43 and Compose lines 34–59. The optional METRICS_TOKEN is absent from Compose. Probes following the guide target the wrong routes. Configure internal probes and test them at deployment.
+**12 · Resolved.** Compose forwards METRICS_TOKEN and checks /ready internally. docs/DEPLOYMENT.md now uses root paths. The original instructions used the wrong URLs. Compare docs/DEPLOYMENT.md:20 with src/app.bootstrap.ts:120–126 and docs/API.md:88. Use /ready and /metrics at the root. Check src/modules/observability/health.controller.ts:29–43 and Compose lines 34–59. The optional METRICS_TOKEN is absent from Compose. Probes following the guide target the wrong routes. Configure internal probes and test them at deployment.
 
 **13 · Process-local state limits replication.** Inspect src/common/rate-limit.middleware.ts:15 and src/app.module.ts:51–58. Rate buckets reset on restart and are independent per process. src/modules/auth/google-token.verifier.ts:37,106–123 caches keys locally. Searching src for InMemoryCacheService only found the declaration in common/cache.service.ts:20–21, so a general discovery cache is unconfirmed. Document single-instance assumptions and measure before adding infrastructure.
 
-**14 · Push success can be overstated.** Inspect src/modules/notifications/notifications.service.ts:195–225 with a response containing fewer tickets than tokens. The missing-ticket branch increments success. No receipt lookup was found in src. [Expo's delivery guide](https://docs.expo.dev/push-notifications/sending-notifications/) distinguishes provider acceptance from subsequent handoff. Pickup reminders can appear successful despite unknown delivery. Test truncated responses, separate accepted and unknown counts and track receipts before relying on mobile push. Raise priority for a mobile launch.
-
-**15 · Migration history is six files behind.** Compare README.md:99, PROJECT_STATE.md:19, docs/DATABASE.md:8,26 and docs/DEPLOYMENT.md:32 with the 15 applied filenames in the clean database. Stopping at 009 omits recovery, products and media changes. Generate the list from migrations and correct the blanket idempotency claim alongside 04.
+**15 · Partially corrected in docs/DEPLOYMENT.md.** Other references remain stale. Migration history is six files behind. Compare README.md:99, PROJECT_STATE.md:19, docs/DATABASE.md:8,26 and docs/DEPLOYMENT.md:32 with the 15 applied filenames in the clean database. Stopping at 009 omits recovery, products and media changes. Generate the list from migrations and correct the blanket idempotency claim alongside 04.
 
 ## P3
 
@@ -46,6 +48,6 @@ All items open. Paths beginning with src/ are relative to apps/api. [Run evidenc
 
 ## Fix sequence
 
-1. Phase 1, after approval, start with failing configuration and filesystem tests for 01–02. Prove empty-volume boot and persistence, then verify each approved web surface for 03. Keep one concern per commit. Include 04's migration safety checks before upgrading any populated installation.
-2. Resolve channel and money decisions before changing 05–07. Handle 09 with compatibility checks. Add regression coverage before each behavior change. Keep 12–14 visible when configuring monitoring and deciding mobile scope.
-3. Phase 5 expands automated coverage. Phase 6 closes 10–11 and tests recovery. Phase 7 replaces 08. Correct 15 with the deployment changes and reconcile documentation in Phase 8. Only optimize 16–17 with measured benefit or improved testability.
+1. Phase 1 closed 01–03 on fresh volumes. Keep 04 open before populated upgrades. Phase 2 starts after approval.
+2. Preserve the SMS-only decision in 05, resolve money questions before changing 06–07, and handle 09 with compatibility checks. Include 13–14 in single-instance and device testing.
+3. Phase 5 expands regression coverage. Phase 6 addresses 10–11 and recovery. Phase 7 replaces 08. Reconcile remaining documentation in Phase 8. Optimize 16–17 only with measured benefit or improved testability.

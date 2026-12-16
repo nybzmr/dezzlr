@@ -1,47 +1,42 @@
-# Dezzlr Production Deployment Guide
+# Dezzlr production Compose deployment
 
----
+## Clean installation
 
-## 1. Environment Configuration
+Use one host with Docker Engine and Docker Compose v2.24.4+ or newer. The image builds install their own dependencies. One API runs the jobs and migrations. MySQL 8.4 and the API have no published ports. Caddy serves three separate web origins and an API hostname for Expo and webhooks.
 
-Copy [`.env.example`](../.env.example) and supply production secrets before starting the API. Schema validation in [`apps/api/src/config/env.ts`](../apps/api/src/config/env.ts) fails fast in `NODE_ENV=production` if placeholder or insecure values are present:
+1. Point four distinct DNS names at the host. Open inbound TCP 80 and 443 for [Caddy automatic HTTPS](https://caddyserver.com/docs/automatic-https). Use bare hostnames in the domain fields. Set CORS_ORIGINS to the three exact HTTPS web origins without trailing slashes.
+2. From the repository root, prepare a **new** file with `umask 077 && cp -n deploy/production.env.example .env.production`. Fill it from a secret manager. Use distinct random values as indicated. Keep an independent protected copy of PAYOUT_DATA_KEY. Losing it prevents decryption of bank details. Avoid conflicting exported shell variables, which take precedence over the file. Never print rendered Compose configuration with real values.
+3. Supply live Razorpay credentials and the matching webhook secret for `https://<API_DOMAIN>/api/v1/payments/webhooks/razorpay`. Configure an approved [MSG91 SMS flow](https://docs.msg91.com/en/sms/send-sms) with matching sender and template variables. Verify delivery and payment events separately before launch. Boot checks do not validate provider credentials.
+4. Match API_DOMAIN to the production EXPO_PUBLIC_API_URL in [eas.json](../apps/customer-mobile/eas.json), currently `https://api.dezzlr.in/api/v1`. Rebuild after URL changes. [Expo embeds public variables in bundles](https://docs.expo.dev/guides/environment-variables/). Keep secrets out of them. See [mobile builds](MOBILE_BUILD.md).
+5. On a fresh installation run the following from the root.
 
-| Variable | Production Requirement |
-| --- | --- |
-| `NODE_ENV` | `production` (`COOKIE_SECURE=true`, `TRUST_PROXY=true` behind TLS reverse proxy) |
-| `DB_*` | MySQL 8.4 host, port, user, password, database name (`DB_SSL_MODE=required` for managed cloud DBs) |
-| `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET` | Distinct random secrets, 32+ characters each |
-| `QR_SIGNING_SECRET` / `DOCUMENT_SIGNING_SECRET` / `CHECKOUT_TOKEN_SECRET` | Distinct random secrets, 32+ characters each |
-| `PAYOUT_DATA_KEY` | Base64-encoded 32-byte key for AES-256-GCM encryption of merchant bank account numbers |
-| `PAYMENT_PROVIDER` | `razorpay` (`simulated_razorpay` is rejected at startup in production) with `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET` |
-| `SMS_PROVIDER` | `msg91` (`console` is rejected in production) with `SMS_AUTH_KEY`, `SMS_TEMPLATE_ID`, `SMS_SENDER_ID`, and optional `OTP_HMAC_SECRET` |
-| `GOOGLE_AUTH_MODE` / `GOOGLE_CLIENT_ID` | `GOOGLE_AUTH_MODE=simulated` is rejected in production; set `GOOGLE_CLIENT_ID` (and optional `GOOGLE_IOS_CLIENT_ID`, `GOOGLE_ANDROID_CLIENT_ID`) |
-| `CORS_ORIGINS` | Comma-separated origin allowlist for `customer-web`, `merchant`, and `admin` HTTPS domains (wildcard `*` rejected in production) |
-| `METRICS_TOKEN` | Recommended header token (`X-Metrics-Token`) protecting `/api/v1/metrics` and `/api/v1/ready` |
-
----
-
-## 2. Build & Database Migration Sequence
-
-```bash
-npm ci
-npm run build
-npm run db:migrate --workspace=@dezzlr/api
+```sh
+docker compose --env-file .env.production config --quiet
+docker compose --env-file .env.production up --build --wait --wait-timeout 180
+docker compose --env-file .env.production ps
 ```
 
-- Forward-only SQL migrations (`001` through `009`) execute idempotently in lexicographical order and record applied filenames (`id`, `applied_at`) in `schema_migrations`.
-- Never execute `db:seed` in production (`runSeed` aborts when `NODE_ENV=production`).
+The API applies pending SQL files in filename order and records completed filenames in schema_migrations. List the release set with `ls apps/api/migrations/*.sql` (15 through 015 at Phase 1). Never seed production. Use a single migrator. If DDL fails, stop the rollout and inspect the actual schema before retrying. Partial files can commit changes.
 
----
+## First admin and checks
 
-## 3. Process & Surface Topology
+For the first admin, supply ADMIN_EMAIL, ADMIN_FULL_NAME and ADMIN_PASSWORD as temporary exported variables in a protected shell. Use a unique password of at least 12 characters. Keep recovery material safe because public admin password reset is blocked.
 
-- **API + Job Worker (`apps/api`)**:
-  - Run replicated or single NestJS 11 processes (`node apps/api/dist/main.js`).
-  - Keep `JOB_WORKER_ENABLED=true` so MySQL `FOR UPDATE SKIP LOCKED` jobs process `EXPIRE_RESERVATION`, `AUTO_REFUND`, `NOTIFY_USER`, `RECONCILE_PAYMENT`, `RECONCILE_GATEWAY`, `PICKUP_REMINDER`, `DETECT_NO_SHOWS`, `SELLER_DECISION_REMINDER`, `SELLER_DECISION_TIMEOUT`, and `PAYOUT_ELIGIBILITY`.
-  - Point Razorpay webhooks to `POST https://<api-domain>/api/v1/payments/webhooks/razorpay`.
-- **Static Web Frontends (`apps/customer-web`, `apps/merchant`, `apps/admin`)**:
-  - Serve `apps/*/dist/` behind CDN/Nginx with `/api/*` proxied to `apps/api` and SPA history fallback (`try_files $uri /index.html`).
-  - Note that developer quick-login buttons in the Merchant and Admin portals are gated behind `import.meta.env.DEV` and excluded from production `vite build` bundles.
-- **Mobile App (`apps/customer-mobile`)**:
-  - Built and submitted via Expo EAS (see [MOBILE_BUILD.md](MOBILE_BUILD.md)).
+```sh
+docker compose --env-file .env.production exec -T -e ADMIN_EMAIL -e ADMIN_FULL_NAME -e ADMIN_PASSWORD api node apps/api/dist/database/cli-create-admin.js
+unset ADMIN_EMAIL ADMIN_FULL_NAME ADMIN_PASSWORD
+```
+
+Open each portal and fetch `/api/v1/config/public` on all four hosts. Check for Razorpay mode and disabled Google auth. This deployment uses existing email/password credentials with SMS verification and SMS recovery for eligible verified phones. Email OTP and Google sign-in are off. Some account screens still show unavailable options.
+
+Inside the API container, use `/health` for liveness and `/ready` for database readiness on port 3001. Send X-Metrics-Token to `/ready` and `/metrics` when METRICS_TOKEN is set. These probe endpoints are internal. Caddy proxies API paths and food illustrations. It serves Vite assets and SPA routes on the web origins.
+
+## Persistence and upgrades
+
+Retain the Compose project name and volumes for MySQL, private uploads, public media and Caddy state. Never use `down -v` on a deployment. Before upgrades, back up MySQL and both upload trees together. The current SQL backup alone is insufficient.
+
+For installations predating Phase 1, stop writes and preserve any files from the old API container's /var/dezzlr/public-media **before** removing or recreating it. Restore them into the new dezzlr_public_media volume. Check ownership on both volumes, including any pre-existing root-owned dezzlr_private_uploads. The runtime is node (UID/GID 1000). Image directory permissions initialize fresh volumes only. Verify reads and writes before reopening. No populated-volume migration or restore has been rehearsed.
+
+## Disposable verification
+
+In a clean checkout with Node and npm, run `npm ci`, `npm run build`, then `node scripts/production.test.mjs --boot`. This uses random credentials, a unique local Compose project, unpublished ports, local TLS certificates and disposable volumes. It removes its test project on exit. Without --boot it only checks Compose configuration. This exercise makes no live payment or SMS requests.
