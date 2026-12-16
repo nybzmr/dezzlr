@@ -9,6 +9,7 @@ import {
 } from '@dezzlr/shared';
 import { z } from 'zod';
 import { updatePlatformSettingsSchema } from '@dezzlr/shared';
+import { effectiveEmailProvider } from '../../common/email/email.module';
 import { AppConfig } from '../../config/env';
 import { APP_CONFIG, DatabaseService } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
@@ -141,6 +142,7 @@ export class PlatformSettingsService {
         this.config.PAYMENT_PROVIDER === 'simulated_razorpay'
           ? ('simulated' as const)
           : ('razorpay' as const),
+      emailOtpEnabled: effectiveEmailProvider(this.config) !== 'disabled',
       googleAuth: (() => {
         const hasClientId = Boolean(
           this.config.GOOGLE_CLIENT_ID ||

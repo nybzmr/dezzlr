@@ -80,8 +80,7 @@ export const TRANSLATIONS = {
     passwordSecuritySubtitleUnset: 'Set a password so you can also sign in with email',
     forgotPasswordLink: 'Forgot password?',
     forgotPasswordTitle: 'Recover your password',
-    forgotPasswordSubtitle:
-      'Choose Email OTP, verified Phone OTP, or Google account verification to set a new password.',
+    forgotPasswordSubtitle: 'Verify your identity to set a new password.',
     cityAndAreaTitle: 'City and area',
     notificationsTitle: 'Notifications',
     notificationsOnSubtitle: 'Order updates and alerts from your usuals',
@@ -330,8 +329,7 @@ export const TRANSLATIONS = {
     passwordSecuritySubtitleUnset: 'ईमेल लॉगिन के लिए पासवर्ड सेट करें',
     forgotPasswordLink: 'पासवर्ड भूल गए?',
     forgotPasswordTitle: 'पासवर्ड रीसेट करें',
-    forgotPasswordSubtitle:
-      'नया पासवर्ड सेट करने के लिए ईमेल OTP, सत्यापित फ़ोन OTP, या Google खाता चुनें।',
+    forgotPasswordSubtitle: 'नया पासवर्ड बनाने के लिए अपनी पहचान सत्यापित करें।',
     cityAndAreaTitle: 'शहर और क्षेत्र',
     notificationsTitle: 'सूचनाएं',
     notificationsOnSubtitle: 'पसंदीदा काउंटर और ऑर्डर अलर्ट चालू',

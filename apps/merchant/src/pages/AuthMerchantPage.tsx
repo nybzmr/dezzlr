@@ -41,7 +41,16 @@ export function AuthMerchantPage({
 
   // Forgot Password state (Email OTP & Verified Phone OTP)
   const [forgotOpen, setForgotOpen] = useState(false);
-  const [recChannel, setRecChannel] = useState<'EMAIL' | 'SMS'>('EMAIL');
+  const [recChannel, setRecChannel] = useState<'EMAIL' | 'SMS'>('SMS');
+  const [emailOtpEnabled, setEmailOtpEnabled] = useState(false);
+  useEffect(() => {
+    if (!forgotOpen) return;
+    let active = true;
+    void apiFetch<{ emailOtpEnabled?: boolean }>('/config/public', { auth: false })
+      .then(config => { if (active) setEmailOtpEnabled(config.emailOtpEnabled === true); })
+      .catch(() => { if (active) setEmailOtpEnabled(false); });
+    return () => { active = false; };
+  }, [forgotOpen]);
   const [recIdentifier, setRecIdentifier] = useState('');
   const [recOtpSent, setRecOtpSent] = useState(false);
   const [recOtp, setRecOtp] = useState('');
@@ -99,8 +108,8 @@ export function AuthMerchantPage({
 
   const openForgotModal = () => {
     setForgotOpen(true);
-    setRecChannel('EMAIL');
-    setRecIdentifier(email.trim());
+    setRecChannel('SMS');
+    setRecIdentifier('');
     setRecOtpSent(false);
     setRecOtp('');
     setRecResetToken(null);
@@ -182,7 +191,7 @@ export function AuthMerchantPage({
     setRecBusy(true);
     setRecError('');
     try {
-      await apiFetch('/auth/password/forgot/complete', {
+      await apiFetch('/auth/password/reset', {
         method: 'POST',
         auth: false,
         body: JSON.stringify({
@@ -675,7 +684,7 @@ export function AuthMerchantPage({
                     Reset Merchant Password
                   </h3>
                   <p className="mt-0.5 text-xs text-stone-500">
-                    Verify via business email OTP or a verified phone number.
+                    {emailOtpEnabled ? 'Use your email or verified phone number.' : 'Use your verified phone number.'}
                   </p>
                 </div>
                 <button
@@ -737,42 +746,44 @@ export function AuthMerchantPage({
                 </form>
               ) : (
                 <>
-                  <div className="grid grid-cols-2 gap-1 rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-1 text-xs font-bold">
-                    <button
-                      type="button"
-                      disabled={recBusy}
-                      onClick={() => {
-                        setRecChannel('EMAIL');
-                        setRecIdentifier(email.trim());
-                        setRecOtpSent(false);
-                        setRecOtp('');
-                        setRecError('');
-                        setRecInfo('');
-                      }}
-                      className={`flex items-center justify-center gap-1 rounded-lg py-2 ${
-                        recChannel === 'EMAIL' ? 'bg-white text-[#18221D] shadow-xs' : 'text-stone-500'
-                      }`}
-                    >
-                      <Mail className="h-3.5 w-3.5" /> Email OTP
-                    </button>
-                    <button
-                      type="button"
-                      disabled={recBusy}
-                      onClick={() => {
-                        setRecChannel('SMS');
-                        setRecIdentifier('');
-                        setRecOtpSent(false);
-                        setRecOtp('');
-                        setRecError('');
-                        setRecInfo('');
-                      }}
-                      className={`flex items-center justify-center gap-1 rounded-lg py-2 ${
-                        recChannel === 'SMS' ? 'bg-white text-[#18221D] shadow-xs' : 'text-stone-500'
-                      }`}
-                    >
-                      <Phone className="h-3.5 w-3.5" /> Phone OTP
-                    </button>
-                  </div>
+                  {emailOtpEnabled && (
+                    <div className="grid grid-cols-2 gap-1 rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-1 text-xs font-bold">
+                      <button
+                        type="button"
+                        disabled={recBusy}
+                        onClick={() => {
+                          setRecChannel('EMAIL');
+                          setRecIdentifier(email.trim());
+                          setRecOtpSent(false);
+                          setRecOtp('');
+                          setRecError('');
+                          setRecInfo('');
+                        }}
+                        className={`flex items-center justify-center gap-1 rounded-lg py-2 ${
+                          recChannel === 'EMAIL' ? 'bg-white text-[#18221D] shadow-xs' : 'text-stone-500'
+                        }`}
+                      >
+                        <Mail className="h-3.5 w-3.5" /> Email OTP
+                      </button>
+                      <button
+                        type="button"
+                        disabled={recBusy}
+                        onClick={() => {
+                          setRecChannel('SMS');
+                          setRecIdentifier('');
+                          setRecOtpSent(false);
+                          setRecOtp('');
+                          setRecError('');
+                          setRecInfo('');
+                        }}
+                        className={`flex items-center justify-center gap-1 rounded-lg py-2 ${
+                          recChannel === 'SMS' ? 'bg-white text-[#18221D] shadow-xs' : 'text-stone-500'
+                        }`}
+                      >
+                        <Phone className="h-3.5 w-3.5" /> Phone OTP
+                      </button>
+                    </div>
+                  )}
 
                   {!recOtpSent ? (
                     <form onSubmit={handleRequestRecoveryOtp} className="space-y-3 text-sm">

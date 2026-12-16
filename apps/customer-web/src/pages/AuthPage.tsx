@@ -410,6 +410,7 @@ export function AuthPage() {
           <PasswordRecoveryModal
             initialEmail={email}
             locale={locale}
+            emailOtpEnabled={publicConfig?.emailOtpEnabled}
             googleAuth={publicConfig?.googleAuth}
             onClose={() => setForgotModalOpen(false)}
             onRecovered={(recoveredEmail) => {

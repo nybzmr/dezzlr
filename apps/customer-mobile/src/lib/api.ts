@@ -28,6 +28,7 @@ export interface PublicPolicies {
 }
 
 export interface PublicConfigResponse {
+  emailOtpEnabled?: boolean;
   businessModel: string;
   feeRule: ReservationFeeConfig;
   policies?: PublicPolicies;

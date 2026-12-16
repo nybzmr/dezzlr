@@ -443,6 +443,7 @@ export default function YouAccountScreen() {
           visible={forgotModalOpen}
           initialEmail={email}
           locale={locale}
+          emailOtpEnabled={publicConfig?.emailOtpEnabled}
           googleAuth={publicConfig?.googleAuth}
           onClose={() => setForgotModalOpen(false)}
           onRecovered={(recoveredEmail) => {

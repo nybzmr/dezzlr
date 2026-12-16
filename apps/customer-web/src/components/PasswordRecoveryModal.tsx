@@ -174,19 +174,21 @@ function PasswordStrengthMeter({ password }: { password: string }) {
 
 export function PasswordRecoveryModal({
   initialEmail,
+  emailOtpEnabled = false,
   locale,
   googleAuth,
   onClose,
   onRecovered,
 }: {
   initialEmail?: string;
+  emailOtpEnabled?: boolean;
   locale: SupportedLocale;
   googleAuth?: PublicConfigResponse['googleAuth'];
   onClose: () => void;
   onRecovered: (recoveredEmail: string) => void;
 }) {
-  const [tab, setTab] = useState<RecoveryTab>('EMAIL');
-  const [identifier, setIdentifier] = useState(initialEmail?.trim() ?? '');
+  const [tab, setTab] = useState<RecoveryTab>('SMS');
+  const [identifier, setIdentifier] = useState('');
   const [otpSent, setOtpSent] = useState(false);
   const [otp, setOtp] = useState('');
   const [cooldownSec, setCooldownSec] = useState(0);
@@ -413,16 +415,18 @@ export function PasswordRecoveryModal({
           </form>
         ) : (
           <>
-            <div className="grid grid-cols-3 gap-1 rounded-2xl bg-[#F6F1E7] p-1 text-xs font-extrabold">
-              <button
-                type="button"
-                onClick={() => switchTab('EMAIL')}
-                className={`flex items-center justify-center gap-1 rounded-xl py-2 transition ${
-                  tab === 'EMAIL' ? 'bg-[#0B5D3B] text-white' : 'text-[#5E6B63]'
-                }`}
-              >
-                <Mail className="h-3.5 w-3.5" /> Email OTP
-              </button>
+            <div className="grid auto-cols-fr grid-flow-col gap-1 rounded-2xl bg-[#F6F1E7] p-1 text-xs font-extrabold">
+              {emailOtpEnabled && (
+                <button
+                  type="button"
+                  onClick={() => switchTab('EMAIL')}
+                  className={`flex items-center justify-center gap-1 rounded-xl py-2 transition ${
+                    tab === 'EMAIL' ? 'bg-[#0B5D3B] text-white' : 'text-[#5E6B63]'
+                  }`}
+                >
+                  <Mail className="h-3.5 w-3.5" /> Email OTP
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => switchTab('SMS')}

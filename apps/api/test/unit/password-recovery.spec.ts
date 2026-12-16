@@ -21,6 +21,7 @@ import { getAppConfig, validateEnvObject } from '../../src/config/env';
 import { DatabaseService } from '../../src/database/database.service';
 import { resetAdminPassword } from '../../src/database/cli-reset-admin-password';
 import { AuditService } from '../../src/modules/audit/audit.service';
+import { PlatformSettingsService } from '../../src/modules/platform/platform-settings.service';
 import { AuthService } from '../../src/modules/auth/auth.service';
 
 describe('Password Recovery, Email Providers & Admin Reset CLI Unit Tests', () => {
@@ -51,6 +52,19 @@ describe('Password Recovery, Email Providers & Admin Reset CLI Unit Tests', () =
       verifyPasswordResetOtpHash(secret, 'otp-1', 'user-1', 'EMAIL', 'zmrnyb@gmail.com', '000000', hash),
     ).toBe(false);
   });
+
+  test.each(['disabled', 'auto', 'smtp', 'resend'] as const)(
+    'public config reports effective production email delivery for %s', async mode => {
+      const settings = new PlatformSettingsService(
+        { query: async () => [{}] } as unknown as DatabaseService,
+        { ...baseConfig, NODE_ENV: 'production', EMAIL_PROVIDER: mode,
+          RESEND_API_KEY: undefined, SMTP_HOST: undefined }, {} as AuditService,
+      );
+      await expect(settings.getPublicConfig()).resolves.toMatchObject({
+        emailOtpEnabled: mode === 'smtp' || mode === 'resend',
+      });
+    },
+  );
 
   test('resolveEmailProvider and envSchema validate EMAIL_PROVIDER modes cleanly', () => {
     const consoleP = new ConsoleEmailProvider({ ...baseConfig, NODE_ENV: 'development' });

@@ -87,6 +87,7 @@ async function check() {
     const config = JSON.parse(await get(host, '/api/v1/config/public'));
     assert.equal(config.providerMode, 'razorpay');
     assert.equal(config.googleAuth.enabled, false);
+    assert.equal(config.emailOtpEnabled, false);
     assert.match(await get(host, '/assets/food-bakery.svg'), /<svg/);
     if (title) {
       const html = await get(host, '/');

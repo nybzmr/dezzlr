@@ -215,8 +215,7 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     passwordSecuritySubtitleUnset: 'Set a password for email sign-in',
     forgotPasswordLink: 'Forgot password?',
     forgotPasswordTitle: 'Recover password',
-    forgotPasswordSubtitle:
-      'Use Email OTP, verified Phone OTP, or Google account verification.',
+    forgotPasswordSubtitle: 'Verify your identity to set a new password.',
     cityAndAreaTitle: 'City and area',
     notificationsTitle: 'Notifications',
     notificationsOnSubtitle: 'Order updates and alerts from your usuals',
@@ -273,6 +272,7 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     passwordSecurityTitle: 'पासवर्ड और सुरक्षा',
     forgotPasswordLink: 'पासवर्ड भूल गए?',
     forgotPasswordTitle: 'पासवर्ड रीसेट करें',
+    forgotPasswordSubtitle: 'नया पासवर्ड बनाने के लिए अपनी पहचान सत्यापित करें।',
     cityAndAreaTitle: 'शहर और क्षेत्र',
     notificationsTitle: 'सूचनाएं',
     yourUsualsTitle: 'आपके पसंदीदा',

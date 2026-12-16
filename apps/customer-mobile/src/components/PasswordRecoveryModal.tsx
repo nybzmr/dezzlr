@@ -56,6 +56,7 @@ function getPasswordStrengthLabel(pw: string): { label: string; color: string } 
 export function PasswordRecoveryModal({
   visible,
   initialEmail,
+  emailOtpEnabled = false,
   locale,
   googleAuth,
   onClose,
@@ -63,13 +64,14 @@ export function PasswordRecoveryModal({
 }: {
   visible: boolean;
   initialEmail?: string;
+  emailOtpEnabled?: boolean;
   locale: SupportedLocale;
   googleAuth?: PublicConfigResponse['googleAuth'];
   onClose: () => void;
   onRecovered: (recoveredEmail: string) => void;
 }) {
-  const [tab, setTab] = useState<RecoveryTab>('EMAIL');
-  const [identifier, setIdentifier] = useState(initialEmail?.trim() ?? '');
+  const [tab, setTab] = useState<RecoveryTab>('SMS');
+  const [identifier, setIdentifier] = useState('');
   const [otpSent, setOtpSent] = useState(false);
   const [otp, setOtp] = useState('');
   const [cooldownSec, setCooldownSec] = useState(0);
@@ -277,14 +279,16 @@ export function PasswordRecoveryModal({
           ) : (
             <>
               <View style={styles.segRow}>
-                <Pressable
-                  onPress={() => switchTab('EMAIL')}
-                  style={[styles.segBtn, tab === 'EMAIL' && styles.segBtnActive]}
-                >
-                  <Text style={[styles.segText, tab === 'EMAIL' && styles.segTextActive]}>
-                    Email OTP
-                  </Text>
-                </Pressable>
+                {emailOtpEnabled && (
+                  <Pressable
+                    onPress={() => switchTab('EMAIL')}
+                    style={[styles.segBtn, tab === 'EMAIL' && styles.segBtnActive]}
+                  >
+                    <Text style={[styles.segText, tab === 'EMAIL' && styles.segTextActive]}>
+                      Email OTP
+                    </Text>
+                  </Pressable>
+                )}
                 <Pressable
                   onPress={() => switchTab('SMS')}
                   style={[styles.segBtn, tab === 'SMS' && styles.segBtnActive]}
