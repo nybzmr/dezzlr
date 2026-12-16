@@ -19,6 +19,7 @@ import {
   REFUND_KINDS,
   verifyCheckoutPaymentSchema,
 } from '@dezzlr/shared';
+import { Errors } from '../../common/errors';
 import { ZodValidationPipe } from '../../common/zod-pipe';
 import { CurrentUser, Public, Roles } from '../auth/auth.decorators';
 import { AuthUser } from '../auth/auth.types';
@@ -152,8 +153,10 @@ export class PaymentsController {
     @Headers('x-razorpay-event-id') eventId: string | undefined,
     @Body() body: Record<string, any>,
   ) {
-    const rawBody =
-      req.rawBody ?? Buffer.from(JSON.stringify(body ?? {}), 'utf8');
+    const rawBody = req.rawBody;
+    if (!Buffer.isBuffer(rawBody) || rawBody.length === 0) {
+      throw Errors.badRequest('MISSING_WEBHOOK_BODY', 'Raw webhook body required');
+    }
     return this.payments.handleRazorpayWebhook(
       rawBody,
       signature,
