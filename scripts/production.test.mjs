@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -6,6 +7,8 @@ import { validateEnvObject } from '../apps/api/dist/config/env.js';
 
 const project = 'dezzlr-test-' + randomBytes(8).toString('hex');
 const env = { PATH: process.env.PATH, HOME: process.env.HOME,
+  CUSTOMER_DOMAIN: 'shop.localhost', MERCHANT_DOMAIN: 'merchant.localhost',
+  ADMIN_DOMAIN: 'admin.localhost', API_DOMAIN: 'api.localhost',
   CORS_ORIGINS: 'https://shop.localhost,https://merchant.localhost,https://admin.localhost',
   PAYOUT_DATA_KEY: randomBytes(32).toString('base64'),
 };
@@ -18,7 +21,8 @@ for (const key of [
 
 function compose(...args) {
   const result = spawnSync('docker', ['compose', '--env-file', '/dev/null',
-    '-p', project, '-f', 'docker-compose.yml', ...args], { env, encoding: 'utf8' });
+    '-p', project, '-f', 'docker-compose.yml',
+    ...(args[0] === 'config' ? [] : ['-f', 'deploy/test-compose.yml']), ...args], { env, encoding: 'utf8' });
   if (result.error) throw result.error;
   assert.equal(result.status, 0, result.stderr.slice(-1500));
   return result.stdout;
@@ -50,8 +54,14 @@ test('separate named volumes cover both storage paths', () => {
     ['dezzlr_private_uploads', 'dezzlr_public_media']);
 });
 
+test('HTTPS gateway is the only published service', () => {
+  assert.deepEqual(Object.keys(services).filter(k => services[k].ports), ['web']);
+  for (const key of ['CUSTOMER_DOMAIN', 'MERCHANT_DOMAIN', 'ADMIN_DOMAIN', 'API_DOMAIN'])
+    assert.equal(services.web.environment[key], env[key]);
+});
+
 if (process.argv.includes('--boot')) {
-  test('empty database boots and both upload trees survive API replacement', () => {
+  test('clean boot, storage persistence and HTTPS routes after API replacement', () => {
     const exec = (...args) => compose('exec', '-T', 'api', ...args);
     assert.ok(Object.values(services).every(s => !s.container_name));
     try {
@@ -63,6 +73,9 @@ if (process.argv.includes('--boot')) {
       exec('node', '-e', `fetch("http://localhost:3001/ready", {
         headers: {"X-Metrics-Token": process.env.METRICS_TOKEN}
       }).then(async r => {if ((await r.json()).database !== 'connected') process.exit(1)})`);
+      exec('sh', '-ec', `ADMIN_EMAIL=bootstrap@example.invalid ADMIN_FULL_NAME=Test ADMIN_PASSWORD=$(node -p "require('crypto').randomBytes(32).toString('hex')") node apps/api/dist/database/cli-create-admin.js`);
+      const ca = compose('exec', '-T', 'web', 'cat', '/data/caddy/pki/authorities/local/root.crt');
+      exec('node', '-e', readFileSync('deploy/check-https.cjs', 'utf8'), '--', ca);
     } finally {
       compose('down', '--volumes', '--rmi', 'local');
     }

@@ -1,0 +1,40 @@
+(api) {
+	handle /api/* {
+		reverse_proxy api:3001
+	}
+	handle /assets/food-*.svg {
+		reverse_proxy api:3001
+	}
+}
+
+(portal) {
+	import api
+	root * /srv/{args[0]}
+	encode zstd gzip
+	handle /assets/* {
+		file_server
+	}
+	handle {
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+{$CUSTOMER_DOMAIN} {
+	import portal customer
+}
+
+{$MERCHANT_DOMAIN} {
+	import portal merchant
+}
+
+{$ADMIN_DOMAIN} {
+	import portal admin
+}
+
+{$API_DOMAIN} {
+	import api
+	handle {
+		respond 404
+	}
+}

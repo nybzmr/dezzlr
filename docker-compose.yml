@@ -77,7 +77,27 @@ services:
       timeout: 4s
       retries: 15
 
+  web:
+    build:
+      context: .
+      dockerfile: deploy/web.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      CUSTOMER_DOMAIN: ${CUSTOMER_DOMAIN:?Set CUSTOMER_DOMAIN}
+      MERCHANT_DOMAIN: ${MERCHANT_DOMAIN:?Set MERCHANT_DOMAIN}
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN:?Set ADMIN_DOMAIN}
+      API_DOMAIN: ${API_DOMAIN:?Set API_DOMAIN matching the Expo profile}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - dezzlr_caddy_data:/data
+
 volumes:
+  dezzlr_caddy_data:
   dezzlr_mysql_data:
   dezzlr_private_uploads:
   dezzlr_public_media:
