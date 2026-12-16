@@ -254,7 +254,7 @@ export class RazorpayGateway implements PaymentGateway {
       }
       return {
         id: input.gatewayPaymentId,
-        orderId: existing?.orderId ?? '',
+        orderId: existing?.orderId ?? input.simulatedOrderId ?? '',
         status: 'captured',
         amountPaise: input.amountPaise,
         currency: input.currency,

@@ -6268,4 +6268,97 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     }
   });
 
+  it('retries an interrupted refund event and ignores unrelated refund amounts', async () => {
+    const { orderId, amount } = await paidOrder('whretry');
+    const { refundId } = await db.withTransaction(conn =>
+      refundsService.requestRefundInTx(conn, { orderId, kind: 'FULL', reason: 'Event retry' }),
+    );
+    const [attempt] = await db.query<mysql.RowDataPacket[]>(
+      'SELECT gateway_payment_id FROM payment_attempts WHERE order_id = ?', [orderId],
+    );
+    const entity = { id: 'rfnd_' + crypto.randomUUID(), amount, payment_id: attempt!.gateway_payment_id, notes: { ref: refundId } };
+    const deliver = (id: string, changes = {}) => {
+      const payload = { event: 'refund.processed', payload: { refund: { entity: { ...entity, ...changes } } } };
+      const raw = Buffer.from(JSON.stringify(payload));
+      return app.get(PaymentsService).handleRazorpayWebhook(raw, hmacSha256Hex(config.RAZORPAY_WEBHOOK_SECRET, raw), id, payload);
+    };
+    const eventId = crypto.randomUUID();
+    const mark = jest.spyOn(refundsService, 'markRefundProcessedInTx').mockRejectedValueOnce(new Error('Interrupted'));
+    try {
+      await expect(deliver(eventId)).rejects.toThrow('Interrupted');
+    } finally {
+      mark.mockRestore();
+    }
+    expect(await db.query(
+      "SELECT id FROM payment_webhook_events WHERE provider_event_id = ? AND processing_status = 'PROCESSED'", [eventId],
+    )).toHaveLength(0);
+    for (const changes of [{ amount: amount - 1 }, { payment_id: 'pay_different' }, { notes: {} }]) {
+      await deliver(crypto.randomUUID(), changes);
+      expect(await db.query('SELECT refunded_paise FROM orders WHERE id = ?', [orderId])).toEqual([{ refunded_paise: 0 }]);
+    }
+    await expect(deliver(eventId)).resolves.toMatchObject({ status: 'REFUNDED' });
+    await expect(deliver(eventId)).resolves.toMatchObject({ deduplicated: true });
+    expect(await db.query('SELECT refunded_paise FROM orders WHERE id = ?', [orderId])).toEqual([{ refunded_paise: amount }]);
+  });
+
+  async function authorizedAttempt(tag: string) {
+    const shop = await registerVerifiedMerchant(tag);
+    const listing = await publishListing(shop.token, shop.locationId);
+    const customer = await registerCustomer(tag);
+    const auth = `Bearer ${customer.token}`;
+    const { body: order } = await request(app.getHttpServer()).post(`${prefix}/reservations`)
+      .set('Authorization', auth).send({ locationId: shop.locationId, items: [{ listingId: listing.id, quantity: 1 }] }).expect(201);
+    const { body: attempt } = await request(app.getHttpServer()).post(`${prefix}/orders/${order.id}/payment/initiate`)
+      .set('Authorization', auth).send({}).expect(201);
+    return { order, attempt };
+  }
+
+  it('retries capture after a transient error and never confirms an unverified capture response', async () => {
+    const { order, attempt } = await authorizedAttempt('capretry');
+    const entity = { id: 'pay_' + crypto.randomUUID(), order_id: attempt.gatewayOrderId, amount: attempt.amountPaise, currency: 'INR' };
+    const payload = { event: 'payment.authorized', payload: { payment: { entity } } };
+    const eventId = crypto.randomUUID();
+    const raw = Buffer.from(JSON.stringify(payload));
+    const send = () => app.get(PaymentsService).handleRazorpayWebhook(
+      raw, hmacSha256Hex(config.RAZORPAY_WEBHOOK_SECRET, raw), eventId, payload,
+    );
+    const valid = { id: entity.id, orderId: entity.order_id, amountPaise: entity.amount, currency: 'INR', captured: true, status: 'captured' };
+    const capture = jest.spyOn(paymentGateway, 'capturePayment')
+      .mockRejectedValueOnce(new Error('Transient error'))
+      .mockResolvedValueOnce({ ...valid, captured: false })
+      .mockResolvedValueOnce({ ...valid, amountPaise: entity.amount + 1 })
+      .mockResolvedValueOnce(valid);
+    try {
+      await expect(send()).rejects.toThrow('Transient error');
+      for (let i = 0; i < 2; i++) {
+        await expect(send()).rejects.toMatchObject({ response: { code: 'CAPTURE_NOT_VERIFIED' } });
+        expect(await db.query('SELECT status FROM orders WHERE id = ?', [order.id])).toEqual([{ status: 'PAYMENT_PENDING' }]);
+      }
+      // A recent claim is not proof that the capture completed.
+      await db.execute(
+        `UPDATE payment_webhook_events SET processing_status = 'PROCESSING', claim_id = UUID(),
+         processed_at = NOW(3) WHERE provider_event_id = ?`, [eventId],
+      );
+      await expect(send()).rejects.toMatchObject({ response: { code: 'WEBHOOK_IN_PROGRESS' } });
+      await db.execute(
+        `UPDATE payment_webhook_events SET processed_at = DATE_SUB(NOW(3), INTERVAL 5 MINUTE)
+         WHERE provider_event_id = ?`, [eventId],
+      );
+      await expect(send()).resolves.toMatchObject({ status: 'CONFIRMED' });
+      await expect(send()).resolves.toMatchObject({ deduplicated: true });
+      expect(capture).toHaveBeenCalledTimes(4);
+    } finally {
+      capture.mockRestore();
+    }
+  });
+
+  it('can capture a simulated authorization before a local payment ID is stored', async () => {
+    const { attempt } = await authorizedAttempt('simauth');
+    await expect(app.get(PaymentsService).settleGatewayPayment({
+      gatewayOrderId: attempt.gatewayOrderId, gatewayPaymentId: 'pay_' + crypto.randomUUID(),
+      capturedAmountPaise: attempt.amountPaise, capturedCurrency: 'INR', alreadyCaptured: false,
+      actorType: 'WEBHOOK', actorId: null, rawPayload: {},
+    })).resolves.toMatchObject({ status: 'CONFIRMED' });
+  });
+
 });

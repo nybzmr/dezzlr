@@ -33,6 +33,7 @@ export interface RefundResult {
 }
 
 export interface CapturePaymentInput {
+  simulatedOrderId?: string;
   gatewayPaymentId: string;
   amountPaise: number;
   currency: string;

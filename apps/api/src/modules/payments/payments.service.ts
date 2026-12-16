@@ -1,3 +1,4 @@
+import { claimCaptureEvent, insertReceipt, matchRefundEvent } from './webhook-receipts';
 import { lockSettlement, SettlementInput } from './settlement';
 import crypto from 'node:crypto';
 import { forwardRef, HttpException, Inject, Injectable } from '@nestjs/common';
@@ -648,58 +649,29 @@ export class PaymentsService {
       );
     }
 
-    const webhookClaim = await this.db.withTransaction(async (conn) => {
-      try {
-        await conn.execute(
-          `INSERT INTO payment_webhook_events
-            (id, provider, provider_event_id, event_type, gateway_order_id, gateway_payment_id, signature_valid, processing_status, payload_json)
-           VALUES (?, ?, ?, ?, ?, ?, 1, 'PROCESSED', ?)`,
-          [
-            crypto.randomUUID(),
-            this.gateway.providerName,
-            providerEventId,
-            eventType,
-            gatewayOrderId,
-            gatewayPaymentId,
-            JSON.stringify(payload),
-          ],
-        );
-        return { deduplicated: false as const };
-      } catch (err: any) {
-        if (err?.code === 'ER_DUP_ENTRY') {
-          this.obs.inc('dezzlr_webhook_deduped_total');
-          return {
-            deduplicated: true as const,
-            response: {
-              received: true,
-              deduplicated: true,
-              providerEventId,
-            },
-          };
-        }
-        throw err;
-      }
-    });
-
-    if (webhookClaim.deduplicated) {
-      return webhookClaim.response;
-    }
+    const receipt = {
+      provider: this.gateway.providerName, providerEventId, eventType,
+      gatewayOrderId, gatewayPaymentId, payload,
+    };
+    const duplicate = () => {
+      this.obs.inc('dezzlr_webhook_deduped_total');
+      return { received: true, deduplicated: true, providerEventId };
+    };
 
     if (
       (eventType === 'payment.captured' || eventType === 'payment.authorized') &&
       gatewayOrderId &&
       gatewayPaymentId
     ) {
-      const capturedAmountPaise =
-        paymentEntity?.amount !== undefined && paymentEntity?.amount !== null
-          ? Number(paymentEntity.amount)
-          : null;
+      const claim = await claimCaptureEvent(this.db, receipt);
+      if (!claim) return duplicate();
+      const capturedAmountPaise = paymentEntity?.amount ?? null;
       const capturedCurrency = paymentEntity?.currency
         ? String(paymentEntity.currency)
         : null;
       const alreadyCaptured =
         eventType === 'payment.captured' ||
-        Boolean(paymentEntity?.captured) ||
+        paymentEntity?.captured === true ||
         paymentEntity?.status === 'captured';
 
       try {
@@ -713,6 +685,7 @@ export class PaymentsService {
           actorId: null,
           rawPayload: payload,
         });
+        await claim.finish('PROCESSED');
         return { received: true, deduplicated: false, ...result };
       } catch (err) {
         if (err instanceof HttpException) {
@@ -722,12 +695,7 @@ export class PaymentsService {
               ? String((resp as { code?: unknown }).code)
               : '';
           if (code === 'PAYMENT_AMOUNT_MISMATCH' || code === 'PAYMENT_SETTLEMENT_CONFLICT') {
-            await this.db.execute(
-              `UPDATE payment_webhook_events
-               SET processing_status = 'FAILED'
-               WHERE provider = ? AND provider_event_id = ?`,
-              [this.gateway.providerName, providerEventId],
-            );
+            await claim.finish('FAILED');
             return {
               received: true,
               deduplicated: false,
@@ -736,11 +704,13 @@ export class PaymentsService {
             };
           }
         }
+        await claim.finish('RETRYABLE');
         throw err;
       }
     }
 
     return this.db.withTransaction(async (conn) => {
+      if (!await insertReceipt(conn, receipt)) return duplicate();
 
       if (eventType === 'payment.failed' && gatewayOrderId) {
         const [attemptLookup] = await conn.query<RowDataPacket[]>(
@@ -847,65 +817,23 @@ export class PaymentsService {
         (eventType === 'refund.processed' || eventType === 'refund.failed') &&
         refundEntity
       ) {
-        const refIdFromNotes =
-          typeof refundEntity?.notes?.ref === 'string' && refundEntity.notes.ref
-            ? refundEntity.notes.ref
-            : null;
-        const gwRefundId = refundEntity?.id ? String(refundEntity.id) : null;
-        const gwPayId = refundEntity?.payment_id
-          ? String(refundEntity.payment_id)
-          : null;
-
-        let targetRefundId: string | null = refIdFromNotes;
-        if (!targetRefundId && gwRefundId) {
-          const [byGw] = await conn.query<RowDataPacket[]>(
-            'SELECT id FROM refunds WHERE gateway_refund_id = ? LIMIT 1',
-            [gwRefundId],
+        const gwRefundId = refundEntity.id;
+        const match = await matchRefundEvent(conn, refundEntity);
+        if (!match) {
+          await conn.execute(
+            `UPDATE payment_webhook_events SET processing_status = 'FAILED'
+             WHERE provider = ? AND provider_event_id = ?`,
+            [receipt.provider, providerEventId],
           );
-          if (byGw[0]?.id) targetRefundId = String(byGw[0].id);
-        }
-        if (!targetRefundId && gwPayId) {
-          const [byPay] = await conn.query<RowDataPacket[]>(
-            `SELECT r.id
-             FROM refunds r
-             JOIN payment_attempts pa ON pa.id = r.payment_attempt_id
-             WHERE pa.gateway_payment_id = ? AND r.status IN ('PENDING', 'FAILED')
-             ORDER BY r.created_at DESC
-             LIMIT 1`,
-            [gwPayId],
-          );
-          if (byPay[0]?.id) targetRefundId = String(byPay[0].id);
+          return { received: true, deduplicated: false, ignoredEvent: eventType, reason: 'REFUND_NOT_FOUND' };
         }
 
-        if (!targetRefundId) {
-          return {
-            received: true,
-            deduplicated: false,
-            ignoredEvent: eventType,
-            reason: 'REFUND_NOT_FOUND',
-          };
-        }
-
+        const targetRefundId = String(match.id);
         if (eventType === 'refund.processed') {
-          const [curRows] = await conn.query<RowDataPacket[]>(
-            'SELECT status FROM refunds WHERE id = ? LIMIT 1',
-            [targetRefundId],
+          const processed = await this.refunds.markRefundProcessedInTx(
+            conn, targetRefundId, gwRefundId, { id: null, role: 'WEBHOOK' },
           );
-          if (curRows[0] && String(curRows[0].status) === 'PENDING') {
-            const processed = await this.refunds.markRefundProcessedInTx(
-              conn,
-              targetRefundId,
-              gwRefundId ?? `rfnd_wh_${crypto.randomBytes(6).toString('hex')}`,
-              { id: null, role: 'WEBHOOK' },
-            );
-            return { received: true, deduplicated: false, ...processed };
-          }
-          return {
-            received: true,
-            deduplicated: false,
-            refundId: targetRefundId,
-            status: curRows[0] ? String(curRows[0].status) : 'UNKNOWN',
-          };
+          return { received: true, deduplicated: false, ...processed };
         }
 
         const errorDesc =
@@ -1398,10 +1326,18 @@ export class PaymentsService {
     if (!input.alreadyCaptured) {
       try {
         const captured = await this.gateway.capturePayment({
+          ...(this.gateway.providerName === 'SIMULATED_RAZORPAY' ? { simulatedOrderId: input.gatewayOrderId } : {}),
           gatewayPaymentId: input.gatewayPaymentId,
           amountPaise: prep.expectedAmountPaise,
           currency: prep.expectedCurrency,
         });
+        if (
+          !captured.captured || captured.status !== 'captured' ||
+          captured.id !== input.gatewayPaymentId || captured.orderId !== input.gatewayOrderId ||
+          captured.amountPaise !== prep.expectedAmountPaise || captured.currency !== prep.expectedCurrency
+        ) {
+          throw Errors.badGateway('CAPTURE_NOT_VERIFIED', 'Gateway capture could not be verified');
+        }
         finalPayload = {
           ...(typeof input.rawPayload === 'object' && input.rawPayload
             ? (input.rawPayload as Record<string, unknown>)
