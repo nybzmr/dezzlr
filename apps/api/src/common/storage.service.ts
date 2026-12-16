@@ -174,7 +174,7 @@ export class PrivateStorageService {
       throw Errors.badRequest('INVALID_STORAGE_PATH', 'Invalid storage key');
     }
 
-    await fs.mkdir(path.dirname(fullPath), { recursive: true });
+    await fs.mkdir(path.dirname(fullPath), { recursive: true, mode: 0o700 });
     await fs.writeFile(fullPath, input.buffer, { mode: 0o600 });
 
     const sha256 = crypto.createHash('sha256').update(input.buffer).digest('hex');

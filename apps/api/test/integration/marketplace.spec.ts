@@ -751,10 +751,15 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(200);
     expect(ownDoc.headers['content-type']).toContain('application/pdf');
 
-    await request(app.getHttpServer())
+    const adminDoc = await request(app.getHttpServer())
       .get(`${prefix}/admin/documents/${m1.docId}/file`)
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
+    for (const doc of [ownDoc, adminDoc]) {
+      expect(doc.headers['cache-control']).toBe('private, no-store');
+      expect(doc.headers['x-content-type-options']).toBe('nosniff');
+      expect(doc.headers['cross-origin-resource-policy']).toBe('same-origin');
+    }
 
     // Add second Lakhimpur location to m1 and staff scoped strictly to location 1
     const loc2Res = await request(app.getHttpServer())

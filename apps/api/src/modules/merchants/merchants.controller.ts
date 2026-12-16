@@ -109,6 +109,7 @@ export class MerchantsController {
   @Roles('MERCHANT_OWNER')
   @Get('documents/:docId/file')
   @Header('Cache-Control', 'private, no-store')
+  @Header('Cross-Origin-Resource-Policy', 'same-origin')
   async downloadOwnDocument(
     @CurrentUser() user: AuthUser,
     @Param('docId') docId: string,

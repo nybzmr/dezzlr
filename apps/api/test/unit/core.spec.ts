@@ -299,6 +299,9 @@ describe('Core Cryptography, Config Hardening, Storage, QR & Cache Unit Tests', 
       expect(saved.mimeType).toBe('application/pdf');
       expect(saved.storageKey.endsWith('.pdf')).toBe(true);
 
+      const filePath = path.join(tmpDir, saved.storageKey);
+      expect((await fs.stat(filePath)).mode & 0o777).toBe(0o600);
+      expect((await fs.stat(path.dirname(filePath))).mode & 0o777).toBe(0o700);
       const loaded = await storage.readPrivateDocument(saved.storageKey);
       expect(loaded.equals(pdfBuf)).toBe(true);
 

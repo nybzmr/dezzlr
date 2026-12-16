@@ -101,6 +101,7 @@ export class AdminController {
 
   @Get('documents/:docId/file')
   @Header('Cache-Control', 'private, no-store')
+  @Header('Cross-Origin-Resource-Policy', 'same-origin')
   async downloadMerchantDoc(
     @Param('docId') docId: string,
     @Res() res: Response,
