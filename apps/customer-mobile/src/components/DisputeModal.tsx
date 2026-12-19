@@ -1,16 +1,12 @@
+import { TaskScreen } from './TaskScreen';
 import { useState } from 'react';
 import {
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { DisputeKind, formatIstDateTime, SupportedLocale } from '@dezzlr/shared';
 import { t, translateDisputeKind } from '../i18n/translations';
 import { MobileApiError, mobileFetch, MobileOrderDetail } from '../lib/api';
@@ -55,100 +51,74 @@ export function DisputeModal({
   };
 
   return (
-    <Modal
-      visible={visible}
-      animationType="slide"
-      transparent
-      onRequestClose={onClose}
-    >
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.overlay}
-      >
-        <SafeAreaView edges={['bottom', 'top']} style={styles.safeWrap}>
-          <View style={styles.card}>
-            <Text style={styles.title}>{t(locale, 'disputeModalTitle')}</Text>
-            <Text style={styles.sub}>
-              {order.orderNumber} · {order.businessName}
-            </Text>
-            {order.disputeDeadlineAt ? (
-              <Text style={styles.deadline}>
-                {t(locale, 'disputeDeadlineNotice')}{' '}
-                {formatIstDateTime(order.disputeDeadlineAt)}
-              </Text>
-            ) : null}
+    <TaskScreen visible={visible} onClose={() => { if (!submitting) onClose(); }}>
+        <Text style={styles.title}>{t(locale, 'disputeModalTitle')}</Text>
+        <Text style={styles.sub}>
+          {order.orderNumber} · {order.businessName}
+        </Text>
+        {order.disputeDeadlineAt ? (
+          <Text style={styles.deadline}>
+            {t(locale, 'disputeDeadlineNotice')}{' '}
+            {formatIstDateTime(order.disputeDeadlineAt)}
+          </Text>
+        ) : null}
 
-            {error ? <Text style={styles.err}>{error}</Text> : null}
+        {error ? <Text style={styles.err}>{error}</Text> : null}
 
-            <ScrollView style={styles.scrollBody} keyboardShouldPersistTaps="handled">
-              <Text style={styles.label}>{t(locale, 'disputeIssueType')}</Text>
-              <View style={styles.kindList}>
-                {allowedKinds.map((k) => (
-                  <Pressable
-                    key={k}
-                    onPress={() => setKind(k)}
-                    style={[styles.kindBtn, kind === k && styles.kindBtnActive]}
-                  >
-                    <Text
-                      style={[styles.kindText, kind === k && styles.kindTextActive]}
-                    >
-                      {translateDisputeKind(locale, k)}
-                    </Text>
-                  </Pressable>
-                ))}
-              </View>
 
-              <Text style={[styles.label, { marginTop: 12 }]}>
-                {t(locale, 'disputeDescriptionLabel')}
-              </Text>
-              <TextInput
-                value={description}
-                onChangeText={setDescription}
-                placeholder={t(locale, 'disputeDescriptionPlaceholder')}
-                multiline
-                maxLength={600}
-                style={styles.input}
-              />
-            </ScrollView>
-
-            <View style={styles.row}>
-              <Pressable onPress={onClose} style={styles.cancelBtn}>
-                <Text style={styles.cancelText}>{t(locale, 'cancel')}</Text>
-              </Pressable>
+          <Text style={styles.label}>{t(locale, 'disputeIssueType')}</Text>
+          <View style={styles.kindList}>
+            {allowedKinds.map((k) => (
               <Pressable
-                disabled={submitting || description.trim().length < 3}
-                onPress={() => void handleSubmit()}
-                style={[
-                  styles.submitBtn,
-                  (submitting || description.trim().length < 3) && styles.disabled,
-                ]}
+                key={k}
+                onPress={() => setKind(k)}
+                style={[styles.kindBtn, kind === k && styles.kindBtnActive]}
               >
-                <Text style={styles.submitText}>
-                  {submitting ? '...' : t(locale, 'submitDispute')}
+                <Text
+                  style={[styles.kindText, kind === k && styles.kindTextActive]}
+                >
+                  {translateDisputeKind(locale, k)}
                 </Text>
               </Pressable>
-            </View>
+            ))}
           </View>
-        </SafeAreaView>
-      </KeyboardAvoidingView>
-    </Modal>
+
+          <Text style={[styles.label, { marginTop: 12 }]}>
+            {t(locale, 'disputeDescriptionLabel')}
+          </Text>
+          <TextInput
+            accessibilityLabel={t(locale, 'disputeDescriptionLabel')}
+            value={description}
+            onChangeText={setDescription}
+            placeholder={t(locale, 'disputeDescriptionPlaceholder')}
+            multiline
+            maxLength={600}
+            style={styles.input}
+          />
+
+
+        <View style={styles.row}>
+          <Pressable disabled={submitting} onPress={onClose} style={styles.cancelBtn}>
+            <Text style={styles.cancelText}>{t(locale, 'cancel')}</Text>
+          </Pressable>
+          <Pressable
+            disabled={submitting || description.trim().length < 3}
+            onPress={() => void handleSubmit()}
+            style={[
+              styles.submitBtn,
+              (submitting || description.trim().length < 3) && styles.disabled,
+            ]}
+          >
+            <Text style={styles.submitText}>
+              {submitting ? '...' : t(locale, 'submitDispute')}
+            </Text>
+          </Pressable>
+        </View>
+    </TaskScreen>
   );
 }
 
 const styles = StyleSheet.create({
-  overlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'center',
-    padding: 18,
-  },
-  safeWrap: { maxHeight: '88%' },
-  card: {
-    backgroundColor: '#ffffff',
-    borderRadius: 18,
-    padding: 18,
-    gap: 8,
-  },
   title: { fontSize: 17, fontWeight: '800', color: '#1c1917' },
   sub: { fontSize: 12, color: '#57534e', fontWeight: '600' },
   deadline: { fontSize: 11, color: '#78716c' },
@@ -159,7 +129,6 @@ const styles = StyleSheet.create({
     padding: 8,
     borderRadius: 8,
   },
-  scrollBody: { maxHeight: 340 },
   label: { fontSize: 12, fontWeight: '700', color: '#292524', marginBottom: 6 },
   kindList: { gap: 6 },
   kindBtn: {

@@ -1,3 +1,4 @@
+import { TaskPage } from '@dezzlr/shared-ui';
 import { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
@@ -334,13 +335,12 @@ export function PasswordRecoveryModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="w-full max-w-md space-y-4 rounded-3xl bg-white p-6 shadow-xl">
+    <TaskPage>
         <div className="flex items-start justify-between gap-2">
           <div>
-            <h3 className="text-base font-extrabold text-[#18221D]">
+            <h1 className="text-base font-extrabold text-[#18221D]">
               {t(locale, 'forgotPasswordTitle')}
-            </h3>
+            </h1>
             <p className="mt-0.5 text-xs text-[#5E6B63]">
               {t(locale, 'forgotPasswordSubtitle')}
             </p>
@@ -348,7 +348,9 @@ export function PasswordRecoveryModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-full p-1 text-[#5E6B63] hover:bg-[#F6F1E7]"
+            aria-label="Go back"
+            disabled={busy}
+            className="rounded-full p-2 text-[#5E6B63] hover:bg-[#F6F1E7]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -538,13 +540,13 @@ export function PasswordRecoveryModal({
             )}
           </>
         )}
-      </div>
-    </div>
+    </TaskPage>
   );
 }
 
 export function PasswordSecurityModal({
   userEmail,
+  emailOtpEnabled = false,
   emailVerified,
   phoneVerified,
   userPhone,
@@ -557,6 +559,7 @@ export function PasswordSecurityModal({
   onChanged,
 }: {
   userEmail: string;
+  emailOtpEnabled?: boolean;
   emailVerified: boolean;
   phoneVerified: boolean;
   userPhone: string | null;
@@ -710,23 +713,24 @@ export function PasswordSecurityModal({
     tab === 'EMAIL_OTP' ? emailVerified : tab === 'SMS_OTP' ? phoneVerified : true;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="w-full max-w-md space-y-4 rounded-3xl bg-white p-6 shadow-xl">
+    <TaskPage>
         <div className="flex items-start justify-between gap-2">
           <div>
-            <h3 className="text-base font-extrabold text-[#18221D]">
+            <h1 className="text-base font-extrabold text-[#18221D]">
               {hasPasswordSet ? 'Change Password' : 'Set Account Password'}
-            </h3>
+            </h1>
             <p className="mt-0.5 text-xs text-[#5E6B63]">
               {hasPasswordSet
-                ? 'Verify using your current password, Email OTP, Phone OTP, or Google. Other active sessions will be signed out.'
+                ? 'Use your current password or an available verification method. Other active sessions will be signed out.'
                 : 'Your account was created with Google. Set a password so you can also sign in with email and password.'}
             </p>
           </div>
           <button
             type="button"
             onClick={handleClose}
-            className="rounded-full p-1 text-[#5E6B63] hover:bg-[#F6F1E7]"
+            aria-label="Go back"
+            disabled={busy}
+            className="rounded-full p-2 text-[#5E6B63] hover:bg-[#F6F1E7]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -739,7 +743,7 @@ export function PasswordSecurityModal({
         )}
 
         {hasPasswordSet && (
-          <div className="grid grid-cols-3 gap-1 rounded-2xl bg-[#F6F1E7] p-1 text-xs font-extrabold">
+          <div className="grid grid-flow-col auto-cols-fr gap-1 rounded-2xl bg-[#F6F1E7] p-1 text-xs font-extrabold">
             <button
               type="button"
               onClick={() => switchTab('PASSWORD')}
@@ -749,7 +753,7 @@ export function PasswordSecurityModal({
             >
               <Lock className="h-3.5 w-3.5" /> Password
             </button>
-            <button
+            {emailOtpEnabled && (<button
               type="button"
               onClick={() => switchTab('EMAIL_OTP')}
               className={`flex items-center justify-center gap-1 rounded-xl py-2 transition ${
@@ -757,7 +761,7 @@ export function PasswordSecurityModal({
               }`}
             >
               <Mail className="h-3.5 w-3.5" /> Email OTP
-            </button>
+            </button>)}
             <button
               type="button"
               onClick={() => switchTab('SMS_OTP')}
@@ -942,7 +946,6 @@ export function PasswordSecurityModal({
             )}
           </form>
         )}
-      </div>
-    </div>
+    </TaskPage>
   );
 }

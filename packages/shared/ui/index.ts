@@ -15,3 +15,5 @@ export {
   type ToastOptions,
   type ToastTone,
 } from './Toast';
+
+export { TaskPage } from './TaskPage';

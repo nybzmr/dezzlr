@@ -1,3 +1,4 @@
+import { TaskPage } from '@dezzlr/shared-ui';
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { DisputeKind, formatIstDateTime, SupportedLocale } from '@dezzlr/shared';
@@ -54,17 +55,12 @@ export function DisputeModal({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-    >
-      <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl">
+    <TaskPage>
         <div className="flex items-center justify-between border-b border-stone-200 pb-2.5">
           <div>
-            <h3 className="text-base font-extrabold text-stone-900">
+            <h1 className="text-base font-extrabold text-stone-900">
               {t(locale, 'disputeModalTitle')}
-            </h3>
+            </h1>
             <div className="text-xs text-stone-500">
               {order.orderNumber} · {order.businessName}
             </div>
@@ -104,6 +100,7 @@ export function DisputeModal({
               {t(locale, 'disputeIssueType')}
             </label>
             <select
+              aria-label={t(locale, 'disputeIssueType')}
               value={kind}
               disabled={submitting}
               onChange={(e) => setKind(e.target.value as DisputeKind)}
@@ -122,6 +119,7 @@ export function DisputeModal({
               {t(locale, 'disputeDescriptionLabel')}
             </label>
             <textarea
+              aria-label={t(locale, 'disputeDescriptionLabel')}
               required
               minLength={3}
               maxLength={600}
@@ -154,7 +152,6 @@ export function DisputeModal({
             </AsyncButton>
           </div>
         </form>
-      </div>
-    </div>
+    </TaskPage>
   );
 }

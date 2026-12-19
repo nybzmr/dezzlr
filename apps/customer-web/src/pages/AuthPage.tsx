@@ -178,7 +178,7 @@ export function AuthPage() {
         setPassword('');
         setSession(res);
         await refreshProfile();
-        toast.success('Account created! Next, verify your email & phone.');
+        toast.success('Account created. Verify your mobile number before checkout.');
         navigate(redirectTo || '/account/security', { replace: true });
       }
     } catch (err) {
@@ -212,6 +212,26 @@ export function AuthPage() {
       setSavingNotifs(false);
     }
   };
+
+  if (!session && forgotModalOpen) {
+    return (
+      <PasswordRecoveryModal
+        initialEmail={email}
+        locale={locale}
+        emailOtpEnabled={publicConfig?.emailOtpEnabled}
+        googleAuth={publicConfig?.googleAuth}
+        onClose={() => setForgotModalOpen(false)}
+        onRecovered={(recoveredEmail) => {
+          setForgotModalOpen(false);
+          setMode('login');
+          setEmail(recoveredEmail);
+          setPassword('');
+          setError('');
+          setNotice('Password updated! You can now sign in with your new password.');
+        }}
+      />
+    );
+  }
 
   if (!session) {
     return (
@@ -406,23 +426,7 @@ export function AuthPage() {
           )}
         </div>
 
-        {forgotModalOpen && (
-          <PasswordRecoveryModal
-            initialEmail={email}
-            locale={locale}
-            emailOtpEnabled={publicConfig?.emailOtpEnabled}
-            googleAuth={publicConfig?.googleAuth}
-            onClose={() => setForgotModalOpen(false)}
-            onRecovered={(recoveredEmail) => {
-              setForgotModalOpen(false);
-              setMode('login');
-              setEmail(recoveredEmail);
-              setPassword('');
-              setError('');
-              setNotice('Password updated! You can now sign in with your new password.');
-            }}
-          />
-        )}
+
       </div>
     );
   }
@@ -511,14 +515,14 @@ export function AuthPage() {
             <div>
               <div className="flex flex-wrap items-center gap-2 text-sm font-extrabold text-[#18221D]">
                 <span>Password & Security</span>
-                {(!user.emailVerified || !user.phoneVerified) && (
+                {((publicConfig?.emailOtpEnabled && !user.emailVerified) || !user.phoneVerified) && (
                   <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
                     Verification needed
                   </span>
                 )}
               </div>
               <div className="text-xs text-stone-500">
-                Password management, email OTP & mobile verification
+                Password and mobile verification
               </div>
             </div>
           </div>

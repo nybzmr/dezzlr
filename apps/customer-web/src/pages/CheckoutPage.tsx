@@ -1,3 +1,4 @@
+import { TaskPage } from '@dezzlr/shared-ui';
 import { useEffect, useState } from 'react';
 import {
   AlertCircle,
@@ -8,7 +9,6 @@ import {
   ShieldCheck,
   ShoppingBag,
   Trash2,
-  X,
 } from 'lucide-react';
 import {
   calculateOrderTotals,
@@ -136,6 +136,23 @@ export function CheckoutPage() {
           {hi ? 'दुकानें देखें' : 'Discover Stores'}
         </Link>
       </div>
+    );
+  }
+
+  if (phoneGateOpen) {
+    return (
+      <TaskPage>
+        <PhoneVerificationGate
+          initialPhone={session?.user.phone}
+          locale={locale}
+          onCancel={() => setPhoneGateOpen(false)}
+          onVerified={async () => {
+            await refreshProfile();
+            setPhoneGateOpen(false);
+            await handleConfirmCheckout();
+          }}
+        />
+      </TaskPage>
     );
   }
 
@@ -273,7 +290,7 @@ export function CheckoutPage() {
           </CollapsibleSection>
         </div>
 
-        {/* Itemized {hi ? 'चेकआउट' : 'Final Checkout'} Summary */}
+        {/* Itemized checkout summary */}
         <div className="space-y-4 lg:col-span-5">
           <div className="space-y-4 rounded-3xl border border-[#E6DFD1] bg-white p-4 sm:p-5">
             <h2 className="text-base font-extrabold text-[#18221D]">
@@ -316,47 +333,7 @@ export function CheckoutPage() {
         </div>
       </div>
 
-      {/* Modal Phone Verification Gate */}
-      {phoneGateOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 sm:items-center sm:p-4"
-          role="dialog"
-          aria-modal="true"
-          onClick={() => {
-            if (!reserving) setPhoneGateOpen(false);
-          }}
-        >
-          <div
-            className="w-full max-w-md rounded-t-3xl bg-white p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-2xl sm:rounded-3xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-extrabold text-[#18221D]">
-                Verify Mobile to Complete Order
-              </h2>
-              <button
-                type="button"
-                disabled={reserving}
-                onClick={() => setPhoneGateOpen(false)}
-                aria-label="Close modal"
-                className="rounded-full p-1 text-stone-400 hover:bg-stone-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <PhoneVerificationGate
-              initialPhone={session?.user.phone}
-              locale={locale}
-              onCancel={() => setPhoneGateOpen(false)}
-              onVerified={async () => {
-                await refreshProfile();
-                setPhoneGateOpen(false);
-                await handleConfirmCheckout();
-              }}
-            />
-          </div>
-        </div>
-      )}
+
 
       <ConfirmDialog
         open={confirmClearOpen}

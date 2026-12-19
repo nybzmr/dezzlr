@@ -1,3 +1,4 @@
+import { TaskPage } from '@dezzlr/shared-ui';
 import { useCallback, useEffect, useState } from 'react';
 import { RefreshCw, Scale, X } from 'lucide-react';
 import {
@@ -254,6 +255,102 @@ export function DisputesPage({
     }
   };
 
+  if (pendingAction) {
+    const movements = computeRupeeMovements(pendingAction.dispute, pendingAction.resolution);
+    const charged = pendingAction.dispute.amountChargedPaise;
+    return (
+      <TaskPage>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h1 className="text-base font-extrabold text-[#18221D]">
+              Confirm: {movements.title}
+            </h1>
+            <p className="mt-0.5 text-stone-600">
+              Order <strong>{pendingAction.dispute.orderNumber}</strong> ·{' '}
+              {pendingAction.dispute.businessName}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={() => setPendingAction(null)}
+            aria-label="Go back"
+            className="rounded-lg p-2 text-stone-600 hover:bg-stone-100 disabled:opacity-40"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {modalError && (
+          <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800">
+            {modalError}
+          </div>
+        )}
+
+        <div className="space-y-2 rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-4">
+          <div className="text-[11px] font-bold uppercase tracking-wide text-stone-500">
+            Exact Rupee Movements (Charged: {formatInr(charged)})
+          </div>
+          <div className="flex justify-between">
+            <span>Additional refund to customer now:</span>
+            <strong className="text-red-700">
+              {formatInr(movements.refundAdditionalPaise)}
+            </strong>
+          </div>
+          <div className="flex justify-between">
+            <span>Total refunded to customer:</span>
+            <strong>{formatInr(movements.refundTotalPaise)}</strong>
+          </div>
+          <div className="flex justify-between">
+            <span>Merchant net share:</span>
+            <strong className="text-[#0B5D3B]">
+              {formatInr(movements.merchantSharePaise)}
+            </strong>
+          </div>
+          <div className="flex justify-between">
+            <span>Platform retained fee:</span>
+            <strong>{formatInr(movements.platformRetainedPaise)}</strong>
+          </div>
+          <div className="border-t border-[#E4DDD0] pt-2 text-[11px] text-stone-600">
+            {movements.payableNote}
+          </div>
+        </div>
+
+        <label className="block font-bold text-[#18221D]">
+          Admin Resolution Note (sent to customer & merchant)
+          <textarea
+            rows={3}
+            maxLength={600}
+            disabled={submitting}
+            value={adminNote}
+            onChange={(e) => setAdminNote(e.target.value)}
+            className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] p-2.5 text-xs font-normal disabled:opacity-60"
+          />
+        </label>
+
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={() => setPendingAction(null)}
+            className="rounded-xl border border-[#D8D0C2] px-4 py-2 font-semibold text-stone-700 disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <AsyncButton
+            type="button"
+            busy={submitting}
+            busyLabel="Resolving..."
+            onClick={() => void confirmResolve()}
+            className="rounded-xl bg-[#0B5D3B] px-4 py-2 font-bold text-white hover:bg-[#08452B]"
+          >
+            Confirm Resolution
+          </AsyncButton>
+        </div>
+      </TaskPage>
+    );
+  }
+
   return (
     <div className="space-y-4 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E4DDD0] bg-white p-4">
@@ -424,117 +521,6 @@ export function DisputesPage({
         </div>
       )}
 
-      {/* Confirmation Dialog with Exact Rupee Movements */}
-      {pendingAction && (() => {
-        const movements = computeRupeeMovements(
-          pendingAction.dispute,
-          pendingAction.resolution,
-        );
-        const charged = pendingAction.dispute.amountChargedPaise;
-        return (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-            role="dialog"
-            aria-modal="true"
-            onClick={() => {
-              if (!submitting) setPendingAction(null);
-            }}
-          >
-            <div
-              className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border border-[#E4DDD0] bg-white p-6 shadow-xl"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h3 className="text-base font-extrabold text-[#18221D]">
-                    Confirm: {movements.title}
-                  </h3>
-                  <p className="mt-0.5 text-stone-600">
-                    Order <strong>{pendingAction.dispute.orderNumber}</strong> ·{' '}
-                    {pendingAction.dispute.businessName}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => setPendingAction(null)}
-                  aria-label="Close modal"
-                  className="rounded-lg p-1 text-stone-400 hover:bg-stone-100 disabled:opacity-40"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              {modalError && (
-                <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800">
-                  {modalError}
-                </div>
-              )}
-
-              <div className="space-y-2 rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-4">
-                <div className="text-[11px] font-bold uppercase tracking-wide text-stone-500">
-                  Exact Rupee Movements (Charged: {formatInr(charged)})
-                </div>
-                <div className="flex justify-between">
-                  <span>Additional refund to customer now:</span>
-                  <strong className="text-red-700">
-                    {formatInr(movements.refundAdditionalPaise)}
-                  </strong>
-                </div>
-                <div className="flex justify-between">
-                  <span>Total refunded to customer:</span>
-                  <strong>{formatInr(movements.refundTotalPaise)}</strong>
-                </div>
-                <div className="flex justify-between">
-                  <span>Merchant net share:</span>
-                  <strong className="text-[#0B5D3B]">
-                    {formatInr(movements.merchantSharePaise)}
-                  </strong>
-                </div>
-                <div className="flex justify-between">
-                  <span>Platform retained fee:</span>
-                  <strong>{formatInr(movements.platformRetainedPaise)}</strong>
-                </div>
-                <div className="border-t border-[#E4DDD0] pt-2 text-[11px] text-stone-600">
-                  {movements.payableNote}
-                </div>
-              </div>
-
-              <label className="block font-bold text-[#18221D]">
-                Admin Resolution Note (sent to customer & merchant)
-                <textarea
-                  rows={3}
-                  maxLength={600}
-                  disabled={submitting}
-                  value={adminNote}
-                  onChange={(e) => setAdminNote(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] p-2.5 text-xs font-normal disabled:opacity-60"
-                />
-              </label>
-
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => setPendingAction(null)}
-                  className="rounded-xl border border-[#D8D0C2] px-4 py-2 font-semibold text-stone-700 disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-                <AsyncButton
-                  type="button"
-                  busy={submitting}
-                  busyLabel="Resolving..."
-                  onClick={() => void confirmResolve()}
-                  className="rounded-xl bg-[#0B5D3B] px-4 py-2 font-bold text-white hover:bg-[#08452B]"
-                >
-                  Confirm Resolution
-                </AsyncButton>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
     </div>
   );
 }

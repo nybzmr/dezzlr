@@ -1,7 +1,7 @@
+import { TaskScreen } from './TaskScreen';
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Modal,
   Pressable,
   StyleSheet,
   Text,
@@ -227,176 +227,173 @@ export function PasswordRecoveryModal({
   const strength = getPasswordStrengthLabel(newPassword);
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={handleClose}>
-      <View style={styles.backdrop}>
-        <View style={styles.card}>
-          <Text style={styles.title}>{t(locale, 'forgotPasswordTitle')}</Text>
-          <Text style={styles.sub}>{t(locale, 'forgotPasswordSubtitle')}</Text>
+    <TaskScreen visible={visible} onClose={handleClose}>
+      <Text style={styles.title}>{t(locale, 'forgotPasswordTitle')}</Text>
+      <Text style={styles.sub}>{t(locale, 'forgotPasswordSubtitle')}</Text>
 
-          {error ? <Text style={styles.errBox}>{error}</Text> : null}
-          {info && !resetSession ? <Text style={styles.infoBox}>{info}</Text> : null}
+      {error ? <Text style={styles.errBox}>{error}</Text> : null}
+      {info && !resetSession ? <Text style={styles.infoBox}>{info}</Text> : null}
 
-          {resetSession ? (
-            <>
-              <Text style={styles.verifiedTag}>
-                Verified for {resetSession.email ?? resetSession.maskedEmail}
-              </Text>
-              <TextInput
-                value={newPassword}
-                onChangeText={setNewPassword}
-                placeholder="New password (min 8 chars)"
-                secureTextEntry
-                autoComplete="off"
-                textContentType="none"
-                style={styles.input}
-              />
-              {strength ? (
-                <Text style={{ fontSize: 11, fontWeight: '800', color: strength.color }}>
-                  {strength.label}
+      {resetSession ? (
+        <>
+          <Text style={styles.verifiedTag}>
+            Verified for {resetSession.email ?? resetSession.maskedEmail}
+          </Text>
+          <TextInput
+            value={newPassword}
+            onChangeText={setNewPassword}
+            placeholder="New password (min 8 chars)"
+            secureTextEntry
+            autoComplete="off"
+            textContentType="none"
+            style={styles.input}
+          />
+          {strength ? (
+            <Text style={{ fontSize: 11, fontWeight: '800', color: strength.color }}>
+              {strength.label}
+            </Text>
+          ) : null}
+          <TextInput
+            value={confirmPassword}
+            onChangeText={setConfirmPassword}
+            placeholder="Confirm new password"
+            secureTextEntry
+            autoComplete="off"
+            textContentType="none"
+            style={styles.input}
+          />
+          <Pressable
+            onPress={() => void handleResetPassword()}
+            disabled={busy}
+            style={styles.primaryBtn}
+          >
+            {busy ? (
+              <ActivityIndicator color="#FFFFFF" />
+            ) : (
+              <Text style={styles.primaryBtnText}>Save New Password</Text>
+            )}
+          </Pressable>
+        </>
+      ) : (
+        <>
+          <View style={styles.segRow}>
+            {emailOtpEnabled && (
+              <Pressable
+                onPress={() => switchTab('EMAIL')}
+                style={[styles.segBtn, tab === 'EMAIL' && styles.segBtnActive]}
+              >
+                <Text style={[styles.segText, tab === 'EMAIL' && styles.segTextActive]}>
+                  Email OTP
                 </Text>
-              ) : null}
+              </Pressable>
+            )}
+            <Pressable
+              onPress={() => switchTab('SMS')}
+              style={[styles.segBtn, tab === 'SMS' && styles.segBtnActive]}
+            >
+              <Text style={[styles.segText, tab === 'SMS' && styles.segTextActive]}>
+                Phone OTP
+              </Text>
+            </Pressable>
+            {googleEnabled ? (
+              <Pressable
+                onPress={() => switchTab('GOOGLE')}
+                style={[styles.segBtn, tab === 'GOOGLE' && styles.segBtnActive]}
+              >
+                <Text style={[styles.segText, tab === 'GOOGLE' && styles.segTextActive]}>
+                  Google
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+
+          {tab === 'GOOGLE' ? (
+            <View style={{ gap: 10 }}>
+              <Pressable
+                onPress={() => void handleLiveGooglePress()}
+                disabled={busy}
+                style={styles.googleBtn}
+              >
+                <Ionicons name="logo-google" size={16} color="#0B5D3B" />
+                <Text style={styles.googleBtnText}>
+                  {busy ? 'Verifying...' : 'Verify with Google Account'}
+                </Text>
+              </Pressable>
+            </View>
+          ) : !otpSent ? (
+            <>
               <TextInput
-                value={confirmPassword}
-                onChangeText={setConfirmPassword}
-                placeholder="Confirm new password"
-                secureTextEntry
-                autoComplete="off"
-                textContentType="none"
+                value={identifier}
+                onChangeText={setIdentifier}
+                placeholder={
+                  tab === 'EMAIL' ? 'Registered email' : 'Verified phone (+91...)'
+                }
+                autoCapitalize="none"
+                keyboardType={tab === 'EMAIL' ? 'email-address' : 'phone-pad'}
                 style={styles.input}
               />
               <Pressable
-                onPress={() => void handleResetPassword()}
+                onPress={() => void handleRequestOtp()}
                 disabled={busy}
                 style={styles.primaryBtn}
               >
                 {busy ? (
                   <ActivityIndicator color="#FFFFFF" />
                 ) : (
-                  <Text style={styles.primaryBtnText}>Save New Password</Text>
+                  <Text style={styles.primaryBtnText}>Send 6-Digit OTP</Text>
                 )}
               </Pressable>
             </>
           ) : (
             <>
-              <View style={styles.segRow}>
-                {emailOtpEnabled && (
-                  <Pressable
-                    onPress={() => switchTab('EMAIL')}
-                    style={[styles.segBtn, tab === 'EMAIL' && styles.segBtnActive]}
-                  >
-                    <Text style={[styles.segText, tab === 'EMAIL' && styles.segTextActive]}>
-                      Email OTP
-                    </Text>
-                  </Pressable>
-                )}
+              <TextInput
+                value={otp}
+                onChangeText={(txt) => setOtp(txt.replace(/\D/g, '').slice(0, 6))}
+                placeholder="Enter 6-digit OTP"
+                keyboardType="number-pad"
+                maxLength={6}
+                style={styles.otpInput}
+              />
+              <View style={{ flexDirection: 'row', gap: 8 }}>
                 <Pressable
-                  onPress={() => switchTab('SMS')}
-                  style={[styles.segBtn, tab === 'SMS' && styles.segBtnActive]}
+                  onPress={() => void handleRequestOtp()}
+                  disabled={busy || cooldownSec > 0}
+                  style={[styles.secBtn, { flex: 1 }, cooldownSec > 0 && styles.disabledBtn]}
                 >
-                  <Text style={[styles.segText, tab === 'SMS' && styles.segTextActive]}>
-                    Phone OTP
+                  <Text style={styles.secBtnText}>
+                    {cooldownSec > 0 ? `${cooldownSec}s` : 'Resend'}
                   </Text>
                 </Pressable>
-                {googleEnabled ? (
-                  <Pressable
-                    onPress={() => switchTab('GOOGLE')}
-                    style={[styles.segBtn, tab === 'GOOGLE' && styles.segBtnActive]}
-                  >
-                    <Text style={[styles.segText, tab === 'GOOGLE' && styles.segTextActive]}>
-                      Google
-                    </Text>
-                  </Pressable>
-                ) : null}
+                <Pressable
+                  onPress={() => void handleVerifyOtp()}
+                  disabled={busy || otp.length !== 6}
+                  style={[
+                    styles.primaryBtn,
+                    { flex: 2 },
+                    (busy || otp.length !== 6) && styles.disabledBtn,
+                  ]}
+                >
+                  <Text style={styles.primaryBtnText}>
+                    {busy ? 'Verifying...' : 'Verify Code'}
+                  </Text>
+                </Pressable>
               </View>
-
-              {tab === 'GOOGLE' ? (
-                <View style={{ gap: 10 }}>
-                  <Pressable
-                    onPress={() => void handleLiveGooglePress()}
-                    disabled={busy}
-                    style={styles.googleBtn}
-                  >
-                    <Ionicons name="logo-google" size={16} color="#0B5D3B" />
-                    <Text style={styles.googleBtnText}>
-                      {busy ? 'Verifying...' : 'Verify with Google Account'}
-                    </Text>
-                  </Pressable>
-                </View>
-              ) : !otpSent ? (
-                <>
-                  <TextInput
-                    value={identifier}
-                    onChangeText={setIdentifier}
-                    placeholder={
-                      tab === 'EMAIL' ? 'Registered email' : 'Verified phone (+91...)'
-                    }
-                    autoCapitalize="none"
-                    keyboardType={tab === 'EMAIL' ? 'email-address' : 'phone-pad'}
-                    style={styles.input}
-                  />
-                  <Pressable
-                    onPress={() => void handleRequestOtp()}
-                    disabled={busy}
-                    style={styles.primaryBtn}
-                  >
-                    {busy ? (
-                      <ActivityIndicator color="#FFFFFF" />
-                    ) : (
-                      <Text style={styles.primaryBtnText}>Send 6-Digit OTP</Text>
-                    )}
-                  </Pressable>
-                </>
-              ) : (
-                <>
-                  <TextInput
-                    value={otp}
-                    onChangeText={(txt) => setOtp(txt.replace(/\D/g, '').slice(0, 6))}
-                    placeholder="Enter 6-digit OTP"
-                    keyboardType="number-pad"
-                    maxLength={6}
-                    style={styles.otpInput}
-                  />
-                  <View style={{ flexDirection: 'row', gap: 8 }}>
-                    <Pressable
-                      onPress={() => void handleRequestOtp()}
-                      disabled={busy || cooldownSec > 0}
-                      style={[styles.secBtn, { flex: 1 }, cooldownSec > 0 && styles.disabledBtn]}
-                    >
-                      <Text style={styles.secBtnText}>
-                        {cooldownSec > 0 ? `${cooldownSec}s` : 'Resend'}
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => void handleVerifyOtp()}
-                      disabled={busy || otp.length !== 6}
-                      style={[
-                        styles.primaryBtn,
-                        { flex: 2 },
-                        (busy || otp.length !== 6) && styles.disabledBtn,
-                      ]}
-                    >
-                      <Text style={styles.primaryBtnText}>
-                        {busy ? 'Verifying...' : 'Verify Code'}
-                      </Text>
-                    </Pressable>
-                  </View>
-                </>
-              )}
             </>
           )}
+        </>
+      )}
 
-          <Pressable onPress={handleClose} style={styles.secBtn}>
-            <Text style={styles.secBtnText}>{t(locale, 'cancel')}</Text>
-          </Pressable>
-        </View>
-      </View>
-    </Modal>
+      <Pressable onPress={handleClose} style={styles.secBtn}>
+        <Text style={styles.secBtnText}>{t(locale, 'cancel')}</Text>
+      </Pressable>
+    </TaskScreen>
   );
 }
 
 export function PasswordSecurityModal({
   visible,
   userEmail,
+  emailOtpEnabled = false,
   emailVerified,
   phoneVerified,
   userPhone,
@@ -411,6 +408,7 @@ export function PasswordSecurityModal({
 }: {
   visible: boolean;
   userEmail: string;
+  emailOtpEnabled?: boolean;
   emailVerified: boolean;
   phoneVerified: boolean;
   userPhone: string | null;
@@ -561,210 +559,194 @@ export function PasswordSecurityModal({
   const strength = getPasswordStrengthLabel(newPassword);
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={handleClose}>
-      <View style={styles.backdrop}>
-        <View style={styles.card}>
-          <Text style={styles.title}>
-            {hasPasswordSet ? 'Change Password' : 'Set Password'}
-          </Text>
-          <Text style={styles.sub}>
-            {hasPasswordSet
-              ? 'Verify with current password, Email OTP, Phone OTP, or Google.'
-              : 'Your account uses Google Sign-In. Set a password if you also want email login.'}
-          </Text>
+    <TaskScreen visible={visible} onClose={handleClose}>
+      <Text style={styles.title}>
+        {hasPasswordSet ? 'Change Password' : 'Set Password'}
+      </Text>
+      <Text style={styles.sub}>
+        {hasPasswordSet
+          ? 'Use your current password or an available verification method.'
+          : 'Your account uses Google Sign-In. Set a password if you also want email login.'}
+      </Text>
 
-          {error ? <Text style={styles.errBox}>{error}</Text> : null}
+      {error ? <Text style={styles.errBox}>{error}</Text> : null}
 
-          {hasPasswordSet ? (
-            <View style={styles.segRow}>
-              <Pressable
-                onPress={() => switchTab('PASSWORD')}
-                style={[styles.segBtn, tab === 'PASSWORD' && styles.segBtnActive]}
-              >
-                <Text style={[styles.segText, tab === 'PASSWORD' && styles.segTextActive]}>
-                  Password
+      {hasPasswordSet ? (
+        <View style={styles.segRow}>
+          <Pressable
+            onPress={() => switchTab('PASSWORD')}
+            style={[styles.segBtn, tab === 'PASSWORD' && styles.segBtnActive]}
+          >
+            <Text style={[styles.segText, tab === 'PASSWORD' && styles.segTextActive]}>
+              Password
+            </Text>
+          </Pressable>
+          {emailOtpEnabled && (<Pressable
+            onPress={() => switchTab('EMAIL_OTP')}
+            style={[styles.segBtn, tab === 'EMAIL_OTP' && styles.segBtnActive]}
+          >
+            <Text style={[styles.segText, tab === 'EMAIL_OTP' && styles.segTextActive]}>
+              Email OTP
+            </Text>
+          </Pressable>)}
+          <Pressable
+            onPress={() => switchTab('SMS_OTP')}
+            style={[styles.segBtn, tab === 'SMS_OTP' && styles.segBtnActive]}
+          >
+            <Text style={[styles.segText, tab === 'SMS_OTP' && styles.segTextActive]}>
+              Phone OTP
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {activeOtpChannel && !activeChannelVerified ? (
+        <View style={styles.warnCard}>
+          <Text style={styles.warnTitle}>
+            {tab === 'EMAIL_OTP'
+              ? 'Verify your email address first'
+              : 'Verify your phone number first'}
+          </Text>
+          <Text style={styles.warnBody}>
+            {tab === 'EMAIL_OTP'
+              ? `Email OTP password changes require verifying ${userEmail} first.`
+              : 'Phone OTP password changes require a verified mobile number.'}
+          </Text>
+          <Pressable
+            onPress={() => {
+              handleClose();
+              if (tab === 'EMAIL_OTP') {
+                onRequestVerifyEmail();
+              } else {
+                onRequestVerifyPhone();
+              }
+            }}
+            style={styles.primaryBtn}
+          >
+            <Text style={styles.primaryBtnText}>
+              {tab === 'EMAIL_OTP' ? 'Verify Email Now' : 'Verify Phone Now'}
+            </Text>
+          </Pressable>
+        </View>
+      ) : (
+        <>
+          {tab === 'PASSWORD' && hasPasswordSet ? (
+            <TextInput
+              value={currentPassword}
+              onChangeText={setCurrentPassword}
+              placeholder="Current password"
+              secureTextEntry
+              autoComplete="off"
+              textContentType="none"
+              style={styles.input}
+            />
+          ) : null}
+
+          {activeOtpChannel ? (
+            <View style={styles.otpPanel}>
+              <View style={styles.otpHeaderRow}>
+                <Text style={styles.otpTargetText} numberOfLines={1}>
+                  {tab === 'EMAIL_OTP' ? userEmail : (userPhone ?? 'Verified mobile')}
                 </Text>
-              </Pressable>
-              <Pressable
-                onPress={() => switchTab('EMAIL_OTP')}
-                style={[styles.segBtn, tab === 'EMAIL_OTP' && styles.segBtnActive]}
-              >
-                <Text style={[styles.segText, tab === 'EMAIL_OTP' && styles.segTextActive]}>
-                  Email OTP
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={() => switchTab('SMS_OTP')}
-                style={[styles.segBtn, tab === 'SMS_OTP' && styles.segBtnActive]}
-              >
-                <Text style={[styles.segText, tab === 'SMS_OTP' && styles.segTextActive]}>
-                  Phone OTP
-                </Text>
-              </Pressable>
+                <Pressable
+                  onPress={() => void handleRequestChangeOtp(activeOtpChannel)}
+                  disabled={busy || cooldownSec > 0}
+                  style={[styles.smallSendBtn, cooldownSec > 0 && styles.disabledBtn]}
+                >
+                  <Text style={styles.smallSendText}>
+                    {cooldownSec > 0
+                      ? `Resend (${cooldownSec}s)`
+                      : otpSent
+                        ? 'Resend OTP'
+                        : 'Send OTP'}
+                  </Text>
+                </Pressable>
+              </View>
+              {otpSent ? (
+                <>
+                  <Text style={{ fontSize: 11, color: '#4F5B54' }}>
+                    Code sent to {maskedTarget}
+                  </Text>
+                  <TextInput
+                    value={otp}
+                    onChangeText={(txt) => setOtp(txt.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="Enter 6-digit OTP"
+                    keyboardType="number-pad"
+                    maxLength={6}
+                    style={styles.otpInput}
+                  />
+                </>
+              ) : null}
             </View>
           ) : null}
 
-          {activeOtpChannel && !activeChannelVerified ? (
-            <View style={styles.warnCard}>
-              <Text style={styles.warnTitle}>
-                {tab === 'EMAIL_OTP'
-                  ? 'Verify your email address first'
-                  : 'Verify your phone number first'}
+          <TextInput
+            value={newPassword}
+            onChangeText={setNewPassword}
+            placeholder="New password (min 8 chars)"
+            secureTextEntry
+            autoComplete="off"
+            textContentType="none"
+            style={styles.input}
+          />
+          {strength ? (
+            <Text style={{ fontSize: 11, fontWeight: '800', color: strength.color }}>
+              {strength.label}
+            </Text>
+          ) : null}
+          <TextInput
+            value={confirmPassword}
+            onChangeText={setConfirmPassword}
+            placeholder="Confirm new password"
+            secureTextEntry
+            autoComplete="off"
+            textContentType="none"
+            style={styles.input}
+          />
+
+          <Pressable
+            onPress={() => void submitChange()}
+            disabled={busy || (Boolean(activeOtpChannel) && (!otpSent || otp.length !== 6))}
+            style={[
+              styles.primaryBtn,
+              (busy || (Boolean(activeOtpChannel) && (!otpSent || otp.length !== 6))) &&
+                styles.disabledBtn,
+            ]}
+          >
+            {busy ? (
+              <ActivityIndicator color="#FFFFFF" />
+            ) : (
+              <Text style={styles.primaryBtnText}>
+                {activeOtpChannel
+                  ? 'Verify OTP & Update Password'
+                  : hasPasswordSet
+                    ? 'Update Password'
+                    : 'Set Password'}
               </Text>
-              <Text style={styles.warnBody}>
-                {tab === 'EMAIL_OTP'
-                  ? `Email OTP password changes require verifying ${userEmail} first.`
-                  : 'Phone OTP password changes require a verified mobile number.'}
-              </Text>
-              <Pressable
-                onPress={() => {
-                  handleClose();
-                  if (tab === 'EMAIL_OTP') {
-                    onRequestVerifyEmail();
-                  } else {
-                    onRequestVerifyPhone();
-                  }
-                }}
-                style={styles.primaryBtn}
-              >
-                <Text style={styles.primaryBtnText}>
-                  {tab === 'EMAIL_OTP' ? 'Verify Email Now' : 'Verify Phone Now'}
-                </Text>
-              </Pressable>
-            </View>
-          ) : (
-            <>
-              {tab === 'PASSWORD' && hasPasswordSet ? (
-                <TextInput
-                  value={currentPassword}
-                  onChangeText={setCurrentPassword}
-                  placeholder="Current password"
-                  secureTextEntry
-                  autoComplete="off"
-                  textContentType="none"
-                  style={styles.input}
-                />
-              ) : null}
-
-              {activeOtpChannel ? (
-                <View style={styles.otpPanel}>
-                  <View style={styles.otpHeaderRow}>
-                    <Text style={styles.otpTargetText} numberOfLines={1}>
-                      {tab === 'EMAIL_OTP' ? userEmail : (userPhone ?? 'Verified mobile')}
-                    </Text>
-                    <Pressable
-                      onPress={() => void handleRequestChangeOtp(activeOtpChannel)}
-                      disabled={busy || cooldownSec > 0}
-                      style={[styles.smallSendBtn, cooldownSec > 0 && styles.disabledBtn]}
-                    >
-                      <Text style={styles.smallSendText}>
-                        {cooldownSec > 0
-                          ? `Resend (${cooldownSec}s)`
-                          : otpSent
-                            ? 'Resend OTP'
-                            : 'Send OTP'}
-                      </Text>
-                    </Pressable>
-                  </View>
-                  {otpSent ? (
-                    <>
-                      <Text style={{ fontSize: 11, color: '#4F5B54' }}>
-                        Code sent to {maskedTarget}
-                      </Text>
-                      <TextInput
-                        value={otp}
-                        onChangeText={(txt) => setOtp(txt.replace(/\D/g, '').slice(0, 6))}
-                        placeholder="Enter 6-digit OTP"
-                        keyboardType="number-pad"
-                        maxLength={6}
-                        style={styles.otpInput}
-                      />
-                    </>
-                  ) : null}
-                </View>
-              ) : null}
-
-              <TextInput
-                value={newPassword}
-                onChangeText={setNewPassword}
-                placeholder="New password (min 8 chars)"
-                secureTextEntry
-                autoComplete="off"
-                textContentType="none"
-                style={styles.input}
-              />
-              {strength ? (
-                <Text style={{ fontSize: 11, fontWeight: '800', color: strength.color }}>
-                  {strength.label}
-                </Text>
-              ) : null}
-              <TextInput
-                value={confirmPassword}
-                onChangeText={setConfirmPassword}
-                placeholder="Confirm new password"
-                secureTextEntry
-                autoComplete="off"
-                textContentType="none"
-                style={styles.input}
-              />
-
-              <Pressable
-                onPress={() => void submitChange()}
-                disabled={busy || (Boolean(activeOtpChannel) && (!otpSent || otp.length !== 6))}
-                style={[
-                  styles.primaryBtn,
-                  (busy || (Boolean(activeOtpChannel) && (!otpSent || otp.length !== 6))) &&
-                    styles.disabledBtn,
-                ]}
-              >
-                {busy ? (
-                  <ActivityIndicator color="#FFFFFF" />
-                ) : (
-                  <Text style={styles.primaryBtnText}>
-                    {activeOtpChannel
-                      ? 'Verify OTP & Update Password'
-                      : hasPasswordSet
-                        ? 'Update Password'
-                        : 'Set Password'}
-                  </Text>
-                )}
-              </Pressable>
-
-              {tab === 'PASSWORD' && hasPasswordSet && canVerifyWithGoogle ? (
-                <Pressable
-                  onPress={() => void handleGoogleVerifyAndSave()}
-                  disabled={busy}
-                  style={styles.googleBtn}
-                >
-                  <Ionicons name="logo-google" size={16} color="#0B5D3B" />
-                  <Text style={styles.googleBtnText}>Verify with Google instead</Text>
-                </Pressable>
-              ) : null}
-            </>
-          )}
-
-          <Pressable onPress={handleClose} style={styles.secBtn}>
-            <Text style={styles.secBtnText}>{t(locale, 'cancel')}</Text>
+            )}
           </Pressable>
-        </View>
-      </View>
-    </Modal>
+
+          {tab === 'PASSWORD' && hasPasswordSet && canVerifyWithGoogle ? (
+            <Pressable
+              onPress={() => void handleGoogleVerifyAndSave()}
+              disabled={busy}
+              style={styles.googleBtn}
+            >
+              <Ionicons name="logo-google" size={16} color="#0B5D3B" />
+              <Text style={styles.googleBtnText}>Verify with Google instead</Text>
+            </Pressable>
+          ) : null}
+        </>
+      )}
+
+      <Pressable onPress={handleClose} style={styles.secBtn}>
+        <Text style={styles.secBtnText}>{t(locale, 'cancel')}</Text>
+      </Pressable>
+    </TaskScreen>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.45)',
-    justifyContent: 'flex-end',
-  },
-  card: {
-    backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    padding: 20,
-    gap: 10,
-  },
   title: { fontSize: 17, fontWeight: '900', color: '#18221D' },
   sub: { fontSize: 12, color: '#5E6B63', lineHeight: 17 },
   errBox: {

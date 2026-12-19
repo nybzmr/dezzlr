@@ -1,9 +1,9 @@
+import { TaskScreen } from '../../src/components/TaskScreen';
 import { CANCELLATION_POLICY, MISSED_PICKUP_POLICY, PAYMENT_EXCEPTIONS } from '@dezzlr/shared';
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Modal,
   Pressable,
   ScrollView,
   Share,
@@ -166,7 +166,7 @@ export default function YouAccountScreen() {
         });
         setPassword('');
         await setSession(res);
-        setActiveModal('EMAIL_VERIFY');
+        if (publicConfig?.emailOtpEnabled) setActiveModal('EMAIL_VERIFY');
       }
       await refreshProfile();
     } catch (err) {
@@ -537,7 +537,7 @@ export default function YouAccountScreen() {
           </Pressable>
 
           {/* Unverified Email Security Prompt */}
-          {!user.emailVerified ? (
+          {publicConfig?.emailOtpEnabled && !user.emailVerified ? (
             <Pressable
               onPress={() => setActiveModal('EMAIL_VERIFY')}
               style={{
@@ -701,7 +701,7 @@ export default function YouAccountScreen() {
               <Ionicons name="chevron-forward" size={16} color="#6E7A72" />
             </Pressable>
 
-            <Pressable
+            {publicConfig?.emailOtpEnabled && (<Pressable
               onPress={() => {
                 if (!user.emailVerified) {
                   setActiveModal('EMAIL_VERIFY');
@@ -751,10 +751,10 @@ export default function YouAccountScreen() {
                   {user.emailVerified ? 'Verified' : 'Verify'}
                 </Text>
               </View>
-              {!user.emailVerified ? (
+              {publicConfig?.emailOtpEnabled && !user.emailVerified ? (
                 <Ionicons name="chevron-forward" size={16} color="#6E7A72" />
               ) : null}
-            </Pressable>
+            </Pressable>)}
 
             <Pressable onPress={() => setActiveModal('PHONE')} style={styles.menuRow}>
               <View style={[styles.rowIcon, { backgroundColor: '#E3F2EA' }]}>
@@ -893,130 +893,122 @@ export default function YouAccountScreen() {
         </View>
       </ScrollView>
 
-      {/* Modals */}
-      <Modal
-        visible={activeModal === 'NAME_EMAIL'}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setActiveModal(null)}
-      >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>{t(locale, 'nameAndEmailTitle')}</Text>
-            <Text style={{ fontSize: 11, fontWeight: '700', color: '#4F5B54' }}>
-              Full Name
-            </Text>
-            <TextInput
-              value={editName}
-              onChangeText={setEditName}
-              placeholder="Full name"
-              style={styles.input}
-            />
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
-              <Text style={{ fontSize: 11, fontWeight: '700', color: '#4F5B54' }}>
-                Email Address
-              </Text>
-              {(() => {
-                const sameEmail =
-                  editEmail.trim().toLowerCase() === user.email.toLowerCase();
-                const verified = Boolean(user.emailVerified && sameEmail);
-                return (
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <View
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 4,
-                        backgroundColor: verified ? '#E3F2EA' : '#FEF3D6',
-                        borderRadius: 999,
-                        paddingHorizontal: 8,
-                        paddingVertical: 2,
-                      }}
-                    >
-                      <Ionicons
-                        name={verified ? 'checkmark-circle' : 'alert-circle'}
-                        size={12}
-                        color={verified ? '#0B5D3B' : '#8A5A00'}
-                      />
-                      <Text
-                        style={{
-                          fontSize: 10,
-                          fontWeight: '800',
-                          color: verified ? '#0B5D3B' : '#8A5A00',
-                        }}
-                      >
-                        {verified ? 'Verified' : 'Unverified'}
-                      </Text>
-                    </View>
-                    {sameEmail && !user.emailVerified ? (
-                      <Pressable onPress={() => setActiveModal('EMAIL_VERIFY')}>
-                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#0B5D3B', textDecorationLine: 'underline' }}>
-                          Verify now
-                        </Text>
-                      </Pressable>
-                    ) : null}
-                  </View>
-                );
-              })()}
-            </View>
-            <View
-              style={[
-                styles.input,
-                { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 0 },
-              ]}
-            >
-              <Ionicons
-                name={
-                  editEmail.trim().toLowerCase() === user.email.toLowerCase() &&
-                  user.emailVerified
-                    ? 'checkmark-circle'
-                    : 'alert-circle'
-                }
-                size={16}
-                color={
-                  editEmail.trim().toLowerCase() === user.email.toLowerCase() &&
-                  user.emailVerified
-                    ? '#0B5D3B'
-                    : '#9A6300'
-                }
-              />
-              <TextInput
-                value={editEmail}
-                onChangeText={setEditEmail}
-                placeholder="Email"
-                autoCapitalize="none"
-                style={{ flex: 1, paddingVertical: 10, fontSize: 14 }}
-              />
-            </View>
-            {editEmail.trim().toLowerCase() !== user.email.toLowerCase() ? (
-              <Text style={{ fontSize: 11, color: '#8A5A00' }}>
-                Changing email resets verification until confirmed via OTP.
-              </Text>
-            ) : null}
-            <View style={{ flexDirection: 'row', gap: 10 }}>
-              <Pressable
-                onPress={() => setActiveModal(null)}
-                style={[styles.secBtn, { flex: 1 }]}
-              >
-                <Text style={styles.secBtnText}>{t(locale, 'cancel')}</Text>
-              </Pressable>
-              <Pressable
-                onPress={() => void handleSaveNameEmail()}
-                disabled={savingProfile}
-                style={[styles.primaryBtn, { flex: 1 }]}
-              >
-                <Text style={styles.primaryBtnText}>
-                  {savingProfile ? 'Saving...' : 'Save'}
-                </Text>
-              </Pressable>
-            </View>
-          </View>
+      {/* Account screens */}
+      <TaskScreen visible={activeModal === 'NAME_EMAIL'} onClose={() => setActiveModal(null)}>
+        <Text style={styles.modalTitle}>{t(locale, 'nameAndEmailTitle')}</Text>
+        <Text style={{ fontSize: 11, fontWeight: '700', color: '#4F5B54' }}>
+          Full Name
+        </Text>
+        <TextInput
+          value={editName}
+          onChangeText={setEditName}
+          placeholder="Full name"
+          style={styles.input}
+        />
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
+          <Text style={{ fontSize: 11, fontWeight: '700', color: '#4F5B54' }}>
+            Email Address
+          </Text>
+          {(() => {
+            const sameEmail =
+              editEmail.trim().toLowerCase() === user.email.toLowerCase();
+            const verified = Boolean(user.emailVerified && sameEmail);
+            return (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 4,
+                    backgroundColor: verified ? '#E3F2EA' : '#FEF3D6',
+                    borderRadius: 999,
+                    paddingHorizontal: 8,
+                    paddingVertical: 2,
+                  }}
+                >
+                  <Ionicons
+                    name={verified ? 'checkmark-circle' : 'alert-circle'}
+                    size={12}
+                    color={verified ? '#0B5D3B' : '#8A5A00'}
+                  />
+                  <Text
+                    style={{
+                      fontSize: 10,
+                      fontWeight: '800',
+                      color: verified ? '#0B5D3B' : '#8A5A00',
+                    }}
+                  >
+                    {verified ? 'Verified' : 'Unverified'}
+                  </Text>
+                </View>
+                {publicConfig?.emailOtpEnabled && sameEmail && !user.emailVerified ? (
+                  <Pressable onPress={() => setActiveModal('EMAIL_VERIFY')}>
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: '#0B5D3B', textDecorationLine: 'underline' }}>
+                      Verify now
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            );
+          })()}
         </View>
-      </Modal>
+        <View
+          style={[
+            styles.input,
+            { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 0 },
+          ]}
+        >
+          <Ionicons
+            name={
+              editEmail.trim().toLowerCase() === user.email.toLowerCase() &&
+              user.emailVerified
+                ? 'checkmark-circle'
+                : 'alert-circle'
+            }
+            size={16}
+            color={
+              editEmail.trim().toLowerCase() === user.email.toLowerCase() &&
+              user.emailVerified
+                ? '#0B5D3B'
+                : '#9A6300'
+            }
+          />
+          <TextInput
+            value={editEmail}
+            onChangeText={setEditEmail}
+            placeholder="Email"
+            autoCapitalize="none"
+            style={{ flex: 1, paddingVertical: 10, fontSize: 14 }}
+          />
+        </View>
+        {editEmail.trim().toLowerCase() !== user.email.toLowerCase() ? (
+          <Text style={{ fontSize: 11, color: '#8A5A00' }}>
+            This changes your sign-in email and resets its verification status.
+          </Text>
+        ) : null}
+        <View style={{ flexDirection: 'row', gap: 10 }}>
+          <Pressable
+            onPress={() => setActiveModal(null)}
+            style={[styles.secBtn, { flex: 1 }]}
+          >
+            <Text style={styles.secBtnText}>{t(locale, 'cancel')}</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => void handleSaveNameEmail()}
+            disabled={savingProfile}
+            style={[styles.primaryBtn, { flex: 1 }]}
+          >
+            <Text style={styles.primaryBtnText}>
+              {savingProfile ? 'Saving...' : 'Save'}
+            </Text>
+          </Pressable>
+        </View>
+      </TaskScreen>
 
       <MobilePasswordSecurityModal
         visible={activeModal === 'PASSWORD_SECURITY'}
         userEmail={user.email}
+        emailOtpEnabled={publicConfig?.emailOtpEnabled}
         emailVerified={Boolean(user.emailVerified)}
         phoneVerified={Boolean(user.phoneVerified)}
         userPhone={user.phone}
@@ -1033,234 +1025,171 @@ export default function YouAccountScreen() {
         }}
       />
 
-      <Modal
-        visible={activeModal === 'EMAIL_VERIFY'}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setActiveModal(null)}
-      >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <EmailVerificationGate
-              initialEmail={user.email}
-              locale={locale}
-              cancelLabel={t(locale, 'verifyLater')}
-              onCancel={() => setActiveModal(null)}
-              onVerified={async () => {
-                await refreshProfile();
-                setActiveModal(null);
-                Alert.alert('Verified', 'Your email address is now verified.');
-              }}
-            />
-          </View>
-        </View>
-      </Modal>
+      <TaskScreen visible={activeModal === 'EMAIL_VERIFY'} onClose={() => setActiveModal(null)}>
+        <EmailVerificationGate
+          initialEmail={user.email}
+          locale={locale}
+          cancelLabel={t(locale, 'verifyLater')}
+          onCancel={() => setActiveModal(null)}
+          onVerified={async () => {
+            await refreshProfile();
+            setActiveModal(null);
+            Alert.alert('Verified', 'Your email address is now verified.');
+          }}
+        />
+      </TaskScreen>
 
-      <Modal
-        visible={activeModal === 'PHONE'}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setActiveModal(null)}
-      >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <PhoneVerificationGate
-              initialPhone={user.phone}
-              locale={locale}
-              onCancel={() => setActiveModal(null)}
-              onVerified={async () => {
-                await refreshProfile();
-                setActiveModal(null);
-              }}
-            />
-          </View>
-        </View>
-      </Modal>
+      <TaskScreen visible={activeModal === 'PHONE'} onClose={() => setActiveModal(null)}>
+        <PhoneVerificationGate
+          initialPhone={user.phone}
+          locale={locale}
+          onCancel={() => setActiveModal(null)}
+          onVerified={async () => {
+            await refreshProfile();
+            setActiveModal(null);
+          }}
+        />
+      </TaskScreen>
 
-      <Modal
-        visible={activeModal === 'CITY_AREA'}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setActiveModal(null)}
-      >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>{t(locale, 'cityAndAreaTitle')}</Text>
-            {LAKHIMPUR_LOCALITIES.map((loc) => (
-              <Pressable
-                key={loc.id}
-                onPress={() => void handleSelectLocality(loc.id)}
-                style={[
-                  styles.optRow,
-                  locality.labelEn === loc.labelEn && styles.optRowActive,
-                ]}
-              >
-                <Text style={styles.optText}>
-                  {locale === 'hi' ? loc.labelHi : loc.labelEn} · {loc.city}
-                </Text>
-              </Pressable>
-            ))}
+      <TaskScreen visible={activeModal === 'CITY_AREA'} onClose={() => setActiveModal(null)}>
+        <Text style={styles.modalTitle}>{t(locale, 'cityAndAreaTitle')}</Text>
+        {LAKHIMPUR_LOCALITIES.map((loc) => (
+          <Pressable
+            key={loc.id}
+            onPress={() => void handleSelectLocality(loc.id)}
+            style={[
+              styles.optRow,
+              locality.labelEn === loc.labelEn && styles.optRowActive,
+            ]}
+          >
+            <Text style={styles.optText}>
+              {locale === 'hi' ? loc.labelHi : loc.labelEn} · {loc.city}
+            </Text>
+          </Pressable>
+        ))}
+        <Pressable
+          onPress={() => setActiveModal(null)}
+          style={styles.secBtn}
+        >
+          <Text style={styles.secBtnText}>{t(locale, 'close')}</Text>
+        </Pressable>
+      </TaskScreen>
+
+      <TaskScreen visible={activeModal === 'USUALS'} onClose={() => setActiveModal(null)}>
+        <Text style={styles.modalTitle}>{t(locale, 'yourUsualsTitle')}</Text>
+        {favorites.length === 0 ? (
+          <View style={{ gap: 10 }}>
+            <Text style={styles.rowSub}>
+              Tap the bell on any bakery or kitchen in Tonight to hear when they list.
+            </Text>
             <Pressable
-              onPress={() => setActiveModal(null)}
-              style={styles.secBtn}
+              onPress={() => {
+                setActiveModal(null);
+                router.push('/(tabs)');
+              }}
+              style={styles.primaryBtn}
             >
-              <Text style={styles.secBtnText}>{t(locale, 'close')}</Text>
+              <Text style={styles.primaryBtnText}>Browse Tonight</Text>
             </Pressable>
           </View>
-        </View>
-      </Modal>
-
-      <Modal
-        visible={activeModal === 'USUALS'}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setActiveModal(null)}
-      >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>{t(locale, 'yourUsualsTitle')}</Text>
-            {favorites.length === 0 ? (
-              <View style={{ gap: 10 }}>
+        ) : (
+          favorites.map((fav) => (
+            <View key={fav.locationId} style={styles.usualRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowTitle}>{fav.businessName}</Text>
                 <Text style={styles.rowSub}>
-                  Tap the bell on any bakery or kitchen in Tonight to hear when they list.
+                  {fav.neighborhood} · {fav.activeListingCount} active tonight
                 </Text>
-                <Pressable
-                  onPress={() => {
-                    setActiveModal(null);
-                    router.push('/(tabs)');
-                  }}
-                  style={styles.primaryBtn}
-                >
-                  <Text style={styles.primaryBtnText}>Browse Tonight</Text>
-                </Pressable>
               </View>
-            ) : (
-              favorites.map((fav) => (
-                <View key={fav.locationId} style={styles.usualRow}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.rowTitle}>{fav.businessName}</Text>
-                    <Text style={styles.rowSub}>
-                      {fav.neighborhood} · {fav.activeListingCount} active tonight
-                    </Text>
-                  </View>
-                  <Pressable onPress={() => void toggleFavorite(fav.locationId)}>
-                    <Text style={{ fontSize: 12, fontWeight: '800', color: '#C85A32' }}>
-                      Unfollow
-                    </Text>
-                  </Pressable>
-                </View>
-              ))
-            )}
-            <Pressable onPress={() => setActiveModal(null)} style={styles.secBtn}>
-              <Text style={styles.secBtnText}>{t(locale, 'close')}</Text>
-            </Pressable>
-          </View>
-        </View>
-      </Modal>
-
-      <Modal
-        visible={activeModal === 'DIET'}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setActiveModal(null)}
-      >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>{t(locale, 'dietPrefLabel')}</Text>
-            <Text style={styles.rowSub}>{t(locale, 'dietPrefHelper')}</Text>
-            {USER_DIET_PREFERENCES.map((opt) => (
-              <Pressable
-                key={opt}
-                onPress={() => void handleSelectDiet(opt)}
-                style={[styles.optRow, currentDiet === opt && styles.optRowActive]}
-              >
-                <Text style={styles.optText}>{t(locale, `dietPref_${opt}`)}</Text>
-                <Text style={styles.rowSub}>
-                  {opt === 'VEG' && 'Eggless vegetarian items only'}
-                  {opt === 'EGG' && 'Eggless veg + contains egg bakery items'}
-                  {opt === 'NON_VEG' && 'Non-veg, egg & vegetarian items'}
-                  {opt === 'ALL' && 'All verified kitchens & bakeries'}
+              <Pressable onPress={() => void toggleFavorite(fav.locationId)}>
+                <Text style={{ fontSize: 12, fontWeight: '800', color: '#C85A32' }}>
+                  Unfollow
                 </Text>
               </Pressable>
-            ))}
-            <Pressable onPress={() => setActiveModal(null)} style={styles.secBtn}>
-              <Text style={styles.secBtnText}>{t(locale, 'close')}</Text>
-            </Pressable>
-          </View>
-        </View>
-      </Modal>
-
-      <Modal
-        visible={activeModal === 'TERMS'}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setActiveModal(null)}
-      >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>{t(locale, 'termsPrivacyRefunds')}</Text>
-            <Text style={styles.rowTitle}>Cancellation Policy</Text>
-            <Text style={styles.rowSub}>
-              {CANCELLATION_POLICY}
-            </Text>
-            <Text style={styles.rowTitle}>Missed Pickup (No-Show)</Text>
-            <Text style={styles.rowSub}>
-              {MISSED_PICKUP_POLICY}
-            </Text>
-            <Text style={styles.rowSub}>
-              {PAYMENT_EXCEPTIONS}
-            </Text>
-            <Pressable onPress={() => setActiveModal(null)} style={styles.primaryBtn}>
-              <Text style={styles.primaryBtnText}>{t(locale, 'close')}</Text>
-            </Pressable>
-          </View>
-        </View>
-      </Modal>
-
-      <Modal
-        visible={activeModal === 'SETTINGS'}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setActiveModal(null)}
-      >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>{t(locale, 'settingsTitle')}</Text>
-            <Text style={styles.rowTitle}>{t(locale, 'language')}</Text>
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              {(['en', 'hi'] as const).map((lang) => (
-                <Pressable
-                  key={lang}
-                  onPress={() => void setLocale(lang)}
-                  style={[
-                    styles.optRow,
-                    { flex: 1, alignItems: 'center' },
-                    locale === lang && styles.optRowActive,
-                  ]}
-                >
-                  <Text style={styles.optText}>
-                    {lang === 'en' ? 'English' : 'हिन्दी'}
-                  </Text>
-                </Pressable>
-              ))}
             </View>
+          ))
+        )}
+        <Pressable onPress={() => setActiveModal(null)} style={styles.secBtn}>
+          <Text style={styles.secBtnText}>{t(locale, 'close')}</Text>
+        </Pressable>
+      </TaskScreen>
 
+      <TaskScreen visible={activeModal === 'DIET'} onClose={() => setActiveModal(null)}>
+        <Text style={styles.modalTitle}>{t(locale, 'dietPrefLabel')}</Text>
+        <Text style={styles.rowSub}>{t(locale, 'dietPrefHelper')}</Text>
+        {USER_DIET_PREFERENCES.map((opt) => (
+          <Pressable
+            key={opt}
+            onPress={() => void handleSelectDiet(opt)}
+            style={[styles.optRow, currentDiet === opt && styles.optRowActive]}
+          >
+            <Text style={styles.optText}>{t(locale, `dietPref_${opt}`)}</Text>
+            <Text style={styles.rowSub}>
+              {opt === 'VEG' && 'Eggless vegetarian items only'}
+              {opt === 'EGG' && 'Eggless veg + contains egg bakery items'}
+              {opt === 'NON_VEG' && 'Non-veg, egg & vegetarian items'}
+              {opt === 'ALL' && 'All verified kitchens & bakeries'}
+            </Text>
+          </Pressable>
+        ))}
+        <Pressable onPress={() => setActiveModal(null)} style={styles.secBtn}>
+          <Text style={styles.secBtnText}>{t(locale, 'close')}</Text>
+        </Pressable>
+      </TaskScreen>
+
+      <TaskScreen visible={activeModal === 'TERMS'} onClose={() => setActiveModal(null)}>
+        <Text style={styles.modalTitle}>{t(locale, 'termsPrivacyRefunds')}</Text>
+        <Text style={styles.rowTitle}>Cancellation Policy</Text>
+        <Text style={styles.rowSub}>
+          {CANCELLATION_POLICY}
+        </Text>
+        <Text style={styles.rowTitle}>Missed Pickup (No-Show)</Text>
+        <Text style={styles.rowSub}>
+          {MISSED_PICKUP_POLICY}
+        </Text>
+        <Text style={styles.rowSub}>
+          {PAYMENT_EXCEPTIONS}
+        </Text>
+        <Pressable onPress={() => setActiveModal(null)} style={styles.primaryBtn}>
+          <Text style={styles.primaryBtnText}>{t(locale, 'close')}</Text>
+        </Pressable>
+      </TaskScreen>
+
+      <TaskScreen visible={activeModal === 'SETTINGS'} onClose={() => setActiveModal(null)}>
+        <Text style={styles.modalTitle}>{t(locale, 'settingsTitle')}</Text>
+        <Text style={styles.rowTitle}>{t(locale, 'language')}</Text>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          {(['en', 'hi'] as const).map((lang) => (
             <Pressable
-              onPress={confirmDelete}
-              disabled={deleting}
-              style={styles.deleteBtn}
+              key={lang}
+              onPress={() => void setLocale(lang)}
+              style={[
+                styles.optRow,
+                { flex: 1, alignItems: 'center' },
+                locale === lang && styles.optRowActive,
+              ]}
             >
-              <Text style={styles.deleteBtnText}>
-                {deleting ? t(locale, 'deletingAccount') : t(locale, 'deleteMyAccount')}
+              <Text style={styles.optText}>
+                {lang === 'en' ? 'English' : 'हिन्दी'}
               </Text>
             </Pressable>
-
-            <Pressable onPress={() => setActiveModal(null)} style={styles.secBtn}>
-              <Text style={styles.secBtnText}>{t(locale, 'close')}</Text>
-            </Pressable>
-          </View>
+          ))}
         </View>
-      </Modal>
+
+        <Pressable
+          onPress={confirmDelete}
+          disabled={deleting}
+          style={styles.deleteBtn}
+        >
+          <Text style={styles.deleteBtnText}>
+            {deleting ? t(locale, 'deletingAccount') : t(locale, 'deleteMyAccount')}
+          </Text>
+        </Pressable>
+
+        <Pressable onPress={() => setActiveModal(null)} style={styles.secBtn}>
+          <Text style={styles.secBtnText}>{t(locale, 'close')}</Text>
+        </Pressable>
+      </TaskScreen>
 
       <ConfirmDialog
         visible={confirmSignOut}
@@ -1467,18 +1396,6 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
   },
   googleBtnText: { fontSize: 14, fontWeight: '800', color: '#18221D' },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.45)',
-    justifyContent: 'flex-end',
-  },
-  modalCard: {
-    backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    padding: 20,
-    gap: 10,
-  },
   modalTitle: { fontSize: 17, fontWeight: '900', color: '#18221D' },
   optRow: {
     borderRadius: 14,

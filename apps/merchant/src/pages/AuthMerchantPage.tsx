@@ -1,3 +1,4 @@
+import { TaskPage } from '@dezzlr/shared-ui';
 import { useEffect, useState } from 'react';
 import { CheckCircle2, KeyRound, LocateFixed, Mail, Phone, Store, X } from 'lucide-react';
 import { BUSINESS_TYPES, formatListingCategoryLabel } from '@dezzlr/shared';
@@ -287,6 +288,183 @@ export function AuthMerchantPage({
       setLoading(false);
     }
   };
+
+  if (forgotOpen) {
+    return (
+      <TaskPage>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h1 id="merchant-forgot-title" className="text-base font-extrabold text-[#18221D]">
+              Reset Merchant Password
+            </h1>
+            <p className="mt-0.5 text-xs text-stone-500">
+              {emailOtpEnabled ? 'Use your email or verified phone number.' : 'Use your verified phone number.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={recBusy}
+            onClick={() => setForgotOpen(false)}
+            aria-label="Go back"
+            className="rounded-full p-1 text-stone-500 hover:bg-stone-100 disabled:opacity-40"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {recError && (
+          <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-800">
+            {recError}
+          </div>
+        )}
+        {recInfo && !recResetToken && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-900">
+            {recInfo}
+          </div>
+        )}
+
+        {recResetToken ? (
+          <form onSubmit={handleCompleteRecoveryReset} className="space-y-3 text-sm">
+            <div className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900">
+              Verified for <strong>{recMaskedEmail}</strong>
+            </div>
+            <input
+              type="password"
+              required
+              minLength={8}
+              disabled={recBusy}
+              value={recNewPassword}
+              onChange={(e) => setRecNewPassword(e.target.value)}
+              placeholder="New password (min 8 chars)"
+              className="w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
+            />
+            <input
+              type="password"
+              required
+              minLength={8}
+              disabled={recBusy}
+              value={recConfirmPassword}
+              onChange={(e) => setRecConfirmPassword(e.target.value)}
+              placeholder="Confirm new password"
+              className="w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
+            />
+            <AsyncButton
+              type="submit"
+              busy={recBusy}
+              busyLabel="Saving Password..."
+              icon={<KeyRound className="h-4 w-4" />}
+              className="w-full rounded-xl bg-[#0B5D3B] py-2.5 text-xs font-bold text-white hover:bg-[#08452B]"
+            >
+              Save New Password
+            </AsyncButton>
+          </form>
+        ) : (
+          <>
+            {emailOtpEnabled && (
+              <div className="grid grid-cols-2 gap-1 rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-1 text-xs font-bold">
+                <button
+                  type="button"
+                  disabled={recBusy}
+                  onClick={() => {
+                    setRecChannel('EMAIL');
+                    setRecIdentifier(email.trim());
+                    setRecOtpSent(false);
+                    setRecOtp('');
+                    setRecError('');
+                    setRecInfo('');
+                  }}
+                  className={`flex items-center justify-center gap-1 rounded-lg py-2 ${
+                    recChannel === 'EMAIL' ? 'bg-white text-[#18221D] shadow-xs' : 'text-stone-500'
+                  }`}
+                >
+                  <Mail className="h-3.5 w-3.5" /> Email OTP
+                </button>
+                <button
+                  type="button"
+                  disabled={recBusy}
+                  onClick={() => {
+                    setRecChannel('SMS');
+                    setRecIdentifier('');
+                    setRecOtpSent(false);
+                    setRecOtp('');
+                    setRecError('');
+                    setRecInfo('');
+                  }}
+                  className={`flex items-center justify-center gap-1 rounded-lg py-2 ${
+                    recChannel === 'SMS' ? 'bg-white text-[#18221D] shadow-xs' : 'text-stone-500'
+                  }`}
+                >
+                  <Phone className="h-3.5 w-3.5" /> Phone OTP
+                </button>
+              </div>
+            )}
+
+            {!recOtpSent ? (
+              <form onSubmit={handleRequestRecoveryOtp} className="space-y-3 text-sm">
+                <input
+                  type={recChannel === 'EMAIL' ? 'email' : 'tel'}
+                  required
+                  disabled={recBusy}
+                  value={recIdentifier}
+                  onChange={(e) => setRecIdentifier(e.target.value)}
+                  placeholder={
+                    recChannel === 'EMAIL'
+                      ? 'Business / Staff Email'
+                      : 'Verified mobile (+91...)'
+                  }
+                  className="w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
+                />
+                <AsyncButton
+                  type="submit"
+                  busy={recBusy}
+                  busyLabel="Sending OTP..."
+                  className="w-full rounded-xl bg-[#0B5D3B] py-2.5 text-xs font-bold text-white hover:bg-[#08452B]"
+                >
+                  Send 6-Digit OTP
+                </AsyncButton>
+              </form>
+            ) : (
+              <form onSubmit={handleVerifyRecoveryOtp} className="space-y-3 text-sm">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  required
+                  maxLength={6}
+                  pattern="\d{6}"
+                  disabled={recBusy}
+                  value={recOtp}
+                  onChange={(e) => setRecOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="Enter 6-digit OTP"
+                  className="w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-center font-mono text-base font-bold tracking-widest"
+                />
+                <div className="flex gap-2">
+                  <AsyncButton
+                    type="button"
+                    busy={recBusy && recCooldown === 0}
+                    busyLabel="Sending..."
+                    disabled={recCooldown > 0}
+                    onClick={() => void handleRequestRecoveryOtp()}
+                    className="rounded-xl border border-[#D8D0C2] bg-white px-3 py-2 text-xs font-bold text-stone-700"
+                  >
+                    {recCooldown > 0 ? `Resend (${recCooldown}s)` : 'Resend'}
+                  </AsyncButton>
+                  <AsyncButton
+                    type="submit"
+                    busy={recBusy}
+                    busyLabel="Verifying..."
+                    disabled={recOtp.length !== 6}
+                    className="flex-1 rounded-xl bg-[#0B5D3B] py-2 text-xs font-bold text-white"
+                  >
+                    Verify OTP
+                  </AsyncButton>
+                </div>
+              </form>
+            )}
+          </>
+        )}
+      </TaskPage>
+    );
+  }
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#F6F1E7] p-4">
@@ -664,193 +842,6 @@ export function AuthMerchantPage({
           )}
         </form>
 
-        {forgotOpen && (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="merchant-forgot-title"
-            onClick={() => {
-              if (!recBusy) setForgotOpen(false);
-            }}
-          >
-            <div
-              className="w-full max-w-md space-y-4 rounded-3xl border border-[#E4DDD0] bg-white p-6 shadow-xl"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h3 id="merchant-forgot-title" className="text-base font-extrabold text-[#18221D]">
-                    Reset Merchant Password
-                  </h3>
-                  <p className="mt-0.5 text-xs text-stone-500">
-                    {emailOtpEnabled ? 'Use your email or verified phone number.' : 'Use your verified phone number.'}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={recBusy}
-                  onClick={() => setForgotOpen(false)}
-                  aria-label="Close modal"
-                  className="rounded-full p-1 text-stone-500 hover:bg-stone-100 disabled:opacity-40"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              {recError && (
-                <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-800">
-                  {recError}
-                </div>
-              )}
-              {recInfo && !recResetToken && (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-900">
-                  {recInfo}
-                </div>
-              )}
-
-              {recResetToken ? (
-                <form onSubmit={handleCompleteRecoveryReset} className="space-y-3 text-sm">
-                  <div className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900">
-                    Verified for <strong>{recMaskedEmail}</strong>
-                  </div>
-                  <input
-                    type="password"
-                    required
-                    minLength={8}
-                    disabled={recBusy}
-                    value={recNewPassword}
-                    onChange={(e) => setRecNewPassword(e.target.value)}
-                    placeholder="New password (min 8 chars)"
-                    className="w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
-                  />
-                  <input
-                    type="password"
-                    required
-                    minLength={8}
-                    disabled={recBusy}
-                    value={recConfirmPassword}
-                    onChange={(e) => setRecConfirmPassword(e.target.value)}
-                    placeholder="Confirm new password"
-                    className="w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
-                  />
-                  <AsyncButton
-                    type="submit"
-                    busy={recBusy}
-                    busyLabel="Saving Password..."
-                    icon={<KeyRound className="h-4 w-4" />}
-                    className="w-full rounded-xl bg-[#0B5D3B] py-2.5 text-xs font-bold text-white hover:bg-[#08452B]"
-                  >
-                    Save New Password
-                  </AsyncButton>
-                </form>
-              ) : (
-                <>
-                  {emailOtpEnabled && (
-                    <div className="grid grid-cols-2 gap-1 rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-1 text-xs font-bold">
-                      <button
-                        type="button"
-                        disabled={recBusy}
-                        onClick={() => {
-                          setRecChannel('EMAIL');
-                          setRecIdentifier(email.trim());
-                          setRecOtpSent(false);
-                          setRecOtp('');
-                          setRecError('');
-                          setRecInfo('');
-                        }}
-                        className={`flex items-center justify-center gap-1 rounded-lg py-2 ${
-                          recChannel === 'EMAIL' ? 'bg-white text-[#18221D] shadow-xs' : 'text-stone-500'
-                        }`}
-                      >
-                        <Mail className="h-3.5 w-3.5" /> Email OTP
-                      </button>
-                      <button
-                        type="button"
-                        disabled={recBusy}
-                        onClick={() => {
-                          setRecChannel('SMS');
-                          setRecIdentifier('');
-                          setRecOtpSent(false);
-                          setRecOtp('');
-                          setRecError('');
-                          setRecInfo('');
-                        }}
-                        className={`flex items-center justify-center gap-1 rounded-lg py-2 ${
-                          recChannel === 'SMS' ? 'bg-white text-[#18221D] shadow-xs' : 'text-stone-500'
-                        }`}
-                      >
-                        <Phone className="h-3.5 w-3.5" /> Phone OTP
-                      </button>
-                    </div>
-                  )}
-
-                  {!recOtpSent ? (
-                    <form onSubmit={handleRequestRecoveryOtp} className="space-y-3 text-sm">
-                      <input
-                        type={recChannel === 'EMAIL' ? 'email' : 'tel'}
-                        required
-                        disabled={recBusy}
-                        value={recIdentifier}
-                        onChange={(e) => setRecIdentifier(e.target.value)}
-                        placeholder={
-                          recChannel === 'EMAIL'
-                            ? 'Business / Staff Email'
-                            : 'Verified mobile (+91...)'
-                        }
-                        className="w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
-                      />
-                      <AsyncButton
-                        type="submit"
-                        busy={recBusy}
-                        busyLabel="Sending OTP..."
-                        className="w-full rounded-xl bg-[#0B5D3B] py-2.5 text-xs font-bold text-white hover:bg-[#08452B]"
-                      >
-                        Send 6-Digit OTP
-                      </AsyncButton>
-                    </form>
-                  ) : (
-                    <form onSubmit={handleVerifyRecoveryOtp} className="space-y-3 text-sm">
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        required
-                        maxLength={6}
-                        pattern="\d{6}"
-                        disabled={recBusy}
-                        value={recOtp}
-                        onChange={(e) => setRecOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                        placeholder="Enter 6-digit OTP"
-                        className="w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-center font-mono text-base font-bold tracking-widest"
-                      />
-                      <div className="flex gap-2">
-                        <AsyncButton
-                          type="button"
-                          busy={recBusy && recCooldown === 0}
-                          busyLabel="Sending..."
-                          disabled={recCooldown > 0}
-                          onClick={() => void handleRequestRecoveryOtp()}
-                          className="rounded-xl border border-[#D8D0C2] bg-white px-3 py-2 text-xs font-bold text-stone-700"
-                        >
-                          {recCooldown > 0 ? `Resend (${recCooldown}s)` : 'Resend'}
-                        </AsyncButton>
-                        <AsyncButton
-                          type="submit"
-                          busy={recBusy}
-                          busyLabel="Verifying..."
-                          disabled={recOtp.length !== 6}
-                          className="flex-1 rounded-xl bg-[#0B5D3B] py-2 text-xs font-bold text-white"
-                        >
-                          Verify OTP
-                        </AsyncButton>
-                      </div>
-                    </form>
-                  )}
-                </>
-              )}
-            </div>
-          </div>
-        )}
       </div>
     </div>
   );

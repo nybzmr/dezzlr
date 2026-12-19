@@ -56,4 +56,6 @@ it('offers only a full customer refund or a merchant outcome for unsafe food', a
   fireEvent.click(screen.getByRole('button', { name: 'Refund in full including platform fee' }));
   expect(screen.getByText('Confirm: Refund Full (Food + Platform Fee)')).toBeTruthy();
   expect(screen.getAllByText(/₹158/).length).toBeGreaterThan(1);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Uphold Merchant' })).toBeNull();
 });

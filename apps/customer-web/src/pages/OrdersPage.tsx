@@ -1,3 +1,4 @@
+import { TaskPage } from '@dezzlr/shared-ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -542,6 +543,44 @@ export function OrdersPage() {
           </Link>
         </div>
       </div>
+    );
+  }
+
+  if (disputeOrder) {
+    return (
+      <DisputeModal
+        order={disputeOrder}
+        locale={locale}
+        onClose={() => setDisputeOrder(null)}
+        onSubmitted={async () => {
+          setDisputeOrder(null);
+          const msg = t(locale, 'disputeSubmitted');
+          setActionMessage(msg);
+          toast.success(msg);
+          await loadOrders();
+        }}
+      />
+    );
+  }
+
+  if (phoneGateOrder) {
+    return (
+      <TaskPage>
+        <PhoneVerificationGate
+          initialPhone={session.user.phone}
+          locale={locale}
+          submitLabel={locale === 'hi' ? 'सत्यापित करें व भुगतान करें' : 'Verify & Pay'}
+          onCancel={() => setPhoneGateOrder(null)}
+          onVerified={async () => {
+            await refreshProfile();
+            const target = phoneGateOrder;
+            setPhoneGateOrder(null);
+            if (target) {
+              await startPayment(target);
+            }
+          }}
+        />
+      </TaskPage>
     );
   }
 
@@ -1524,47 +1563,9 @@ export function OrdersPage() {
         </div>
       )}
 
-      {/* Dispute Modal */}
-      {disputeOrder && (
-        <DisputeModal
-          order={disputeOrder}
-          locale={locale}
-          onClose={() => setDisputeOrder(null)}
-          onSubmitted={async () => {
-            setDisputeOrder(null);
-            const msg = t(locale, 'disputeSubmitted');
-            setActionMessage(msg);
-            toast.success(msg);
-            await loadOrders();
-          }}
-        />
-      )}
 
-      {/* Inline Phone Verification Gate */}
-      {phoneGateOrder && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-        >
-          <div className="w-full max-w-md">
-            <PhoneVerificationGate
-              initialPhone={session.user.phone}
-              locale={locale}
-              submitLabel={locale === 'hi' ? 'सत्यापित करें व भुगतान करें' : 'Verify & Pay'}
-              onCancel={() => setPhoneGateOrder(null)}
-              onVerified={async () => {
-                await refreshProfile();
-                const target = phoneGateOrder;
-                setPhoneGateOrder(null);
-                if (target) {
-                  await startPayment(target);
-                }
-              }}
-            />
-          </div>
-        </div>
-      )}
+
+
 
       <ConfirmDialog
         open={Boolean(cancelTarget && ['RESERVED', 'PAYMENT_PENDING', 'FEE_PENDING'].includes(cancelTarget.status))}

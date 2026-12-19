@@ -1,3 +1,4 @@
+import { useEmailOtpEnabled } from './lib/useEmailOtpEnabled';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -52,6 +53,7 @@ interface ConfirmedOrderSummary {
 function MerchantShellInner() {
   const { toggleLocale, t } = useMerchantI18n();
   const navigate = useNavigate();
+  const emailOtpEnabled = useEmailOtpEnabled();
   const [bootstrapping, setBootstrapping] = useState(true);
   const [session, setSession] = useState<MerchantSession | null>(() =>
     getMerchantSession(),
@@ -347,7 +349,7 @@ function MerchantShellInner() {
             <span className="inline-flex items-center gap-2">
               <KeyRound className="h-4 w-4" /> {t('navSecurity')}
             </span>
-            {!session.user.emailVerified && (
+            {emailOtpEnabled && !session.user.emailVerified && (
               <span className="rounded-full bg-[#F3C64F] px-1.5 py-0.5 text-[10px] font-extrabold text-[#18221D]">
                 Verify
               </span>
@@ -552,7 +554,7 @@ function MerchantShellInner() {
             </div>
           )}
 
-          {!session.user.emailVerified && !emailBannerDismissed && (
+          {emailOtpEnabled && !session.user.emailVerified && !emailBannerDismissed && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
               <div className="flex items-center gap-2">
                 <Mail className="h-4 w-4 shrink-0 text-amber-700" />
