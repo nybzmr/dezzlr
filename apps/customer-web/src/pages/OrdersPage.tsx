@@ -181,6 +181,17 @@ function WindowCountdown({
   );
 }
 
+function paymentResultMessage(locale: SupportedLocale, status: string) {
+  switch (status) {
+    case 'CONFIRMED': return t(locale, 'paymentConfirmedMessage');
+    case 'REFUND_REQUIRED': return t(locale, 'refundProcessingMessage');
+    case 'REFUNDED': return t(locale, 'status_REFUNDED');
+    case 'CANCELLED': return t(locale, 'cancelledHoldReleased');
+    case 'EXPIRED': return t(locale, 'holdExpiredMessage');
+    default: return '';
+  }
+}
+
 export function OrdersPage() {
   const {
     session,
@@ -192,7 +203,7 @@ export function OrdersPage() {
 
   const [orders, setOrders] = useState<CustomerOrder[]>([]);
   const toast = useToast();
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [actionMessage, setActionMessage] = useState('');
   const [tab, setTab] = useState<'ACTIVE' | 'PAST'>('ACTIVE');
@@ -264,11 +275,9 @@ export function OrdersPage() {
         setOrders((prev) =>
           prev.map((o) => (o.id === updated.id ? updated : o)),
         );
-        if (updated.status === 'CONFIRMED') {
-          setActionMessage(t(locale, 'paymentConfirmedMessage'));
-          setPollingOrderId(null);
-        } else if (updated.status === 'EXPIRED' || updated.status === 'CANCELLED') {
-          setActionMessage(t(locale, 'holdExpiredMessage'));
+        if (!['RESERVED', 'FEE_PENDING', 'PAYMENT_PENDING'].includes(updated.status)) {
+          setActionMessage(paymentResultMessage(locale, updated.status));
+          setError('');
           setPollingOrderId(null);
         }
       } catch {
@@ -327,13 +336,16 @@ export function OrdersPage() {
         },
       );
 
-      if (init.provider === 'simulated_razorpay' && isSimulatedCheckoutAllowed) {
+      if (init.provider === 'SIMULATED_RAZORPAY' && isSimulatedCheckoutAllowed) {
         setSimOutcome('success');
         setSimError('');
         setSimModal({ order, init });
         return;
       }
 
+      if (init.provider !== 'RAZORPAY') {
+        throw new Error(t(locale, 'paymentInitFailed'));
+      }
       await openRazorpayCheckout({
         orderId: order.id,
         keyId: init.keyId,
@@ -343,10 +355,11 @@ export function OrdersPage() {
         contact: session?.user.phone ?? '',
         orderNumber: order.orderNumber,
         reservationExpiresAt: init.reservationExpiresAt || order.reservationExpiresAt,
-        onOrderRefreshed: async () => {
-          const msg = t(locale, 'paymentConfirmedMessage');
+        onOrderRefreshed: async (status) => {
+          const msg = paymentResultMessage(locale, status);
+          setError('');
           setActionMessage(msg);
-          toast.success(msg);
+          if (status === 'CONFIRMED') toast.success(msg);
           setPollingOrderId(null);
           await loadOrders();
         },
@@ -412,7 +425,7 @@ export function OrdersPage() {
     setError('');
     setSimError('');
     try {
-      const simRes = await apiFetch<{ delayedRes?: { status?: string } }>(
+      const simRes = await apiFetch<{ status?: string; first?: { status?: string }; delayedRes?: { status?: string } }>(
         `/orders/${simModal.order.id}/payment/simulate`,
         {
           method: 'POST',
@@ -420,23 +433,12 @@ export function OrdersPage() {
         },
       );
       setSimModal(null);
-      if (
-        simOutcome === 'success' ||
-        simOutcome === 'duplicate_webhook' ||
-        simRes?.delayedRes?.status === 'CONFIRMED'
-      ) {
-        const msg = t(locale, 'paymentConfirmedMessage');
-        setActionMessage(msg);
-        toast.success(msg);
-      } else if (simOutcome === 'failure') {
-        const msg = t(locale, 'cancelledHoldReleased');
-        setActionMessage(msg);
-        toast.info(msg);
-      } else {
-        const msg = t(locale, 'refundProcessingMessage');
-        setActionMessage(msg);
-        toast.info(msg);
-      }
+      const status = simRes.status ?? simRes.first?.status ?? simRes.delayedRes?.status;
+      const msg = simOutcome === 'failure'
+        ? t(locale, 'paymentRetryable')
+        : paymentResultMessage(locale, status ?? '');
+      setActionMessage(msg);
+      if (status === 'CONFIRMED') toast.success(msg);
       await loadOrders();
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : t(locale, 'paymentVerifyFailed');
@@ -643,14 +645,14 @@ export function OrdersPage() {
       </section>
 
       {error && (
-        <div className="mx-4 flex items-start gap-2 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700 md:mx-0">
+        <div role="alert" className="mx-4 flex items-start gap-2 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700 md:mx-0">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>{error}</span>
         </div>
       )}
 
       {actionMessage && (
-        <div className="mx-4 flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-[#0B5D3B] md:mx-0">
+        <div role="status" className="mx-4 flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-[#0B5D3B] md:mx-0">
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>{actionMessage}</span>
         </div>
@@ -667,7 +669,7 @@ export function OrdersPage() {
               />
             ))}
           </div>
-        ) : visibleOrders.length === 0 ? (
+        ) : error && orders.length === 0 ? null : visibleOrders.length === 0 ? (
           <div className="mx-auto max-w-2xl space-y-5">
             <div className="rounded-3xl border border-[#E6DFD1] bg-white p-7 text-center shadow-xs">
               <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-[#E3F2EA] text-[#0B5D3B]">

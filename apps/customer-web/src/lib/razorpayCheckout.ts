@@ -58,32 +58,31 @@ export function loadRazorpayCheckoutScript(): Promise<void> {
     const existing = document.querySelector<HTMLScriptElement>(
       `script[src="${RAZORPAY_CHECKOUT_SCRIPT_URL}"]`,
     );
-    if (existing) {
-      if (window.Razorpay) {
-        resolve();
-        return;
-      }
-      existing.addEventListener('load', () => resolve(), { once: true });
-      existing.addEventListener(
-        'error',
-        () => {
-          loadScriptPromise = null;
-          reject(new Error('Failed to load Razorpay Checkout script'));
-        },
-        { once: true },
-      );
-      return;
-    }
-
-    const script = document.createElement('script');
-    script.src = RAZORPAY_CHECKOUT_SCRIPT_URL;
-    script.async = true;
-    script.onload = () => resolve();
-    script.onerror = () => {
+    const script = existing ?? document.createElement('script');
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      script.removeEventListener('load', loaded);
+      script.removeEventListener('error', failed);
       loadScriptPromise = null;
-      reject(new Error('Failed to load Razorpay Checkout script'));
     };
-    document.head.appendChild(script);
+    const failed = () => {
+      cleanup();
+      script.remove();
+      reject(new Error('Could not open payment. Check your connection and retry from Orders.'));
+    };
+    const loaded = () => {
+      if (!window.Razorpay) return failed();
+      cleanup();
+      resolve();
+    };
+    const timer = window.setTimeout(failed, 15_000);
+    script.addEventListener('load', loaded);
+    script.addEventListener('error', failed);
+    if (!existing) {
+      script.src = RAZORPAY_CHECKOUT_SCRIPT_URL;
+      script.async = true;
+      document.head.appendChild(script);
+    }
   });
 
   return loadScriptPromise;
@@ -98,7 +97,7 @@ export interface OpenRazorpayCheckoutParams {
   contact?: string | null;
   orderNumber?: string;
   reservationExpiresAt?: string;
-  onOrderRefreshed: () => Promise<void> | void;
+  onOrderRefreshed: (status: string) => Promise<void> | void;
   onDismiss?: () => void;
   onError?: (err: unknown) => void;
 }
@@ -161,7 +160,7 @@ export async function openRazorpayCheckout({
   const handler = async (response: RazorpaySuccessPayload) => {
     handled = true;
     try {
-      await apiFetch(`/orders/${orderId}/payment/verify`, {
+      const verified = await apiFetch<{ status: string }>(`/orders/${orderId}/payment/verify`, {
         method: 'POST',
         body: JSON.stringify({
           gatewayOrderId: response.razorpay_order_id,
@@ -169,7 +168,7 @@ export async function openRazorpayCheckout({
           signature: response.razorpay_signature,
         }),
       });
-      await onOrderRefreshed();
+      await onOrderRefreshed(verified.status);
     } catch (err) {
       onError?.(normalizeRazorpayError(err));
     }

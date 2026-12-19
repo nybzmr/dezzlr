@@ -225,9 +225,10 @@ export const TRANSLATIONS = {
     sandboxOutcomeLabel: 'Payment outcome',
     confirmSimulatedPayment: 'Confirm payment',
     simOutcomeSuccess: 'Success — Pay Total & Issue QR',
-    simOutcomeFailure: 'Failure — Release Stock',
+    paymentRetryable: 'Payment failed. You can retry until the hold expires.',
+    simOutcomeFailure: 'Failure — keep hold for retry',
     simOutcomeDuplicate: 'Duplicate Webhook Verification',
-    simOutcomeDelayed: 'Delayed Capture After Expiry — Auto-Refund',
+    simOutcomeDelayed: 'Delayed payment after expiry — recheck availability',
 
     // Fallback Errors
     reserveFailedFallback: 'Could not complete reservation. Stock may have changed.',
@@ -462,9 +463,10 @@ export const TRANSLATIONS = {
     sandboxOutcomeLabel: 'भुगतान परिणाम',
     confirmSimulatedPayment: 'भुगतान की पुष्टि करें',
     simOutcomeSuccess: 'सफल — कुल भुगतान करें व QR जारी करें',
-    simOutcomeFailure: 'विफल — स्टॉक वापस छोड़ें',
+    paymentRetryable: 'भुगतान विफल हुआ। होल्ड समाप्त होने से पहले फिर से कोशिश करें।',
+    simOutcomeFailure: 'विफल — दोबारा भुगतान के लिए होल्ड रखें',
     simOutcomeDuplicate: 'डुप्लीकेट वेबहुक जांच',
-    simOutcomeDelayed: 'समाप्ति के बाद भुगतान — स्वतः रिफंड',
+    simOutcomeDelayed: 'समाप्ति के बाद भुगतान — उपलब्धता फिर से जाँचें',
 
     // Fallback Errors
     reserveFailedFallback: 'आरक्षण पूरा नहीं हो सका। स्टॉक बदल गया हो सकता है।',
