@@ -146,7 +146,7 @@ export function TermsConditionsPage() {
           3. Confirmed Pickup Slot & Collection
         </h2>
         <p>
-          Each confirmed reservation guarantees the exact product name, itemized food price, and confirmed 1-hour pickup window shown on your ticket. Present your QR ticket or 6-character code within the pickup slot at the store counter.
+          Each confirmed reservation guarantees the exact product name, itemized food price, and confirmed pickup window shown on your ticket. Present your QR ticket or 6-character code within the pickup slot at the store counter.
         </p>
       </section>
 

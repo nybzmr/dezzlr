@@ -59,3 +59,9 @@ it('offers only a full customer refund or a merchant outcome for unsafe food', a
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Uphold Merchant' })).toBeNull();
 });
+
+it('describes the booked pickup window without promising a one-hour duration', () => {
+  render(<MemoryRouter><TermsConditionsPage /></MemoryRouter>);
+  expect(screen.queryByText(/1-hour pickup window/)).toBeNull();
+  expect(screen.getByText(/confirmed pickup window/)).toBeTruthy();
+});

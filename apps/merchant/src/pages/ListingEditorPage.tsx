@@ -118,6 +118,7 @@ export function ListingEditorPage({
   const isRepublishMode = isCreateMode && Boolean(initialReuseListingId);
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [saving, setSaving] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [dedupNotice, setDedupNotice] = useState('');
@@ -273,14 +274,13 @@ export function ListingEditorPage({
 
   const loadEditorData = useCallback(async () => {
     setLoading(true);
+    setLoadError('');
     setError('');
     try {
       const [productRows, mediaRows, listingRows] = await Promise.all([
         apiFetch<MerchantProductItem[]>('/merchant/products?includeArchived=false'),
         apiFetch<MerchantMediaAsset[]>('/merchant/media?purpose=PRODUCT_IMAGE').catch(() => []),
-        apiFetch<MerchantListingItem[]>('/merchant/listings?includeArchived=true').catch(
-          () => [],
-        ),
+        apiFetch<MerchantListingItem[]>('/merchant/listings?includeArchived=true'),
       ]);
       setProducts(productRows);
       setMediaLibrary(mediaRows);
@@ -289,7 +289,7 @@ export function ListingEditorPage({
       if (!isCreateMode && id) {
         const found = listingRows.find((l) => l.id === id);
         if (!found) {
-          setError('Listing not found for this merchant.');
+          setLoadError('Listing not found for this merchant.');
           setExistingListing(null);
           return;
         }
@@ -317,32 +317,36 @@ export function ListingEditorPage({
 
       if (initialReuseListingId) {
         const source = listingRows.find((l) => l.id === initialReuseListingId);
-        if (source) {
-          applyProductFields(source);
-          setLocationId(source.locationId);
-          setOriginalRupees(listingRupees(source.originalPricePaise));
-          setDiscountedRupees(listingRupees(source.discountedPricePaise));
-          setTotalQty(Math.max(1, source.totalQty));
-          setMaxPerOrder(source.maxPerOrder);
-          setBatchCode(source.batchCode ?? '');
-          if (source.productId && productRows.some((p) => p.id === source.productId)) {
-            setCreationMode('REUSE');
-            setSelectedProductId(source.productId);
-          }
+        if (!source) {
+          setLoadError('This earlier batch is unavailable. Choose another batch from Listings.');
+          return;
+        }
+        applyProductFields(source);
+        setLocationId(source.locationId);
+        setOriginalRupees(listingRupees(source.originalPricePaise));
+        setDiscountedRupees(listingRupees(source.discountedPricePaise));
+        setTotalQty(Math.max(1, source.totalQty));
+        setMaxPerOrder(source.maxPerOrder);
+        setBatchCode(source.batchCode ?? '');
+        if (source.productId && productRows.some((p) => p.id === source.productId)) {
+          setCreationMode('REUSE');
+          setSelectedProductId(source.productId);
         }
         return;
       }
 
       if (initialProductId) {
         const chosen = productRows.find((p) => p.id === initialProductId);
-        if (chosen) {
-          setCreationMode('REUSE');
-          setSelectedProductId(chosen.id);
-          applyProductFields(chosen);
+        if (!chosen) {
+          setLoadError('This saved product is unavailable. Choose another product from Listings.');
+          return;
         }
+        setCreationMode('REUSE');
+        setSelectedProductId(chosen.id);
+        applyProductFields(chosen);
       }
     } catch (e: any) {
-      setError(e?.message || 'Unable to load product and listing data.');
+      setLoadError(e?.message || 'Unable to load product and listing data.');
     } finally {
       setLoading(false);
     }
@@ -822,6 +826,17 @@ export function ListingEditorPage({
       <div className="space-y-4">
         <div className="h-10 w-48 animate-pulse rounded-xl bg-white" />
         <div className="h-96 animate-pulse rounded-2xl border border-[#E4DDD0] bg-white" />
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div role="alert" className="space-y-4 rounded-2xl bg-white p-6 text-sm">
+        <p>{loadError}</p>
+        <button type="button" className="rounded-xl bg-[#0B5D3B] px-4 py-3 font-bold text-white"
+          onClick={() => void loadEditorData()}>Retry</button>
+        <Link className="ml-4 underline" to="/listings">Back to Listings</Link>
       </div>
     );
   }
@@ -1440,14 +1455,14 @@ export function ListingEditorPage({
               </section>
             )}
 
-            {/* Section 3: Daily Pricing, Quantity & Predefined 1-Hour Pickup Slot */}
+            {/* Section 3: Daily Pricing, Quantity & Pickup Window */}
             <section className="space-y-4 rounded-2xl border border-[#E4DDD0] bg-white p-5">
               <div>
                 <h2 className="text-sm font-extrabold text-[#18221D]">
                   {isCreateMode ? '3. Daily Pricing, Stock & Pickup Slot' : 'Pricing, Stock & Pickup Slot'}
                 </h2>
                 <p className="text-xs text-stone-500">
-                  Choose a 1-hour store pickup window and set today’s selling price and quantity.
+                  Choose a pickup window from 15 minutes to 12 hours, in 15-minute steps. The window locks once an order is confirmed.
                 </p>
               </div>
 
@@ -1552,7 +1567,7 @@ export function ListingEditorPage({
                   {!isCreateMode && existingListing && (
                     slotLockedByOrders ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-3 py-1 text-[11px] font-bold text-amber-900">
-                        <Lock className="h-3 w-3" /> Locked by confirmed order
+                        <Lock className="h-3 w-3" /> Locked by reservation
                       </span>
                     ) : (
                       <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-bold text-[#0B5D3B]">
@@ -1570,14 +1585,14 @@ export function ListingEditorPage({
 
                 {!isCreateMode && !slotChangeEnabled && existingListing && (
                   <div className="rounded-xl border border-[#D8D0C2] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#18221D]">
-                    Current confirmed window:{' '}
+                    Current pickup window{' '}
                     <strong>
                       {formatIstDateTime(existingListing.pickupStart)} –{' '}
                       {formatIstTimeRange(existingListing.pickupStart, existingListing.pickupEnd)}
                     </strong>
                     {slotLockedByOrders && (
                       <span className="mt-1 block text-[11px] font-normal text-stone-600">
-                        Confirmed customer orders already exist for this window, so the pickup timing cannot be changed.
+                        A customer has reserved this batch. You cannot change the pickup time while it is reserved.
                       </span>
                     )}
                   </div>
