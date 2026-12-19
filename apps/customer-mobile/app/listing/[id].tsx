@@ -211,11 +211,13 @@ export default function ListingDetailScreen() {
             ) : null}
           </View>
           <View style={{ alignItems: 'flex-end', gap: 4 }}>
-            <View style={styles.leftPill}>
-              <Text style={styles.leftPillText}>
-                {item.availableQty} {t(locale, 'leftLabel')}
-              </Text>
-            </View>
+            {available && (
+              <View style={styles.leftPill}>
+                <Text style={styles.leftPillText}>
+                  {item.availableQty} {t(locale, 'leftLabel')}
+                </Text>
+              </View>
+            )}
             <Text style={styles.bigPrice}>
               {formatInr(
                 calculateOrderTotals(item.discountedPricePaise, feeRule)

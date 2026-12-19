@@ -71,3 +71,11 @@ it('offers Hindi sign-out confirmations across both customer apps and the partne
   expect(mobileText('hi', 'signOutTitle')).toBe(webText('hi', 'signOutTitle'));
   expect(translate('hi', 'logoutTitle')).toBe('पार्टनर पोर्टल से साइन आउट करें?');
 });
+
+it.each(['en', 'hi'] as const)('explains the fee and single-use pickup code in both apps in %s', locale => {
+  expect(webText(locale, 'step1Body')).toMatch(/platform fee|प्लेटफ़ॉर्म शुल्क/);
+  expect(webText(locale, 'step2Body')).toMatch(/single-use|एक बार/);
+  for (const key of ['step1Body', 'step2Body'] as const) {
+    expect(mobileText(locale, key)).toBe(webText(locale, key));
+  }
+});

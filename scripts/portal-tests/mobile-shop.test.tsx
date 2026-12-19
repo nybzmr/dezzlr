@@ -135,3 +135,15 @@ it('allows cancellation while waiting for a mobile OTP and sending to a correcte
   expect(mobileFetch).toHaveBeenLastCalledWith('/auth/phone/request-otp',
     expect.objectContaining({ body: JSON.stringify({ phone: '9999900001' }) }));
 });
+
+it('has a Hindi entry for each mobile translation key', async () => {
+  const { TRANSLATIONS } = await import('../../apps/customer-mobile/src/i18n/translations');
+  expect(Object.keys(TRANSLATIONS.en).filter(key => !TRANSLATIONS.hi[key]?.trim())).toEqual([]);
+});
+
+it('does not advertise remaining stock for paused listings on mobile', async () => {
+  vi.mocked(mobileFetch).mockResolvedValue({ ...item, status: 'PAUSED' });
+  show(<Listing />);
+  await screen.findByText('Cake');
+  expect(screen.queryByText('3 left')).toBeNull();
+});
