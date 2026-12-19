@@ -21,6 +21,7 @@ import {
   formatAllergenLabel,
   formatDietaryTypeLabel,
   formatInr,
+  includedFees,
   formatListingCategoryLabel,
   LISTING_CATEGORIES,
 } from '@dezzlr/shared';
@@ -221,6 +222,9 @@ function StorePinsMap({
                 </span>
                 <span className="font-extrabold text-[#0B5D3B]">
                   {formatInr(activeStore.startingFromTotalPaise)}
+                <span className="block text-xs font-medium text-stone-600">
+                  {includedFees(locale, activeStore.startingPlatformFeePaise, activeStore.startingPlatformFeeTaxPaise)}
+                </span>
                 </span>
               </div>
               {activeStore.reviewCount > 0 && (
@@ -553,6 +557,9 @@ export function DiscoverPage() {
               </div>
               <div className="text-base font-extrabold text-[#0B5D3B]">
                 {formatInr(store.startingFromTotalPaise)}
+                <span className="block text-xs font-medium text-stone-600">
+                  {includedFees(locale, store.startingPlatformFeePaise, store.startingPlatformFeeTaxPaise)}
+                </span>
               </div>
             </div>
 

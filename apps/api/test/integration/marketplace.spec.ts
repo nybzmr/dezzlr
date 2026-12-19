@@ -5291,6 +5291,12 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(storeBefore.body.store.businessName).not.toBe(renamedStore);
     expect(storeBefore.body.listings.some((l: any) => l.id === listingRes.body.id)).toBe(true);
 
+    const offer = storeBefore.body.listings.find((l: any) => l.id === listingRes.body.id);
+    expect(offer.estimatedPlatformFeePaise).toBeGreaterThan(0);
+    expect(offer.estimatedTotalPayablePaise).toBe(
+      19900 + offer.estimatedPlatformFeePaise + offer.estimatedPlatformFeeTaxPaise,
+    );
+
     // Admin approves request -> public storefront reflects updated name & cover
     await request(app.getHttpServer())
       .post(`${prefix}/admin/profile-requests/${prSubmit.body.id}/review`)
@@ -5309,6 +5315,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(matchedStore.coverImageUrl).toBe(upload1.body.url);
     expect(matchedStore.pickupSlots).toEqual(['19:00', '20:45']);
     expect(matchedStore.startingFromTotalPaise).toBeGreaterThan(19900);
+    expect(matchedStore.startingPlatformFeePaise).toBe(offer.estimatedPlatformFeePaise);
+    expect(matchedStore.startingPlatformFeeTaxPaise).toBe(offer.estimatedPlatformFeeTaxPaise);
 
     // 4. Merchant staff creation & role/status update
     const staffEmail = `staff-upd-${suffix}@test.local`;

@@ -15,7 +15,7 @@ import {
 import {
   calculateOrderTotals,
   DEFAULT_RESERVATION_FEE_CONFIG,
-  DietaryType,
+  includedFees,
   formatAllergenLabel,
   formatDietaryTagLabel,
   formatInr,
@@ -24,7 +24,7 @@ import {
   formatListingCategoryLabel,
   LISTING_TYPE_LABELS,
   ListingType,
-  ReservationFeeConfig,
+  ProductDetailPayload,
 } from '@dezzlr/shared';
 import { CollapsibleSection, ConfirmDialog, useToast } from '@dezzlr/shared-ui';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -32,63 +32,6 @@ import { DietaryBadge } from '../components/DietaryBadge';
 import { PickupSlotBanner } from '../components/PickupSlotBanner';
 import { useAuthCart } from '../context/AuthCartContext';
 import { ApiError, apiFetch } from '../lib/api';
-
-interface ProductDetailPayload {
-  id: string;
-  merchantId: string;
-  locationId: string;
-  title: string;
-  description: string;
-  category: string;
-  listingType: string;
-  dietaryType: DietaryType;
-  portionLabel: string | null;
-  imageUrl: string;
-  originalPricePaise: number;
-  discountedPricePaise: number;
-  discountPercent: number;
-  estimatedTotalPayablePaise: number;
-  feeRule?: ReservationFeeConfig;
-  availableQty: number;
-  soldTonightCount: number;
-  maxPerOrder: number;
-  pickupStart: string;
-  pickupEnd: string;
-  preparedAt: string;
-  bestBefore: string;
-  allergens: string[];
-  dietaryTags: string[];
-  storageInstructions: string;
-  collectionInstructions: string;
-  batchCode: string | null;
-  status: string;
-  merchant: {
-    businessName: string;
-    businessType: string;
-    fssaiLicenseNo: string;
-    contactPhone: string | null;
-  };
-  location: {
-    id: string;
-    name: string;
-    addressLine1: string;
-    neighborhood: string;
-    city: string;
-    lat: number;
-    lng: number;
-    pickupInstructions: string;
-    avgRating: number;
-    reviewCount: number;
-    distanceMeters: number;
-  };
-  reviews: Array<{
-    id: string;
-    rating: number;
-    comment: string;
-    customerName: string;
-    createdAt: string;
-  }>;
-}
 
 export function ProductDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -169,10 +112,10 @@ export function ProductDetailPage() {
   const unitAllInclusivePaise =
     detail.estimatedTotalPayablePaise ??
     calculateOrderTotals(detail.discountedPricePaise, feeRule).totalPayablePaise;
-  const lineAllInclusivePaise = calculateOrderTotals(
+  const lineTotals = calculateOrderTotals(
     detail.discountedPricePaise * qty,
     feeRule,
-  ).totalPayablePaise;
+  );
 
   const isOrderable =
     detail.status === 'ACTIVE' &&
@@ -188,6 +131,7 @@ export function ProductDetailPage() {
     },
     item: {
       listingId: detail.id,
+      feeRule,
       title: detail.title,
       imageUrl: detail.imageUrl,
       dietaryType: detail.dietaryType,
@@ -494,27 +438,31 @@ export function ProductDetailPage() {
                   </div>
 
                   <div className="text-right">
-                    <div className="text-[11px] text-stone-500">Item total</div>
+                    <div className="text-[11px] text-stone-500">{locale === 'hi' ? 'इस आइटम का कुल' : 'Total if ordered alone'}</div>
                     <div className="text-base font-extrabold text-[#0B5D3B]">
-                      {formatInr(lineAllInclusivePaise)}
+                      {formatInr(lineTotals.totalPayablePaise)}
                     </div>
                   </div>
                 </div>
 
+                <p aria-live="polite" className="text-xs font-semibold text-[#0B5D3B]">
+                  {includedFees(locale, lineTotals.platformFeePaise, lineTotals.platformFeeTaxPaise)}
+                  {' · '}{locale === 'hi' ? 'पूरी टोकरी पर एक बार' : 'Charged once per basket'}
+                </p>
                 <div className="flex flex-col gap-2.5 sm:flex-row">
                   <button
                     type="button"
                     onClick={() => handleAddToBasket(false)}
                     className="inline-flex min-h-12 flex-1 items-center justify-center gap-2 rounded-2xl border border-[#0B5D3B] bg-white py-3 text-xs font-extrabold text-[#0B5D3B] hover:bg-emerald-50"
                   >
-                    <ShoppingBag className="h-4 w-4" /> Add to Basket
+                    <ShoppingBag className="h-4 w-4" /> {locale === 'hi' ? 'टोकरी में डालें' : 'Add to Basket'}
                   </button>
                   <button
                     type="button"
                     onClick={() => handleAddToBasket(true)}
                     className="inline-flex min-h-12 flex-1 items-center justify-center gap-2 rounded-2xl bg-[#0B5D3B] py-3 text-xs font-extrabold text-white hover:bg-[#08452B]"
                   >
-                    Reserve & Checkout
+                    {locale === 'hi' ? 'टोकरी देखें' : 'Review basket'}
                   </button>
                 </div>
               </div>

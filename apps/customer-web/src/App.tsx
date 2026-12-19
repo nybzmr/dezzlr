@@ -11,6 +11,7 @@ import {
   calculateOrderTotals,
   DEFAULT_RESERVATION_FEE_CONFIG,
   formatInr,
+  includedFees,
 } from '@dezzlr/shared';
 import { ToastProvider } from '@dezzlr/shared-ui';
 import {
@@ -52,7 +53,7 @@ function ScrollToTop() {
 
 function FloatingBasketBar() {
   const location = useLocation();
-  const { cart, publicConfig } = useAuthCart();
+  const { cart, publicConfig, locale } = useAuthCart();
 
   if (
     !cart ||
@@ -70,7 +71,7 @@ function FloatingBasketBar() {
   );
   const totals = calculateOrderTotals(
     foodSubtotal,
-    publicConfig?.feeRule ?? DEFAULT_RESERVATION_FEE_CONFIG,
+    cart.feeRule ?? publicConfig?.feeRule ?? DEFAULT_RESERVATION_FEE_CONFIG,
   );
 
   return (
@@ -81,14 +82,17 @@ function FloatingBasketBar() {
       >
         <div className="min-w-0">
           <div className="text-xs font-extrabold">
-            {totalQty} item{totalQty === 1 ? '' : 's'} · {formatInr(totals.totalPayablePaise)}
+            {totalQty} {locale === 'hi' ? 'आइटम' : totalQty === 1 ? 'item' : 'items'} · {formatInr(totals.totalPayablePaise)}
+          </div>
+          <div className="text-xs">
+            {includedFees(locale, totals.platformFeePaise, totals.platformFeeTaxPaise)}
           </div>
           <div className="truncate text-[11px] text-emerald-100">
             {cart.businessName} · {cart.locationName}
           </div>
         </div>
         <span className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#F3C64F] px-3.5 py-2 text-xs font-extrabold text-[#18221D]">
-          <ShoppingBag className="h-3.5 w-3.5" /> Checkout
+          <ShoppingBag className="h-3.5 w-3.5" /> {locale === 'hi' ? 'चेकआउट' : 'Checkout'}
         </span>
       </Link>
     </div>

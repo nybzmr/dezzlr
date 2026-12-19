@@ -15,6 +15,7 @@ import {
   DIETARY_TYPES,
   formatDietaryTypeLabel,
   formatInr,
+  includedFees,
   formatIstDate,
   formatListingCategoryLabel,
 } from '@dezzlr/shared';
@@ -430,9 +431,12 @@ export function StoreDetailPage() {
                       <span className="ml-2 text-xs text-stone-400 line-through">
                         {formatInr(item.originalPricePaise)}
                       </span>
+                      <p className="text-xs text-stone-600">
+                        {includedFees(locale, item.estimatedPlatformFeePaise, item.estimatedPlatformFeeTaxPaise)}
+                      </p>
                     </div>
-                    <span className="rounded-full bg-[#FAF7F0] px-3 py-1.5 text-xs font-bold text-[#18221D] group-hover:bg-[#0B5D3B] group-hover:text-white">
-                      View Details
+                    <span className="shrink-0 rounded-full bg-[#FAF7F0] px-3 py-1.5 text-xs font-bold text-[#18221D] group-hover:bg-[#0B5D3B] group-hover:text-white">
+                      {locale === 'hi' ? 'विवरण देखें' : 'View Details'}
                     </span>
                   </div>
                 </div>

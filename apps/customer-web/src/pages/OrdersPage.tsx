@@ -547,6 +547,13 @@ export function OrdersPage() {
 
   return (
     <div className="space-y-5">
+      {searchParams.get('review') === '1' && activeOrders.some(o => o.id === searchParams.get('highlight')) && (
+        <p role="alert" className="mx-4 rounded-xl bg-amber-50 p-4 text-sm font-semibold text-amber-950">
+          {locale === 'hi' ? 'कीमत या पिकअप का समय बदल गया है। भुगतान से पहले नया विवरण देखें या आरक्षण छोड़ें।'
+            : 'The price or pickup time changed. Review the updated details before paying, or release the unpaid hold.'}
+        </p>
+      )}
+
       {/* Header Banner + Active / Past Segmented Tabs */}
       <section className="bg-[#0B5D3B] px-4 pt-5 pb-5 text-white md:rounded-3xl md:px-7 md:py-6">
         <div className="flex flex-wrap items-center justify-between gap-3">

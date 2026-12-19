@@ -21,6 +21,7 @@ import {
 
 export interface CartItem {
   listingId: string;
+  feeRule: PublicConfigResponse['feeRule'];
   title: string;
   imageUrl: string;
   dietaryType?: DietaryType | string;
@@ -40,6 +41,7 @@ export interface CartState {
   locationName: string;
   businessName: string;
   items: CartItem[];
+  feeRule: PublicConfigResponse['feeRule'];
 }
 
 export interface ActiveLocation {
@@ -372,6 +374,7 @@ export function AuthCartProvider({ children }: { children: React.ReactNode }) {
   ) => {
     setCart({
       ...store,
+      feeRule: item.feeRule,
       items: [{ ...item, quantity: Math.min(qty, item.maxPerOrder, item.availableQty) }],
     });
   };
@@ -394,13 +397,15 @@ export function AuthCartProvider({ children }: { children: React.ReactNode }) {
       const nextQty = Math.min(maxCap, existing.quantity + qty);
       setCart({
         ...cart,
+        feeRule: item.feeRule,
         items: cart.items.map((i) =>
-          i.listingId === item.listingId ? { ...i, quantity: nextQty } : i,
+          i.listingId === item.listingId ? { ...item, quantity: nextQty } : i,
         ),
       });
     } else {
       setCart({
         ...cart,
+        feeRule: item.feeRule,
         items: [...cart.items, { ...item, quantity: Math.min(maxCap, qty) }],
       });
     }
