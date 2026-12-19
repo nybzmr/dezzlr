@@ -20,7 +20,7 @@ import {
   formatListingCategoryLabel,
 } from '@dezzlr/shared';
 import { ButtonSpinner, useToast } from '@dezzlr/shared-ui';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { DietaryBadge } from '../components/DietaryBadge';
 import { PickupSlotBanner } from '../components/PickupSlotBanner';
 import { useAuthCart } from '../context/AuthCartContext';
@@ -29,6 +29,7 @@ import { ApiError, apiFetch, StorefrontDetailResponse } from '../lib/api';
 export function StoreDetailPage() {
   const { locationId } = useParams<{ locationId: string }>();
   const navigate = useNavigate();
+  const [filters] = useSearchParams();
   const toast = useToast();
   const { session, locale, coords, isFavorited, toggleFavorite } = useAuthCart();
 
@@ -49,6 +50,10 @@ export function StoreDetailPage() {
         lat: String(coords.lat),
         lng: String(coords.lng),
       });
+      for (const key of ['dietaryType', 'category', 'excludeAllergen', 'maxTotalPaise', 'pickupWithinHours']) {
+        const value = filters.get(key);
+        if (value) qs.set(key, value);
+      }
       const res = await apiFetch<StorefrontDetailResponse>(
         `/discovery/stores/${locationId}?${qs.toString()}`,
         { auth: false },
@@ -59,7 +64,7 @@ export function StoreDetailPage() {
     } finally {
       setLoading(false);
     }
-  }, [locationId, coords.lat, coords.lng]);
+  }, [locationId, coords.lat, coords.lng, filters]);
 
   useEffect(() => {
     void loadStorefront();
@@ -294,6 +299,11 @@ export function StoreDetailPage() {
         </div>
       </section>
 
+      {filters.size > 0 && (
+        <Link className="block rounded-xl bg-emerald-50 p-3 text-sm font-bold text-emerald-900 underline" to={`/stores/${locationId}`}>
+          {locale === 'hi' ? 'फ़िल्टर लगे हैं। सभी आइटम देखें' : 'Discovery filters applied. Show all items'}
+        </Link>
+      )}
       {/* Store Product Catalogue */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">

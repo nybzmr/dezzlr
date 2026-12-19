@@ -5291,6 +5291,13 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(storeBefore.body.store.businessName).not.toBe(renamedStore);
     expect(storeBefore.body.listings.some((l: any) => l.id === listingRes.body.id)).toBe(true);
 
+    const filtered = await request(app.getHttpServer())
+      .get(`${prefix}/discovery/stores/${merchant.locationId}?maxTotalPaise=19900`)
+      .expect(200);
+    expect(filtered.body.listings).toEqual([]);
+    const nearby = await request(app.getHttpServer())
+      .get(`${prefix}/discovery/stores?maxTotalPaise=19900&radiusKm=10`).expect(200);
+    expect(nearby.body.items.some((s: any) => s.locationId === merchant.locationId)).toBe(false);
     const offer = storeBefore.body.listings.find((l: any) => l.id === listingRes.body.id);
     expect(offer.estimatedPlatformFeePaise).toBeGreaterThan(0);
     expect(offer.estimatedTotalPayablePaise).toBe(

@@ -31,6 +31,8 @@ export const discoveryQuerySchema = z.object({
   dietPreference: z.enum(USER_DIET_PREFERENCES).optional(),
   dietary: z.enum(DIETARY_TAGS).optional(),
   excludeAllergen: z.string().trim().optional(),
+  maxTotalPaise: z.coerce.number().int().positive().optional(),
+  pickupEndBy21Ist: z.literal('1').optional(),
   maxPricePaise: z.coerce.number().int().positive().optional(),
   pickupWithinHours: z.coerce.number().min(0.5).max(24).optional(),
   sort: z
@@ -145,6 +147,9 @@ export class DiscoveryService {
         params.push(JSON.stringify(allergen));
       }
     }
+    if (query.pickupEndBy21Ist) {
+      where.push("TIME(DATE_ADD(fl.pickup_end, INTERVAL 330 MINUTE)) <= '21:00:00'");
+    }
     if (query.maxPricePaise !== undefined) {
       where.push('fl.discounted_price_paise <= ?');
       params.push(query.maxPricePaise);
@@ -205,6 +210,8 @@ export class DiscoveryService {
     >();
 
     for (const r of rows) {
+      if (query.maxTotalPaise !== undefined &&
+          calculateOrderTotals(Number(r.discounted_price_paise), feeConfig).totalPayablePaise > query.maxTotalPaise) continue;
       const locId = String(r.location_id);
       const discPaise = Number(r.discounted_price_paise);
       const origPaise = Number(r.original_price_paise);
@@ -396,9 +403,17 @@ export class DiscoveryService {
         params.push(JSON.stringify(allergen));
       }
     }
+    if (query.pickupEndBy21Ist) {
+      where.push("TIME(DATE_ADD(fl.pickup_end, INTERVAL 330 MINUTE)) <= '21:00:00'");
+    }
     if (query.maxPricePaise !== undefined) {
       where.push('fl.discounted_price_paise <= ?');
       params.push(query.maxPricePaise);
+    }
+
+    if (query.pickupWithinHours !== undefined) {
+      where.push('fl.pickup_start <= DATE_ADD(NOW(3), INTERVAL ? MINUTE)');
+      params.push(Math.round(query.pickupWithinHours * 60));
     }
 
     const [listingRows, otherLocations, reviews] = await Promise.all([
@@ -500,7 +515,7 @@ export class DiscoveryService {
           allergens: parseJsonArray(r.allergens_json),
           dietaryTags: parseJsonArray(r.dietary_tags_json),
         };
-      }),
+      }).filter(item => query.maxTotalPaise === undefined || item.estimatedTotalPayablePaise <= query.maxTotalPaise),
       reviews: reviews.map((rv) => ({
         id: String(rv.id),
         rating: Number(rv.rating),
@@ -577,6 +592,9 @@ export class DiscoveryService {
         where.push('NOT JSON_CONTAINS(fl.allergens_json, ?)');
         params.push(JSON.stringify(allergen));
       }
+    }
+    if (query.pickupEndBy21Ist) {
+      where.push("TIME(DATE_ADD(fl.pickup_end, INTERVAL 330 MINUTE)) <= '21:00:00'");
     }
     if (query.maxPricePaise !== undefined) {
       where.push('fl.discounted_price_paise <= ?');
@@ -658,8 +676,6 @@ export class DiscoveryService {
           ),
           estimatedReservationFeePaise: feePreview.payNowPaise,
           estimatedPayAtPickupPaise: feePreview.payAtPickupPaise,
-          estimatedPlatformFeePaise: totals.platformFeePaise,
-          estimatedPlatformFeeTaxPaise: totals.platformFeeTaxPaise,
           estimatedPlatformFeePaise: totals.platformFeePaise,
           estimatedPlatformFeeTaxPaise: totals.platformFeeTaxPaise,
           estimatedTotalPayablePaise: totals.totalPayablePaise,

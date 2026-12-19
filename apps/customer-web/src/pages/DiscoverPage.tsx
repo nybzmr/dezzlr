@@ -48,12 +48,14 @@ const PICKUP_TIMING_OPTIONS = [
 
 function StorePinsMap({
   stores,
+  filterSuffix,
   centerLat,
   centerLng,
   locale,
   onClearFilters,
 }: {
   stores: DiscoveryStoreSummary[];
+  filterSuffix: string;
   centerLat: number;
   centerLng: number;
   locale: 'en' | 'hi';
@@ -236,7 +238,7 @@ function StorePinsMap({
             </div>
 
             <Link
-              to={`/stores/${activeStore.locationId}`}
+              to={`/stores/${activeStore.locationId}${filterSuffix}`}
               className="flex w-full items-center justify-center gap-1.5 rounded-2xl bg-[#0B5D3B] py-3 text-xs font-extrabold text-white hover:bg-[#08452B]"
             >
               View Storefront <ChevronRight className="h-4 w-4" />
@@ -371,7 +373,7 @@ export function DiscoverPage() {
         if (excludedAllergens.length > 0) {
           qs.set('excludeAllergen', excludedAllergens.join(','));
         }
-        if (maxPricePaise !== undefined) qs.set('maxPricePaise', String(maxPricePaise));
+        if (maxPricePaise !== undefined) qs.set('maxTotalPaise', String(maxPricePaise - 1));
         if (pickupWithinHours !== undefined) {
           qs.set('pickupWithinHours', String(pickupWithinHours));
         }
@@ -462,13 +464,21 @@ export function DiscoverPage() {
     return stores.filter((s) => favIds.has(s.locationId));
   }, [favorites, stores]);
 
+  const shopFilters = new URLSearchParams();
+  if (dietaryType) shopFilters.set('dietaryType', dietaryType);
+  if (excludedAllergens.length) shopFilters.set('excludeAllergen', excludedAllergens.join(','));
+  if (maxPricePaise) shopFilters.set('maxTotalPaise', String(maxPricePaise - 1));
+  if (category) shopFilters.set('category', category);
+  if (pickupWithinHours) shopFilters.set('pickupWithinHours', String(pickupWithinHours));
+  const filterSuffix = shopFilters.size ? '?' + shopFilters.toString() : '';
+
   const renderStoreCard = (store: DiscoveryStoreSummary) => {
     const fav = isFavorited(store.locationId);
     const toggling = togglingFavIds.has(store.locationId);
     return (
       <Link
         key={store.locationId}
-        to={`/stores/${store.locationId}`}
+        to={`/stores/${store.locationId}${filterSuffix}`}
         className="group flex flex-col overflow-hidden rounded-3xl border border-[#E6DFD1] bg-white shadow-xs transition hover:-translate-y-0.5 hover:border-[#0B5D3B]/40 hover:shadow-md"
       >
         <div className="relative h-44 w-full bg-[#EAE4D7]">
@@ -714,7 +724,7 @@ export function DiscoverPage() {
             {favoriteStores.map((fs) => (
               <Link
                 key={fs.locationId}
-                to={`/stores/${fs.locationId}`}
+                to={`/stores/${fs.locationId}${filterSuffix}`}
                 className="flex shrink-0 items-center gap-2.5 rounded-2xl border border-[#E6DFD1] bg-white px-3 py-2 shadow-xs transition hover:border-[#0B5D3B]"
               >
                 <img
@@ -752,6 +762,7 @@ export function DiscoverPage() {
       ) : viewMode === 'map' ? (
         <StorePinsMap
           stores={stores}
+          filterSuffix={filterSuffix}
           centerLat={coords.lat}
           centerLng={coords.lng}
           locale={locale}

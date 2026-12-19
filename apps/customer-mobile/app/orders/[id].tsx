@@ -94,7 +94,7 @@ export default function OrderDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
-  const { locale, publicConfig, isSimulatedCheckoutAllowed } = useMobile();
+  const { session, locale, publicConfig, isSimulatedCheckoutAllowed } = useMobile();
 
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [windowSecondsLeft, setWindowSecondsLeft] = useState<number | null>(null);
@@ -134,7 +134,7 @@ export default function OrderDetailScreen() {
   }, [disputeOpen, pollingPayment, queryClient]);
 
   const { data: order, isLoading, refetch } = useQuery({
-    queryKey: ['order-detail', id],
+    queryKey: ['order-detail', id, session?.user.id],
     queryFn: () => mobileFetch<MobileOrderDetail>(`/orders/${id}`),
     enabled: Boolean(id),
     refetchInterval: (q) =>
@@ -198,7 +198,7 @@ export default function OrderDetailScreen() {
           const latest = await mobileFetch<MobileOrderDetail>(`/orders/${id}`);
           if (!mountedRef.current || cancelPollRef.current) return;
 
-          queryClient.setQueryData(['order-detail', id], latest);
+          queryClient.setQueryData(['order-detail', id, session?.user.id], latest);
           void queryClient.invalidateQueries({ queryKey: ['my-orders'] });
 
           if (latest.status === 'CONFIRMED') {
@@ -358,6 +358,20 @@ export default function OrderDetailScreen() {
       Alert.alert('Reported', 'Food safety report submitted to Dezzlr admin team.');
     },
   });
+
+  if (!order && !isLoading) {
+    return (
+      <View style={styles.center}>
+        <Text accessibilityRole="alert" style={{ textAlign: 'center', padding: 16 }}>
+          {locale === 'hi' ? 'ऑर्डर नहीं खुला। कनेक्शन जाँचें या फिर से साइन इन करें।'
+            : 'Could not open this order. Check your connection or sign in again.'}
+        </Text>
+        <Pressable accessibilityRole="button" onPress={() => void refetch()} style={{ padding: 16 }}>
+          <Text style={{ color: '#0B5D3B', fontWeight: '800' }}>{t(locale, 'retry')}</Text>
+        </Pressable>
+      </View>
+    );
+  }
 
   if (isLoading || !order) {
     return (

@@ -34,17 +34,19 @@ export default function OrdersTab() {
   const maxWidth = Math.min(width, 920);
 
   const [orders, setOrders] = useState<MobileOrderDetail[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
   const [tab, setTab] = useState<'ACTIVE' | 'PAST'>('ACTIVE');
 
   const loadOrders = useCallback(async () => {
     if (!session) return;
     setLoading(true);
+    setFailed(false);
     try {
       const data = await mobileFetch<MobileOrderDetail[]>('/orders/my');
       setOrders(Array.isArray(data) ? data : []);
     } catch {
-      // Handled gracefully with empty/retry
+      setFailed(true);
     } finally {
       setLoading(false);
     }
@@ -129,6 +131,14 @@ export default function OrdersTab() {
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
+      {failed && (
+        <View style={styles.emptyCard}>
+          <Text accessibilityRole="alert" style={styles.emptyTitle}>{t(locale, 'offlineRetry')}</Text>
+          <Pressable accessibilityRole="button" onPress={() => void loadOrders()} style={styles.refreshPill}>
+            <Text style={{ color: 'white' }}>{t(locale, 'retry')}</Text>
+          </Pressable>
+        </View>
+      )}
       <FlatList
         data={visibleOrders}
         keyExtractor={(item) => item.id}
@@ -248,7 +258,7 @@ export default function OrdersTab() {
           );
         }}
         ListEmptyComponent={
-          loading && orders.length === 0 ? (
+          failed ? undefined : loading && orders.length === 0 ? (
             <ActivityIndicator color="#0B5D3B" style={{ marginTop: 32 }} />
           ) : (
             <View
