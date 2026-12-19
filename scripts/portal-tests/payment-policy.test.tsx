@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { DisputesPage } from '../../apps/admin/src/pages/DisputesPage';
-import { MerchantLocaleProvider } from '../../apps/merchant/src/lib/i18n';
+import { MerchantLocaleProvider, translate } from '../../apps/merchant/src/lib/i18n';
 import { NoShowsPage } from '../../apps/merchant/src/pages/NoShowsPage';
 import { TermsConditionsPage, RefundPolicyPage } from '../../apps/customer-web/src/pages/LegalPages';
 import { t as mobileText } from '../../apps/customer-mobile/src/i18n/translations';
@@ -64,4 +64,10 @@ it('describes the booked pickup window without promising a one-hour duration', (
   render(<MemoryRouter><TermsConditionsPage /></MemoryRouter>);
   expect(screen.queryByText(/1-hour pickup window/)).toBeNull();
   expect(screen.getByText(/confirmed pickup window/)).toBeTruthy();
+});
+
+it('offers Hindi sign-out confirmations across both customer apps and the partner portal', () => {
+  expect(webText('hi', 'signOutTitle')).toBe('Dezzlr से लॉग आउट करें?');
+  expect(mobileText('hi', 'signOutTitle')).toBe(webText('hi', 'signOutTitle'));
+  expect(translate('hi', 'logoutTitle')).toBe('पार्टनर पोर्टल से साइन आउट करें?');
 });

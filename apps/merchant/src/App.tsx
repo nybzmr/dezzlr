@@ -746,10 +746,10 @@ function MerchantShellInner() {
 
       <ConfirmDialog
         open={confirmSignOut}
-        title="Sign out of partner portal?"
-        message="You will need to sign in again to manage listings or scan customer pickup codes."
-        confirmLabel="Sign out"
-        cancelLabel="Stay signed in"
+        title={t('logoutTitle')}
+        message={t('logoutMessage')}
+        confirmLabel={t('logout')}
+        cancelLabel={t('staySignedIn')}
         tone="danger"
         busy={signingOut}
         onConfirm={() => void handleConfirmSignOut()}

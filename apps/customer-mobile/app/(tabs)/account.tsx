@@ -1193,10 +1193,10 @@ export default function YouAccountScreen() {
 
       <ConfirmDialog
         visible={confirmSignOut}
-        title="Sign out of Dezzlr?"
-        message="You will need to sign back in to view your orders or reserve food."
-        confirmLabel="Sign out"
-        cancelLabel="Stay signed in"
+        title={t(locale, 'signOutTitle')}
+        message={t(locale, 'signOutMessage')}
+        confirmLabel={t(locale, 'signOut')}
+        cancelLabel={t(locale, 'staySignedIn')}
         tone="danger"
         busy={signingOut}
         onConfirm={() => void handleConfirmSignOut()}

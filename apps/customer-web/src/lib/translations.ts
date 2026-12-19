@@ -92,6 +92,9 @@ export const TRANSLATIONS = {
     settingsSubtitle: 'Language, phone verification, and your account',
     deleteMyAccount: 'Delete my account',
     deletingAccount: 'Deleting account...',
+    signOutTitle: 'Sign out of Dezzlr?',
+    signOutMessage: 'You will need to sign in again to place orders or access your pickup QR tickets.',
+    staySignedIn: 'Stay signed in',
     signOut: 'Sign out',
 
     // Pricing Breakdown
@@ -330,6 +333,9 @@ export const TRANSLATIONS = {
     settingsSubtitle: 'भाषा, फ़ोन सत्यापन और आपका खाता',
     deleteMyAccount: 'मेरा खाता हटाएं',
     deletingAccount: 'खाता हटाया जा रहा है...',
+    signOutTitle: 'Dezzlr से लॉग आउट करें?',
+    signOutMessage: 'ऑर्डर करने या पिकअप का QR कोड देखने के लिए आपको फिर से लॉग इन करना होगा।',
+    staySignedIn: 'लॉग इन रहें',
     signOut: 'लॉग आउट',
 
     // Pricing Breakdown

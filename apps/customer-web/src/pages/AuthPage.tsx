@@ -665,10 +665,10 @@ export function AuthPage() {
 
       <ConfirmDialog
         open={confirmSignOut}
-        title="Sign out of Dezzlr?"
-        message="You will need to sign in again to place orders or access your pickup QR tickets."
-        confirmLabel="Sign out"
-        cancelLabel="Stay signed in"
+        title={t(locale, 'signOutTitle')}
+        message={t(locale, 'signOutMessage')}
+        confirmLabel={t(locale, 'signOut')}
+        cancelLabel={t(locale, 'staySignedIn')}
         tone="danger"
         busy={signingOut}
         onConfirm={() => void handleConfirmSignOut()}
