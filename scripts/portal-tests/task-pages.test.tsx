@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { AccountSecurityPage } from '../../apps/customer-web/src/pages/AccountSecurityPage';
 import { StaffManagementPage } from '../../apps/merchant/src/pages/StaffManagementPage';
 import { MerchantAccountSecurityCard } from '../../apps/merchant/src/components/MerchantAccountSecurityCard';
+import { PhoneVerificationGate } from '../../apps/customer-web/src/components/PhoneVerificationGate';
 import { DisputeModal } from '../../apps/customer-web/src/components/DisputeModal';
 import type { CustomerOrder } from '../../apps/customer-web/src/lib/api';
 
@@ -46,4 +47,15 @@ it('labels the dispute form and presents it as a page', () => {
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.getByRole('combobox', { name: /.+/ })).toBeTruthy();
   expect(screen.getByRole('textbox', { name: /.+/ })).toBeTruthy();
+});
+
+it('lets a customer leave verification while waiting for the SMS', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ sent: true, phone: '9999900000' }));
+  const cancel = vi.fn();
+  render(<PhoneVerificationGate initialPhone="9999900000" locale="hi" onCancel={cancel} onVerified={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'OTP भेजें' }));
+  await screen.findByPlaceholderText('6-अंकीय OTP दर्ज करें');
+  fireEvent.click(screen.getByRole('button', { name: 'रद्द करें' }));
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(screen.getByRole('textbox', { name: /OTP/ })).toBeTruthy();
 });

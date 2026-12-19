@@ -16,7 +16,7 @@ vi.mock('react-native', () => ({
   StyleSheet: { create: (styles: unknown) => styles }, useWindowDimensions: () => ({ width: 360 }),
   View: ({ children }: any) => <div>{children}</div>, Text: ({ children }: any) => <span>{children}</span>, Image: () => null, Modal: ({ visible, children }: any) => visible && children,
   Pressable: ({ children, onPress, disabled }: any) => <button onClick={onPress} disabled={disabled}>{children}</button>,
-  ScrollView: ({ children }: any) => children, RefreshControl: () => null, TextInput: () => null,
+  ScrollView: ({ children }: any) => children, RefreshControl: () => null, TextInput: ({ onChangeText, value }: any) => <input value={value} onChange={e => onChangeText(e.target.value)} />,
   FlatList: ({ data, renderItem, ListEmptyComponent }: any) => data?.length
     ? data.map((item: any) => <div key={item.id ?? item.locationId}>{renderItem({ item })}</div>) : ListEmptyComponent,
 }));
@@ -116,4 +116,22 @@ it('offers a retry instead of spinning indefinitely on failed ticket lookup', as
   show(<OrderDetail />);
   expect(await screen.findByText('Retry')).toBeTruthy();
   expect(screen.queryByText('Loading')).toBeNull();
+});
+
+it('allows cancellation while waiting for a mobile OTP and sending to a corrected number', async () => {
+  const { PhoneVerificationGate } = await vi.importActual<typeof import('../../apps/customer-mobile/src/components/PhoneVerificationGate')>(
+    '../../apps/customer-mobile/src/components/PhoneVerificationGate',
+  );
+  const cancel = vi.fn();
+  vi.mocked(mobileFetch).mockResolvedValue({ phone: '9999900000' });
+  show(<PhoneVerificationGate locale="hi" initialPhone="9999900000" onVerified={vi.fn()} onCancel={cancel} />);
+  fireEvent.click(screen.getByText('OTP भेजें'));
+  await screen.findByText('नंबर बदलें');
+  fireEvent.click(screen.getByText('रद्द करें'));
+  expect(cancel).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByText('नंबर बदलें'));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '9999900001' } });
+  fireEvent.click(screen.getByText('OTP भेजें'));
+  expect(mobileFetch).toHaveBeenLastCalledWith('/auth/phone/request-otp',
+    expect.objectContaining({ body: JSON.stringify({ phone: '9999900001' }) }));
 });
