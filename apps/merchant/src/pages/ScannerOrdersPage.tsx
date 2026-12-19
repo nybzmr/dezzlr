@@ -695,7 +695,7 @@ export function ScannerOrdersPage({
 
             {ordersError && (
               <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs font-semibold text-red-800">
-                <span>{ordersError}</span>
+                <span role="alert">{ordersError}</span>
                 <button
                   type="button"
                   onClick={() => void loadOrders()}
@@ -706,7 +706,7 @@ export function ScannerOrdersPage({
               </div>
             )}
 
-            {loadingOrders ? (
+            {ordersError ? null : loadingOrders ? (
               <div className="mt-4 h-48 animate-pulse rounded-xl bg-[#FAF7F2]" />
             ) : orders.length === 0 ? (
               <div className="mt-4 rounded-xl border border-dashed border-[#D8D0C2] bg-[#FAF7F2] p-8 text-center text-xs text-stone-600">

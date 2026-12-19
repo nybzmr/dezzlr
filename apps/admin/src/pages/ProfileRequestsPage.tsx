@@ -52,6 +52,7 @@ export function ProfileRequestsPage({
 }) {
   const [statusFilter, setStatusFilter] = useState<'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL'>('PENDING');
   const [requests, setRequests] = useState<AdminProfileRequestItem[]>([]);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [reviewTarget, setReviewTarget] = useState<{
     item: AdminProfileRequestItem;
@@ -62,6 +63,7 @@ export function ProfileRequestsPage({
 
   const loadRequests = useCallback(async () => {
     setLoading(true);
+    setLoadFailed(false);
     try {
       const qs = statusFilter !== 'ALL' ? `?status=${statusFilter}` : '';
       const rows = await apiFetch<AdminProfileRequestItem[]>(
@@ -77,6 +79,7 @@ export function ProfileRequestsPage({
         if (pendingOnly) onPendingCountChange(pendingOnly.length);
       }
     } catch (e) {
+      setLoadFailed(true);
       onError(
         e instanceof ApiError
           ? e.message
@@ -165,7 +168,9 @@ export function ProfileRequestsPage({
         </div>
       </div>
 
-      {loading && requests.length === 0 ? (
+      {loadFailed ? (
+        <p role="alert" className="rounded-xl bg-red-50 p-4 text-sm text-red-900">Could not load profile requests. Check your connection and select Refresh.</p>
+      ) : loading && requests.length === 0 ? (
         <div className="space-y-3">
           {[1, 2].map((i) => (
             <div key={i} className="h-36 animate-pulse rounded-2xl border border-[#E4DDD0] bg-white" />

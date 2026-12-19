@@ -476,10 +476,9 @@ export function DiscoverPage() {
     const fav = isFavorited(store.locationId);
     const toggling = togglingFavIds.has(store.locationId);
     return (
-      <Link
+      <article
         key={store.locationId}
-        to={`/stores/${store.locationId}${filterSuffix}`}
-        className="group flex flex-col overflow-hidden rounded-3xl border border-[#E6DFD1] bg-white shadow-xs transition hover:-translate-y-0.5 hover:border-[#0B5D3B]/40 hover:shadow-md"
+        className="group relative flex flex-col overflow-hidden rounded-3xl border border-[#E6DFD1] bg-white shadow-xs transition hover:-translate-y-0.5 hover:border-[#0B5D3B]/40 hover:shadow-md"
       >
         <div className="relative h-44 w-full bg-[#EAE4D7]">
           <img
@@ -494,7 +493,7 @@ export function DiscoverPage() {
           <div className="absolute top-3 left-3 flex items-center gap-1.5">
             <span className="rounded-full bg-[#0B5D3B] px-3 py-1 text-[11px] font-extrabold text-white shadow-xs">
               {store.activeListingCount}{' '}
-              {store.activeListingCount === 1 ? 'listing available' : 'listings available'}
+              {locale === 'hi' ? 'उपलब्ध आइटम' : store.activeListingCount === 1 ? 'listing available' : 'listings available'}
             </span>
           </div>
 
@@ -502,10 +501,12 @@ export function DiscoverPage() {
             type="button"
             disabled={toggling}
             aria-label={
-              fav ? 'Stop notifications from this store' : 'Notify me when this store lists'
+              locale === 'hi'
+                ? `${store.businessName} के अलर्ट ${fav ? 'बंद' : 'चालू'} करें`
+                : fav ? `Stop notifications from ${store.businessName}` : `Notify me about ${store.businessName}`
             }
             onClick={(e) => void handleToggleFavorite(e, store.locationId, store.businessName)}
-            className={`absolute top-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full shadow-sm transition disabled:opacity-75 ${
+            className={`absolute top-2.5 right-2.5 z-10 flex h-10 w-10 items-center justify-center rounded-full shadow-sm transition disabled:opacity-75 ${
               fav
                 ? 'bg-[#F3C64F] text-[#18221D]'
                 : 'bg-white/95 text-[#18221D] hover:bg-white'
@@ -548,7 +549,10 @@ export function DiscoverPage() {
             </div>
 
             <h3 className="mt-1 line-clamp-1 text-base font-extrabold text-[#18221D]">
-              {store.businessName}
+              <Link to={`/stores/${store.locationId}${filterSuffix}`}
+                className="after:absolute after:inset-0 after:rounded-3xl focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-[#0B5D3B]">
+                {store.businessName}
+              </Link>
             </h3>
 
             <p className="mt-0.5 flex items-center gap-1 text-xs font-medium text-[#5E6B63]">
@@ -579,7 +583,7 @@ export function DiscoverPage() {
             </span>
           </div>
         </div>
-      </Link>
+      </article>
     );
   };
 
@@ -701,7 +705,7 @@ export function DiscoverPage() {
       </section>
 
       {error && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-red-200 bg-red-50 p-4 text-xs font-semibold text-red-900">
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-red-200 bg-red-50 p-4 text-xs font-semibold text-red-900">
           <span>{error}</span>
           <button
             type="button"
@@ -714,7 +718,7 @@ export function DiscoverPage() {
       )}
 
       {/* Compact Favorite Stores Quick-Access Strip (avoids duplicating full store cards above feed) */}
-      {!loading && favoriteStores.length > 0 && viewMode === 'list' && (
+      {!loading && !error && favoriteStores.length > 0 && viewMode === 'list' && (
         <section className="space-y-2">
           <h2 className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-[#0B5D3B]">
             <BellRing className="h-3.5 w-3.5" />
@@ -750,8 +754,8 @@ export function DiscoverPage() {
       )}
 
       {/* Main Discovery Feed */}
-      {loading ? (
-        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+      {error ? null : loading ? (
+        <div role="status" aria-label={locale === 'hi' ? 'दुकानें लोड हो रही हैं' : 'Loading shops'} className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
           {[1, 2, 3].map((i) => (
             <div
               key={i}

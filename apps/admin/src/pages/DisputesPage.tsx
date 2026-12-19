@@ -154,6 +154,7 @@ export function DisputesPage({
 }) {
   const [disputes, setDisputes] = useState<AdminDisputeItem[]>([]);
   const [filter, setFilter] = useState<DisputeFilter>('ALL');
+  const [loadFailed, setLoadFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [pendingAction, setPendingAction] = useState<{
     dispute: AdminDisputeItem;
@@ -166,6 +167,7 @@ export function DisputesPage({
   const loadDisputes = useCallback(
     async (activeFilter = filter) => {
       setLoading(true);
+      setLoadFailed(false);
       onError('');
       try {
         const qs = activeFilter === 'ALL' ? '' : `?status=${activeFilter}`;
@@ -179,6 +181,7 @@ export function DisputesPage({
           );
         }
       } catch (e) {
+        setLoadFailed(true);
         onError(e instanceof ApiError ? e.message : 'Failed to load disputes');
       } finally {
         setLoading(false);
@@ -393,7 +396,9 @@ export function DisputesPage({
         </div>
       </div>
 
-      {loading && disputes.length === 0 ? (
+      {loadFailed ? (
+        <p role="alert" className="rounded-xl bg-red-50 p-4 text-sm text-red-900">Could not load disputes. Check your connection and select Refresh.</p>
+      ) : loading && disputes.length === 0 ? (
         <div className="space-y-3">
           {[1, 2].map((i) => (
             <div key={i} className="h-40 animate-pulse rounded-2xl border border-[#E4DDD0] bg-white" />
