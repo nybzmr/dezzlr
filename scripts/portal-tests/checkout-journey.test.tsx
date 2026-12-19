@@ -63,3 +63,36 @@ it('flags incompatible pickup times before attempting a reservation', () => {
     expect((screen.getByRole('button', { name: /Confirm & Pay/ }) as HTMLButtonElement).disabled).toBe(true);
   } finally { basket.cart.items.pop(); }
 });
+
+it.each([
+  ['en', 'PAUSED', 4, 'Currently unavailable'],
+  ['hi', 'PAUSED', 4, 'अभी उपलब्ध नहीं है'],
+  ['hi', 'ACTIVE', 0, 'बिक गया'],
+] as const)('explains unavailable stock in %s (%s, %i)', async (locale, status, availableQty, label) => {
+  basket.locale = locale;
+  try {
+    vi.mocked(apiFetch).mockResolvedValue({
+      ...item, merchant: { businessName: 'Bakery' }, location: { distanceMeters: 100 },
+      reviews: [], allergens: [], dietaryTags: [], category: 'BAKERY', dietaryType: 'VEG',
+      status, availableQty, feeRule, bestBefore: pickupEnd, preparedAt: pickupStart,
+      discountedPricePaise: 15000, originalPricePaise: 25000,
+    });
+    render(<MemoryRouter initialEntries={['/box']}><Routes>
+      <Route path="/:id" element={<ProductDetailPage />} />
+    </Routes></MemoryRouter>);
+    expect(await screen.findByText(label)).toBeTruthy();
+    expect(screen.queryByText(/4 available/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Add to Basket|टोकरी में डालें/ })).toBeNull();
+  } finally { basket.locale = 'en'; }
+});
+
+it('keeps the Hindi quantity controls and clear-basket confirmation in Hindi', () => {
+  basket.locale = 'hi';
+  try {
+    render(<MemoryRouter><CheckoutPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'टोकरी खाली करें' }));
+    fireEvent.click(screen.getByRole('button', { name: 'सामान रखें' }));
+    expect(basket.clearCart).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Lunch box की मात्रा बढ़ाएँ' })).toBeTruthy();
+  } finally { basket.locale = 'en'; }
+});

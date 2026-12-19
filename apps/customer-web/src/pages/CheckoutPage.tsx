@@ -127,7 +127,7 @@ export function CheckoutPage() {
           {hi ? 'आपकी टोकरी खाली है' : 'Your basket is empty'}
         </h1>
         <p className="mt-1 text-xs text-stone-500">
-          Browse nearby bakeries and shops to select items for today’s pickup slots.
+          {hi ? 'आसपास की दुकानों से पिकअप के लिए सामान चुनें।' : 'Browse nearby shops and choose items for pickup.'}
         </p>
         <Link
           to="/"
@@ -163,7 +163,7 @@ export function CheckoutPage() {
           to={`/stores/${cart.locationId}`}
           className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0B5D3B] hover:underline"
         >
-          <ArrowLeft className="h-3.5 w-3.5 shrink-0" /> Add more from {cart.businessName}
+          <ArrowLeft className="h-3.5 w-3.5 shrink-0" /> {hi ? `${cart.businessName} से और जोड़ें` : `Add more from ${cart.businessName}`}
         </Link>
         <button
           type="button"
@@ -248,7 +248,7 @@ export function CheckoutPage() {
                         <button
                           type="button"
                           disabled={reserving}
-                          aria-label={`Remove one ${item.title}`}
+                          aria-label={hi ? `${item.title} की मात्रा घटाएँ` : `Remove one ${item.title}`}
                           onClick={() =>
                             updateCartQty(item.listingId, item.quantity - 1)
                           }
@@ -262,7 +262,7 @@ export function CheckoutPage() {
                         <button
                           type="button"
                           disabled={reserving || item.quantity >= maxQty}
-                          aria-label={`Add one ${item.title}`}
+                          aria-label={hi ? `${item.title} की मात्रा बढ़ाएँ` : `Add one ${item.title}`}
                           onClick={() =>
                             updateCartQty(item.listingId, item.quantity + 1)
                           }
@@ -283,7 +283,7 @@ export function CheckoutPage() {
           </div>
 
           <CollapsibleSection
-            title="Cancellation, No-Show & Fee Policy"
+            title={hi ? 'रद्द करने, पिकअप छूटने और शुल्क की नीति' : 'Cancellation, No-Show & Fee Policy'}
             defaultOpen={false}
           >
             <PolicyNotice locale={locale} publicConfig={publicConfig} />
@@ -333,14 +333,12 @@ export function CheckoutPage() {
         </div>
       </div>
 
-
-
       <ConfirmDialog
         open={confirmClearOpen}
-        title="Clear your basket?"
-        message={`Remove all items from ${cart.businessName} before checking out?`}
-        confirmLabel="Clear Basket"
-        cancelLabel="Keep Items"
+        title={hi ? 'टोकरी खाली करें?' : 'Clear your basket?'}
+        message={hi ? `${cart.businessName} का सारा सामान टोकरी से हटाएँ?` : `Remove all items from ${cart.businessName} before checking out?`}
+        confirmLabel={hi ? 'सारा सामान हटाएँ' : 'Clear Basket'}
+        cancelLabel={hi ? 'सामान रखें' : 'Keep Items'}
         tone="danger"
         onConfirm={() => {
           setConfirmClearOpen(false);
