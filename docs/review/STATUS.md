@@ -1,8 +1,24 @@
-# Phase 3 complete · awaiting approval for Phase 4
+# Phase 4 complete · awaiting approval for Phase 5
 
-17 December 2026 · hardening. Work started at f7e6a00. Leave the untracked DEZZLR_CODEX_PROMPT.md in place. Read [FINDINGS](FINDINGS.md), [MAP](MAP.md), [ROUTES](ROUTES.md) and [settlement rules](../PRICING_AND_SETTLEMENT.md). Phase 0 results are in [BASELINE](BASELINE.md).
+19 December 2026 · hardening. Work started at f7e6a00. Leave the untracked DEZZLR_CODEX_PROMPT.md in place. Read [FINDINGS](FINDINGS.md), [MAP](MAP.md), [ROUTES](ROUTES.md) and [settlement rules](../PRICING_AND_SETTLEMENT.md). Phase 0 results are in [BASELINE](BASELINE.md).
 
-## Owner decisions and completed work
+## Phase 4 handoff · 19 December 2026
+
+Read [journey evidence and limits](PHASE4.md) and findings 43–51. The owner confirmed that pickup windows run from 15 minutes to 12 hours in 15-minute increments and lock for confirmed orders. No pricing, settlement, database schema or provider settings changed.
+
+- 8415828 and 8c07758 share the discovery contract, expose fees before checkout, preserve filters through shop selection, add Expo shop catalogues, check pickup overlap and require review of changed reservations. Web keeps a multi-item basket. Expo retains single-item quantity review.
+- e0b14d6, 94e9307, f21efc7 and 78529f6 cover page layouts, SMS-only prompts, keyboard navigation, relist recovery and load failures. 238bfb7 corrects payment feedback and retry behavior. b3dd3c4, 5a9bfb7, 07f9aeb, 3b0cd5a and b744e58 cover stock states, account confirmations, OTP recovery and Hindi copy.
+- Headless Chrome exercised the customer, merchant, counter staff and admin portals. Walked signup, simulated payment failure and retry, pickup, replay rejection, missing food and closed-shop refunds, plus relisting. See PHASE4 for amounts and the distinction between browser walks and API or component checks.
+- Node 26.4.0 and npm 12.0.2 in a separate export without the checkout's .env. Installed 1,170 packages with `npm ci --offline --ignore-scripts --no-audit`. Compared 62 changed files under apps, packages and scripts through b744e58 to the export with cmp. No differences.
+- `npm run build`, `npm run typecheck` and `npm run test:unit` exited 0. Passed 25 shared, 89 API, 17 web and 57 portal tests, 188 total. Vite warned on customer web 687.05 kB, merchant 800.68 kB and admin 507.15 kB main JS bundles.
+- `npm run db:reset:dev` seeded the isolated dezzlr_test database for walkthroughs. After stopping the test servers, `npm run test:integration -w @dezzlr/api` passed 58/58 in 18.69 s with simulated payments on MySQL 8.4.13, loopback port 65352. Subsequent changes only touched clients, portal tests and documentation. Stopped the disposable container. Never point this suite at the development database. It truncates data. The existing development database and .env were left alone.
+- Offline `npm run export:android -w @dezzlr/customer-mobile` and `npm run export:ios -w @dezzlr/customer-mobile` with two workers and separate temporary output directories both exited 0, 4.9 MB each.
+
+## Pending and open questions
+
+Wait for explicit owner approval before Phase 5. No open Phase 4 product decision. Next work is permanent browser E2E coverage, critical flow and P0/P1 integration coverage, concurrency races and measured coverage gaps. The temporary Chrome walks covered core flows, with navigation checks on secondary screens. Repeat on native devices, with screen readers and provider test environments. Some English-only text remains outside the translated flows. The three large bundles, migration restart risk, earlier security follow-ups and operations work remain open. No deployment or launch sign-off.
+
+## Phase 3 · owner decisions and completed work
 
 - No cancellation after payment. Only an unpaid hold can be released. Customer web, Expo, hosted checkout and terms reflect the rule. Merchant cancellation or inability to fulfil means a full refund including the platform fee. Missed pickup after grace pays the merchant through the normal hold. The merchant history is read-only. Customer-favour disputes include the entire charge. Other manual administrative accounting actions remain separate. See ae5aa1b, 7c9b2e9, f8025a8 and 71df733.
 - Keep conditional recovery after expiry only while all items are available, valid and within the booked pickup. Unfulfillable authorizations stay uncaptured. Refund unfulfillable captures and extra charges in full. Repeat delivery of the original capture cannot generate a refund. See 17cf5ea, e3aecad, d1d2893 and 5ebfff0. The previous cutoff and database upgrade review decisions were superseded. The owner confirmed there are only development fixtures. There is no legacy settlement workflow.
@@ -27,11 +43,11 @@ Used Node 26.4.0, npm 12.0.2 and a Git export without the local .env. Installed 
 - Reran `npm run build`, `npm run typecheck` and `npm run test:unit` in the isolated export. All passed with 25 shared, 89 API, 13 web and 18 portal tests, 145 total. All three Vite builds still report chunks above 500 kB. Shared and portal tests also passed with TZ=America/Los_Angeles. Both offline Expo exports succeeded at 4.9 MB each. Compared all changed application, package and test files since 0c7d9a7 against the tested export with cmp. No differences.
 - An integration run started before the shared type build finished and failed to compile. After building shared, the final `npm run test:integration -w @dezzlr/api` passed 58/58 in 22.617 s on disposable loopback MySQL 8.4.13 port 63675. Simulated payments only. SQL found 23 migrations, 92 orders, 73 settled attempts, zero duplicate settlements, negative stock rows, payment mismatches, invalid dispute outcomes or payout amount mismatches. Every one of 55 settled outcomes had zero paise error. Extra captures returned separately totalled 63,200 paise. Stopped the temporary container. The previously rebuilt development database was untouched during this continuation.
 
-## Next decision and residual risks
+## Phase 3 residual risks
 
-Phase 3 is complete. Wait for explicit approval to start Phase 4. No open product question. The recurring payment sweep covers the last 24 hours with a process-local cursor that resets on restart. Provider outages beyond that window need separate reconciliation. External push delivery can repeat after an interrupted send. Live provider and device behaviour, bank transfers and production capacity remain unverified.
+The recurring payment sweep covers the last 24 hours with a process-local cursor that resets on restart. Provider outages beyond that window need separate reconciliation. External push delivery can repeat after an interrupted send. Live provider and device behaviour, bank transfers and production capacity remain unverified.
 
-The owner explicitly carried remaining Phase 2 work as known risks. Full per-record checks, independent dependency review, file validation, signed-in checkout and email prompts remain open. Temporary overrides, unexplained earlier worker warning, live integrations and device validation are still tracked. No production deployment or launch sign-off.
+The owner explicitly carried remaining Phase 2 work as known risks. Full per-record checks, independent dependency review and file validation remain open. Phase 4 subsequently exercised signed-in checkout locally and addressed disabled email prompts in finding 05. Temporary overrides, unexplained earlier worker warning, live integrations and device validation are still tracked. No production deployment or launch sign-off.
 
 
 ## Phase 2 scope and decisions
