@@ -41,7 +41,7 @@ jobs:
           cache: 'npm'
 
       - name: Scan checked-out source for secrets
-        run: docker run --rm -v "$PWD:/src:ro" zricethezav/gitleaks:v8.24.2 dir /src --redact --no-banner
+        run: docker run --rm -v "$PWD:/src:ro" zricethezav/gitleaks:v8.24.2 dir /src --config /src/.gitleaks.toml --redact --no-banner
 
       - name: Install dependencies
         run: npm ci
