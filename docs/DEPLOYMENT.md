@@ -2,7 +2,7 @@
 
 ## DNS plan for dezzlr.com
 
-Proposed records only. Inventory existing DNS and services first. Leave occupied names and mail records untouched until an approved cutover. Use DNS-only A records with TTL 300 seconds initially. Each column targets its own host's reserved public IPv4 address.
+Proposed records only. Inventory existing DNS and services first. Leave occupied names and mail records untouched until an approved cutover. Use DNS-only A records with TTL 300 seconds initially. Use the production VM's reserved IPv4 address and the [temporary staging VM's current address](OPERATIONS.md#disposable-staging). Remove staging records before releasing its IP.
 
 | Caddy setting | Production record | Staging record |
 |---|---|---|
@@ -11,15 +11,24 @@ Proposed records only. Inventory existing DNS and services first. Leave occupied
 | ADMIN_DOMAIN | admin | staging-admin |
 | API_DOMAIN | api | staging-api |
 
-Add AAAA only for working public IPv6 on the same host. No wildcard, www, separate checkout, assets, database or monitoring record is needed. Verify grievance@dezzlr.com separately with the mail operator. The app stack does not provision a mailbox.
+Add AAAA only for working public IPv6 on the same host. No wildcard, www, separate checkout, assets, database or monitoring record is needed. Mail needs separate configuration below.
 
 Use [production](../deploy/production.env.example) or [staging](../deploy/staging.env.example) on **separate hosts**, with isolated secrets, data, provider accounts and backups. For staging substitute .env.staging throughout and use Expo preview, test credentials and restricted egress. Production-mode Compose selects real provider adapters even on staging. Never run it with live credentials for a rehearsal. For fully local checks use the disposable test below.
 
 Caddy takes the four names directly from Compose. Each portal uses its own /api/v1 proxy. Allow just that environment's three web origins. Keep Secure, HttpOnly refresh cookies host-only (omit Domain). All eight names share a browser site, so retain explicit Origin checks. Expo uses the API host directly. Use the same environment's API host for the payment webhook. See [operations](OPERATIONS.md) for recovery and releases.
 
+## Support mailbox prerequisite
+
+**Blocked on 20 December 2026.** The only customer-facing address changed to the new domain is `grievance@dezzlr.com`. The other addresses in unit tests, including no-reply, do not require mailboxes. Public MX and NS checks returned NXDOMAIN and the .com registry lookup returned HTTP 404. [SMTP delivery cannot proceed for a nonexistent domain](https://www.rfc-editor.org/rfc/rfc5321.html#section-5.1). No test message was sent. Recheck before launch.
+
+1. Verify the exact domain spelling, registration status, renewal and authoritative nameserver delegation with the registrar. Repeat `dig dezzlr.com NS` and [registry lookup](https://rdap.verisign.com/com/v1/domain/dezzlr.com). Resolve any registrar hold or missing delegation before relying on web or mail DNS.
+2. Choose an inbound mail provider. Verify domain ownership using its TXT value and publish its exact MX priorities and targets at the apex, preserving any active mail service during transition. Do not point mail at Caddy. Create grievance as a monitored mailbox or a forwarding alias with a verified destination. Configure a working reply identity and the provider's SPF, DKIM and DMARC settings for outbound replies.
+3. Check `dig dezzlr.com MX`. From an unrelated external account send a unique test, confirm receipt in the intended inbox and verify a reply arrives. MX records alone do not prove mailbox delivery.
+4. After successful delivery, set **Admin → Settings → Grievance Officer Email**. Migration 002 and the API fallback use `grievance@dezzlr.local`. This placeholder overrides the clients' .com fallback. Verify `grievanceOfficer.email` in `/api/v1/config/public` and check web and mobile Help. Do this separately per environment. Outbound OTP configuration does not create an inbox.
+
 ## Clean installation
 
-Use one host with Docker Engine and Docker Compose v2.24.4+ or newer. The image builds install their own dependencies. One API runs the jobs and migrations. MySQL 8.4 and the API have no published ports. Caddy serves three separate web origins and an API hostname for Expo and webhooks.
+Use the [Mumbai pilot plan](OPERATIONS.md#mumbai-pilot) with DB_HOST=mysql, DB_PORT=3306 and DB_SSL_MODE=disabled for the internal database. Follow the [migration checklist](OPERATIONS.md#managed-mysql-cutover-checklist) before changing hosts. Install Docker Engine and Docker Compose v2.24.4+ or newer. The image builds install their own dependencies. One API runs the jobs and migrations. MySQL 8.4 and the API have no published ports. Caddy serves three separate web origins and an API hostname for Expo and webhooks.
 
 1. Point four distinct DNS names at the host. Open inbound TCP 80 and 443 for [Caddy automatic HTTPS](https://caddyserver.com/docs/automatic-https). Use bare hostnames in the domain fields. Set CORS_ORIGINS to the three exact HTTPS web origins without trailing slashes.
 2. From the repository root, prepare a **new** file with `umask 077 && cp -n deploy/production.env.example .env.production`. Fill it from a secret manager. Use distinct random values as indicated. Keep an independent protected copy of PAYOUT_DATA_KEY. Losing it prevents decryption of bank details. Avoid conflicting exported shell variables, which take precedence over the file. Never print rendered Compose configuration with real values.
