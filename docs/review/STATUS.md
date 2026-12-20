@@ -1,6 +1,13 @@
-# Phase 4 complete · awaiting approval for Phase 5
+# Phase 5 complete · awaiting approval for Phase 6
 
-19 December 2026 · hardening. Work started at f7e6a00. Leave the untracked DEZZLR_CODEX_PROMPT.md in place. Read [FINDINGS](FINDINGS.md), [MAP](MAP.md), [ROUTES](ROUTES.md) and [settlement rules](../PRICING_AND_SETTLEMENT.md). Phase 0 results are in [BASELINE](BASELINE.md).
+20 December 2026 · hardening. Leave the untracked DEZZLR_CODEX_PROMPT.md in place. Read [Phase 5 results and reproduction](PHASE5.md), [findings](FINDINGS.md), [map](MAP.md), [routes](ROUTES.md) and [settlement rules](../PRICING_AND_SETTLEMENT.md).
+
+## Phase 5 handoff
+
+- c202d30 reproduced finding 52. 0c06af4 applies the approved conditional stock recovery rule when a hold expires during capture. The available and rival-buyer paths both passed. No policy, schema, deployment or provider configuration change.
+- c5617f3 and fda9724 cover payout account isolation, ledger access and the Expo listing contract. 36a015b and 45d849e add disposable MySQL, API coverage and a four-session Chrome journey through refund.
+- Clean export checks passed. Build, typecheck, 188 unit and portal tests, 62/62 standalone integration tests in 25.522 s, combined API coverage 151/151, all four browser checkpoints, Compose boot 5/5 and both offline Expo exports. Combined API line coverage across the four requested modules was 90.45% and branch coverage 70%. See PHASE5 for uncovered paths. Run the root coverage and E2E commands after building. The standalone integration command truncates tables.
+- Pending owner approval for Phase 6 operations. First compare low-cost hosting options and obtain the owner's choice. No open Phase 5 product decision. Keep migration restart risk, per-record authorization gaps, independent dependency and file review, provider and device tests, backup restoration, CI checks and bundle size warnings tracked. Replace legacy benchmarks in Phase 7. No launch sign-off.
 
 ## Phase 4 handoff · 19 December 2026
 
@@ -16,7 +23,7 @@ Read [journey evidence and limits](PHASE4.md) and findings 43–51. The owner co
 
 ## Pending and open questions
 
-Wait for explicit owner approval before Phase 5. No open Phase 4 product decision. Next work is permanent browser E2E coverage, critical flow and P0/P1 integration coverage, concurrency races and measured coverage gaps. The temporary Chrome walks covered core flows, with navigation checks on secondary screens. Repeat on native devices, with screen readers and provider test environments. Some English-only text remains outside the translated flows. The three large bundles, migration restart risk, earlier security follow-ups and operations work remain open. No deployment or launch sign-off.
+Phase 5 was authorized and completed on 20 December. No open Phase 4 product decision. The temporary Chrome walks covered core flows, with navigation checks on secondary screens. Repeat on native devices, with screen readers and provider test environments. Some English-only text remains outside the translated flows. The three large bundles, migration restart risk, earlier security follow-ups and operations work remain open. No deployment or launch sign-off.
 
 ## Phase 3 · owner decisions and completed work
 

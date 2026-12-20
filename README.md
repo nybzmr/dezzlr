@@ -75,19 +75,18 @@ npm run dev:customer-mobile
 ## Testing & Build Verification
 
 ```bash
-# Build shared package and verify TypeScript across all workspaces
-npm run build:shared && npm run typecheck
-
-# Run unit suites (shared domain, API services, customer-web components)
+npm run build
+npm run typecheck
 npm run test:unit
 
-# Start local MySQL and run end-to-end integration tests
-npm run db:start
-npm run test:integration
-
-# Run production builds
-npm run build
+# Each command starts and removes its own MySQL 8.4 container using Docker.
+npm run test:coverage
+npm run test:e2e
 ```
+
+The browser suite needs Chrome or a Chromium executable specified by `CHROME_PATH` and free loopback ports 5173–5175. Run the build first. See [Phase 5 test evidence](docs/review/PHASE5.md) for scope and limitations.
+
+**Database warning** — The standalone `npm run test:integration` truncates tables in `dezzlr_test` on the configured host. Use `bash scripts/test-mysql.sh npm run test:integration` for an isolated run.
 
 ---
 

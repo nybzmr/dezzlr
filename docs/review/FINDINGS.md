@@ -90,6 +90,10 @@ Findings 43–51 use 2b14775 for line references. See the [journey checks](PHASE
 
 **46 · False empty queues fixed in 78529f6 and 8c07758.** Reject the first request in queues and mobile-shop. apps/admin/src/pages/{DisputesPage.tsx:180,299,ProfileRequestsPage.tsx:79,168}, apps/merchant/src/pages/{ScannerOrdersPage.tsx:696–715,ListingsPage.tsx:311,434}, apps/customer-web/src/pages/{DiscoverPage.tsx:686,735,OrdersPage.tsx:599} and apps/customer-mobile/app/{(tabs)/orders.tsx:46,250,orders/[id].tsx:362}. Pending cases or pickups could appear absent and ticket errors could leave a spinner. Retry paths distinguish request failures from genuine empty queues.
 
+### Phase 5 · resolved P1 finding
+
+**52 · Expiry during payment capture could reverse a fulfilable sale.** At c202d30, apps/api/src/modules/payments/payments.service.ts:1361–1376 checked held stock after capture but sent an order that expired during the gateway call straight to refund. In a disposable environment with shared built, run `bash scripts/test-mysql.sh npm run test:integration -w @dezzlr/api -- -t "expires during capture"` using the [Phase 5 runner](../../scripts/test-mysql.sh). The test expires the last unit during capture. With no rival the order became REFUND_REQUIRED with no pickup code despite still-valid stock. A customer who paid would lose the pickup. The rival case correctly refunded the charge. 0c06af4 shares the locked recovery path between preflight and final confirmation, including stock, expiry counter and order history. Both cases passed. See [Phase 5](PHASE5.md).
+
 ## P2
 
 **47 · Shop discovery and filters fixed in 8c07758.** apps/customer-mobile/app/(tabs)/index.tsx:109–132,184 and src/modules/discovery/discovery.service.ts:145,394. Open Tonight, filter by price and time and enter a shop. Expo showed individual items, checked food price before fees and used the device timezone. A ₹199 item plus fees could pass a ₹200 filter. Repeat mobile-shop and case 20 for shop navigation and all-in price filtering. End times use IST.
