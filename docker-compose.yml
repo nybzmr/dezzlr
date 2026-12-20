@@ -36,8 +36,9 @@ services:
       TRUST_PROXY: "true"
       COOKIE_SECURE: "true"
       CORS_ORIGINS: ${CORS_ORIGINS:?Set explicit HTTPS CORS_ORIGINS}
-      DB_HOST: mysql
-      DB_PORT: 3306
+      DB_HOST: ${DB_HOST:-mysql}
+      DB_PORT: ${DB_PORT:-3306}
+      DB_SSL_MODE: ${DB_SSL_MODE:-disabled}
       DB_USER: ${DB_USER:-dezzlr}
       DB_PASSWORD: ${DB_PASSWORD:?Set strong DB_PASSWORD}
       DB_NAME: ${DB_NAME:-dezzlr}

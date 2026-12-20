@@ -37,6 +37,18 @@ test('Compose passes production validation and forwards optional keys', () => {
   for (const key of ['OTP_HMAC_SECRET', 'METRICS_TOKEN', 'SMS_ALERT_WEBHOOK_URL']) assert.equal(config[key], env[key]);
 });
 
+test('local defaults and explicit managed connection settings reach the API', () => {
+  assert.equal(services.api.environment.DB_HOST, 'mysql');
+  const override = { DB_HOST: 'managed.example.invalid', DB_PORT: '3308', DB_SSL_MODE: 'required' };
+  Object.assign(env, override);
+  try {
+    const remote = JSON.parse(compose('config', '--format', 'json')).services.api.environment;
+    for (const [key, value] of Object.entries(override)) assert.equal(remote[key], value);
+  } finally {
+    for (const key of Object.keys(override)) delete env[key];
+  }
+});
+
 test('missing production credentials prevent startup', () => {
   for (const key of ['CHECKOUT_TOKEN_SECRET', 'PAYOUT_DATA_KEY', 'SMS_AUTH_KEY',
     'SMS_TEMPLATE_ID', 'SMS_SENDER_ID']) {

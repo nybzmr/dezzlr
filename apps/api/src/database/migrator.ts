@@ -1,3 +1,4 @@
+import { databaseTls } from './database-tls';
 import fs from 'node:fs';
 import path from 'node:path';
 import mysql, { RowDataPacket } from 'mysql2/promise';
@@ -13,6 +14,7 @@ export async function runMigrations(
     user: config.DB_USER,
     password: config.DB_PASSWORD,
     database: config.DB_NAME,
+    ssl: databaseTls(config.DB_SSL_MODE),
     multipleStatements: true,
     timezone: 'Z',
     allowPublicKeyRetrieval: true,

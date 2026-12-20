@@ -1,3 +1,4 @@
+import { databaseTls } from './database-tls';
 import crypto from 'node:crypto';
 import mysql, { Connection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
@@ -152,12 +153,7 @@ async function main(): Promise<void> {
     database: dbCfg.DB_NAME,
     timezone: 'Z',
     allowPublicKeyRetrieval: true,
-    ssl:
-      dbCfg.DB_SSL_MODE === 'required'
-        ? { rejectUnauthorized: true }
-        : dbCfg.DB_SSL_MODE === 'preferred'
-          ? { rejectUnauthorized: false }
-          : undefined,
+    ssl: databaseTls(dbCfg.DB_SSL_MODE),
   });
 
   try {
