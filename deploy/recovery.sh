@@ -10,6 +10,13 @@ case "${RESTIC_REPOSITORY:?}" in
          mounts=(-v "$COMPOSE_PROJECT_NAME-repo:/repo") ;;
   *) echo 'Expected remote S3 HTTPS repository' >&2; exit 2 ;;
 esac
+# Never back up or restore a local sidecar for an externally hosted API.
+docker compose config --format json | node -e '
+  const db = JSON.parse(require("fs").readFileSync(0, "utf8")).services.api.environment;
+  if (db.DB_HOST !== "mysql" || Number(db.DB_PORT) !== 3306) {
+    console.error("Bundled MySQL recovery only");
+    process.exit(1);
+  }'
 image=restic/restic:0.18.0
 work=$(docker volume create)
 scratch() {
@@ -34,17 +41,53 @@ files() {
 }
 case "${1:-}" in
   init|snapshots|check) restic "$1" ;;
-  backup)
+  hourly|backup)
     running=$(docker compose ps --status running -q api)
     [[ -n $running ]] || exit 1
-    restart=true
-    docker compose stop api
-    database mysqldump --single-transaction --hex-blob --no-tablespaces --set-gtid-purged=OFF | scratch 'cat > /snapshot/db.sql'
+    docker compose exec -T api sh -ec 'test "$DB_HOST" = mysql && test "$DB_PORT" = 3306'
+    if [[ $1 == backup ]]; then
+      restart=true
+      docker compose stop api
+    fi
+    # SOURCE coordinates require privileges unavailable to the application user.
+    docker compose exec -T mysql sh -ec '
+      MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -u root --single-transaction --source-data=2 \
+        --flush-logs --hex-blob --no-tablespaces --set-gtid-purged=OFF "$MYSQL_DATABASE"' |
+      scratch 'cat > /snapshot/db.sql'
+    scratch 'grep "^-- CHANGE REPLICATION SOURCE TO " /snapshot/db.sql > /snapshot/source'
+    database mysql -Nse 'SELECT @@server_uuid, UTC_TIMESTAMP()' | scratch 'cat >> /snapshot/source'
     files tar cf - private-uploads public-media | scratch 'cat > /snapshot/files.tar'
-    docker compose start api
-    restart=false
-    docker compose up --no-recreate --no-deps --wait api
-    restic backup --host "$COMPOSE_PROJECT_NAME" /snapshot
+    if $restart; then
+      docker compose start api
+      restart=false
+      docker compose up --no-recreate --no-deps --wait api
+    fi
+    restic backup --tag full --host "$COMPOSE_PROJECT_NAME" /snapshot
+    ;;
+  binlog)
+    # Rotate before copying. Ignore the final (active) file. Recopy recent
+    # closed logs for overlap across missed ticks and natural rotations.
+    listing=$(docker compose exec -T mysql sh -ec '
+      MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root -Nse "FLUSH BINARY LOGS; SHOW BINARY LOGS"')
+    logs=()
+    while read -r name _; do
+      [[ $name =~ ^binlog\.[0-9]+$ ]] || exit 1
+      logs+=("/var/lib/mysql/$name")
+    done < <(printf '%s\n' "$listing" | sed '$d' | tail -16)
+    [[ ${#logs[@]} -gt 0 ]] || exit 1
+    database mysql -Nse 'SELECT @@server_uuid, UTC_TIMESTAMP()' | scratch 'cat > /snapshot/server'
+    docker run --rm --volumes-from "$(docker compose ps -q mysql):ro" -v "$work:/snapshot" \
+      --entrypoint cp "$image" "${logs[@]}" /snapshot/
+    restic backup --tag binlog --host "$COMPOSE_PROJECT_NAME" /snapshot
+    ;;
+  extract)
+    [[ ! -t 1 ]] || { echo 'Redirect to a protected file' >&2; exit 2; }
+    case "${3:?source, server or binlog filename required}" in
+      source) tag=full ;;
+      server) tag=binlog ;;
+      *) [[ $3 =~ ^binlog\.[0-9]+$ ]] || exit 2; tag=binlog ;;
+    esac
+    restic dump --tag "$tag" "${2:?snapshot ID required}" "/snapshot/$3"
     ;;
   restore)
     running=$(docker compose ps --status running -q api)
@@ -52,10 +95,10 @@ case "${1:-}" in
     tables=$(echo 'SHOW TABLES' | database mysql -N)
     [[ -z $tables ]] || { echo 'Restore requires an empty database' >&2; exit 1; }
     files sh -ec 'test -z "$(ls -A private-uploads)" && test -z "$(ls -A public-media)"'
-    restic restore "${2:?snapshot ID required}" --target / --verify
+    restic restore --tag full "${2:?snapshot ID required}" --target / --verify
     scratch 'test -s /snapshot/db.sql && test -s /snapshot/files.tar'
     scratch 'cat /snapshot/db.sql' | database mysql
     scratch 'cat /snapshot/files.tar' | files tar xf -
     ;;
-  *) echo 'Expected init, backup, snapshots, check or restore ID' >&2; exit 2 ;;
+  *) echo 'Expected init, hourly, binlog, backup, extract ID FILE, snapshots, check or restore ID' >&2; exit 2 ;;
 esac

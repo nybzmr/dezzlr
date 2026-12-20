@@ -95,9 +95,10 @@ if (process.argv.includes('--boot')) {
           env: { ...env, COMPOSE_PROJECT_NAME: project, COMPOSE_ENV_FILES: '/dev/null',
             COMPOSE_FILE: 'docker-compose.yml:deploy/test-compose.yml',
             RESTIC_PASSWORD: env.METRICS_TOKEN, RESTIC_REPOSITORY: '/repo' },
-          encoding: 'utf8', timeout: 120000,
+          timeout: 120000, maxBuffer: 16 * 1024 * 1024,
         });
-        assert.equal(result.status, 0, result.stderr.slice(-1000));
+        assert.equal(result.status, 0, result.stderr.toString().slice(-1000));
+        return result.stdout;
       };
       const probe = spawnSync(process.execPath, ['deploy/watch.mjs', 'check'], {
         env: { ...env, COMPOSE_PROJECT_NAME: project, COMPOSE_ENV_FILES: '/dev/null',
@@ -106,9 +107,36 @@ if (process.argv.includes('--boot')) {
       assert.equal(probe.status, 0, probe.stdout + probe.stderr);
       recovery('init');
       recovery('backup');
+      const started = exec('cat', '/proc/1/stat').split(' ')[21];
+      const apiId = compose('ps', '-q', 'api');
+      recovery('hourly');
+      assert.equal(compose('ps', '-q', 'api'), apiId);
+      assert.equal(exec('cat', '/proc/1/stat').split(' ')[21], started);
+      const sql = command => compose('exec', '-T', 'mysql', 'sh', '-ec',
+        'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" "$MYSQL_DATABASE" -Nse "$1"', 'sh', command);
+      sql('CREATE TABLE replay_probe (id INT PRIMARY KEY); INSERT INTO replay_probe VALUES (42)');
+      recovery('binlog');
+      const source = recovery('extract', 'latest', 'source').toString();
+      const server = recovery('extract', 'latest', 'server').toString().split('\t')[0];
+      assert.match(server, /^[0-9a-f-]{36}$/);
+      assert.ok(source.includes(server));
+      const [, file, position] = source.match(/SOURCE_LOG_FILE='(binlog\.\d+)', SOURCE_LOG_POS=(\d+)/);
+      const bytes = recovery('extract', 'latest', file);
+      assert.equal(bytes.subarray(0, 4).toString('hex'), 'fe62696e');
       compose('down', '--volumes');
       compose('up', '--wait', 'mysql');
       recovery('restore', 'latest');
+      assert.equal(sql("SHOW TABLES LIKE 'replay_probe'"), '');
+      if (process.argv.includes('--replay')) {
+        const decoded = spawnSync('mysqlbinlog', ['--no-defaults', '--start-position=' + position, '-'], { input: bytes });
+        assert.equal(decoded.status, 0, decoded.stderr.toString());
+        const replay = spawnSync('docker', ['compose', '--env-file', '/dev/null', '-p', project,
+          '-f', 'docker-compose.yml', '-f', 'deploy/test-compose.yml', 'exec', '-T', 'mysql',
+          'sh', '-ec', 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root --binary-mode'], { env, input: decoded.stdout });
+        assert.equal(replay.status, 0, replay.stderr.toString());
+        assert.equal(sql('SELECT id FROM replay_probe').trim(), '42');
+        console.log('Replayed post-dump row 42 from encrypted binary log');
+      }
       compose('up', '--wait', 'api');
       assert.equal(exec('sh', '-ec', 'cat "$PRIVATE_UPLOAD_DIR/probe" "$PRIVATE_UPLOAD_DIR/../public-media/probe"'), 'private\npublic\n');
       assert.equal(compose('exec', '-T', 'mysql', 'sh', '-ec',

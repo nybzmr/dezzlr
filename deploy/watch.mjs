@@ -43,6 +43,7 @@ function probe() {
   const services = compose('ps', '--status', 'running', '--services').trim().split('\n');
   if (!services.includes('web')) throw Error('Gateway down');
   compose('exec', '-T', 'api', 'node', '-e',
+    "if(process.env.DB_HOST!=='mysql'||process.env.DB_PORT!=='3306')process.exit(1);" +
     "fetch('http://127.0.0.1:3001/ready',{headers:{'X-Metrics-Token':process.env.METRICS_TOKEN||''}}).then(r=>process.exit(r.ok?0:1))");
   const row = compose('exec', '-T', 'mysql', 'sh', '-ec',
     'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" "$MYSQL_DATABASE" -Nse "$1"',
