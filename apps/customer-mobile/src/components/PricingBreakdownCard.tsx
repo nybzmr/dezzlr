@@ -2,7 +2,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { formatInr, SupportedLocale } from '@dezzlr/shared';
 import { t } from '../i18n/translations';
 
-export type PricingBreakdownMode = 'due' | 'paid' | 'refunded' | 'summary';
+type PricingBreakdownMode = 'due' | 'paid' | 'refunded' | 'summary';
 
 export function PricingBreakdownCard({
   foodSubtotalPaise,

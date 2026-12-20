@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { PoolConnection, RowDataPacket } from 'mysql2/promise';
-import { z } from 'zod';
 import {
   Allergen,
   CreateListingInput,
@@ -67,7 +66,7 @@ function normalizedSetEq(a: string[], b: string[]): boolean {
   return sa.length === sb.length && sa.every((v, idx) => v === sb[idx]);
 }
 
-export function mapProductRow(row: RowDataPacket) {
+function mapProductRow(row: RowDataPacket) {
   return {
     id: String(row.id),
     merchantId: String(row.merchant_id),
@@ -92,7 +91,7 @@ export function mapProductRow(row: RowDataPacket) {
   };
 }
 
-export function mapListingRow(row: RowDataPacket) {
+function mapListingRow(row: RowDataPacket) {
   return {
     id: String(row.id),
     merchantId: String(row.merchant_id),

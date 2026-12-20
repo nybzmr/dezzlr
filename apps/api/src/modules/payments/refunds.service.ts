@@ -12,7 +12,7 @@ import { PayoutsService } from '../payouts/payouts.service';
 import { ReservationsService } from '../reservations/reservations.service';
 import { PAYMENT_GATEWAY, PaymentGateway } from './payment-gateway.interface';
 
-export interface RequestRefundInput {
+interface RequestRefundInput {
   orderId: string;
   kind: RefundKind;
   amountPaise?: number;
@@ -24,7 +24,7 @@ export interface RequestRefundInput {
   keepOrderStatus?: boolean;
 }
 
-export interface RequestedRefundResult {
+interface RequestedRefundResult {
   refundId: string;
   orderId: string;
   paymentAttemptId: string;

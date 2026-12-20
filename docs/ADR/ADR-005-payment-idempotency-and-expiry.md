@@ -1,9 +1,26 @@
-# ADR 005 · Separate event, charge and order identity
+# ADR 005 · Separate event delivery from settlement
+
+**Status** Accepted
+
+**Date reviewed** 2026-12-20
+
+## Context
+
+A checkout callback, a webhook and a reconciliation pass can describe the same charge. Two distinct charges can also refer to one order.
+
+## Options
+
+- Deduplicating by order is simple but hides an extra charge. Event IDs alone miss callbacks and separate events for the same payment.
+- Track event, charge and order identities independently. This adds receipt and reversal records but distinguishes replay from overpayment.
 
 ## Decision
 
-Deduplicate webhook receipts by provider event and enforce one settled attempt per order. [Recheck availability](../../apps/api/src/modules/payments/settlement-stock.ts) after capture. Refund any unusable or distinct extra capture.
+Claim signed events by provider and event ID. Enforce one settled attempt per order even after refund. Record each distinct extra capture separately and request its full reversal.
 
-## Rejected alternatives and trade-offs
+## Consequences
 
-Trusting the browser misses late events. Deduplicating only by order hides extra charges. Automatically confirming after expiry can sell someone else's stock. Conditional recovery adds locking and requires reconciliation.
+A crash after settlement can be reconciled without issuing another ticket. Reconcile outstanding extra charges separately from sale totals. [ADR 010](ADR-010-late-payment.md) covers expired holds.
+
+## Evidence
+
+[Concurrent and delayed payment tests](../../apps/api/test/integration/marketplace.spec.ts).

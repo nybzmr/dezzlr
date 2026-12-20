@@ -1,9 +1,26 @@
-# ADR 006 · Separate inspection from pickup
+# ADR 006 · Verify pickup online and consume once
+
+**Status** Accepted
+
+**Date reviewed** 2026-12-20
+
+## Context
+
+A customer can present the same QR image or manual code at two counters. Staff need to check items before handover.
+
+## Options
+
+- Offline QR signature checks work without connectivity but cannot see another counter's handover or an intervening cancellation.
+- Online inspection and collection require connectivity but allow a fresh check under lock. Consuming at inspection could close the order before food is handed over.
 
 ## Decision
 
-Issue a signed QR and manual fallback after confirmation. [Collection](../../apps/api/src/modules/qr-collection) checks merchant and location scope, time and confirmed state under lock before handover.
+Issue the ticket on confirmation. Separate inspection from collection. Recheck merchant, location, time, credential and confirmed state in the collection transaction.
 
-## Rejected alternatives and trade-offs
+## Consequences
 
-Consuming on inspection could complete a sale before staff check the items. Offline signature verification alone cannot prevent two counters accepting the same credential. The trade-off is dependence on connectivity.
+Both credential paths share one order state. A second collector sees the completed order. Treat a copied credential as sensitive until consumed.
+
+## Evidence
+
+[QR claims test](../../apps/api/test/unit/payments-hold-qr.spec.ts) and [concurrent collection evidence](../review/HISTORY.md#concurrency-and-the-payment-fix).

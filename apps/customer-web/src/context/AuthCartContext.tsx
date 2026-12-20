@@ -19,7 +19,7 @@ import {
   StoredUserProfile,
 } from '../lib/api';
 
-export interface CartItem {
+interface CartItem {
   listingId: string;
   feeRule: PublicConfigResponse['feeRule'];
   title: string;
@@ -36,7 +36,7 @@ export interface CartItem {
   quantity: number;
 }
 
-export interface CartState {
+interface CartState {
   locationId: string;
   locationName: string;
   businessName: string;
@@ -44,7 +44,7 @@ export interface CartState {
   feeRule: PublicConfigResponse['feeRule'];
 }
 
-export interface ActiveLocation {
+interface ActiveLocation {
   id: string;
   labelEn: string;
   labelHi: string;

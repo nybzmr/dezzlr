@@ -1,7 +1,7 @@
 import { SupportedLocale } from '@dezzlr/shared';
 import { t, TranslationKey } from '../lib/translations';
 
-export interface OrderStatusMeta {
+interface OrderStatusMeta {
   status: string;
   label: string;
   badgeClass: string;

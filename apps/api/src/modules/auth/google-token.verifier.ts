@@ -6,7 +6,7 @@ import { sha256Hex } from '../../common/crypto';
 import { AppConfig } from '../../config/env';
 import { APP_CONFIG } from '../../database/database.service';
 
-export interface GoogleVerifiedIdentity {
+interface GoogleVerifiedIdentity {
   sub: string;
   email: string;
   fullName: string;

@@ -18,7 +18,7 @@ import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../auth/auth.types';
 import { MerchantsService } from '../merchants/merchants.service';
 
-export interface CreatePayableInput {
+interface CreatePayableInput {
   orderId: string;
   merchantId: string;
   amountPaise: number;

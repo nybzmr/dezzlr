@@ -183,9 +183,6 @@ export const MERCHANT_PAYMENT_STATUSES = [
 ] as const;
 export type MerchantPaymentStatus = (typeof MERCHANT_PAYMENT_STATUSES)[number];
 
-export const OFFLINE_PAYMENT_METHODS = ['UPI', 'CASH', 'CARD_OTHER'] as const;
-export type OfflinePaymentMethod = (typeof OFFLINE_PAYMENT_METHODS)[number];
-
 export const TAX_MODES = [
   'UNCONFIGURED_PENDING_CA_REVIEW',
   'GST_EXCLUSIVE',

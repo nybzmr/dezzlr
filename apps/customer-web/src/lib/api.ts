@@ -60,7 +60,7 @@ export interface FavoriteCounter {
   favoritedAt: string;
 }
 
-export type { DiscoveryStoreSummary, StorefrontDetailResponse, StorefrontProductItem } from '@dezzlr/shared';
+export type { DiscoveryStoreSummary, StorefrontDetailResponse } from '@dezzlr/shared';
 
 export interface CustomerImpactSummary {
   totalOrdersCount: number;
@@ -219,10 +219,6 @@ const sessionCoordinator = createWebSessionCoordinator<StoredSession>({
 
 export function bindSessionListener(cb: (s: StoredSession | null) => void) {
   sessionCoordinator.bindListener(cb);
-}
-
-export function getMemorySession(): StoredSession | null {
-  return sessionCoordinator.getSession();
 }
 
 export function setMemorySession(session: StoredSession | null): void {

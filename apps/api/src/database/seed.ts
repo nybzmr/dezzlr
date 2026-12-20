@@ -9,7 +9,7 @@ import { AppConfig } from '../config/env';
 import { hashQrToken, signQrToken } from '../modules/qr-collection/qr-token.util';
 import { pointWkt } from './database.service';
 
-export const SEED_IDS = {
+const SEED_IDS = {
   // Users
   adminUser: '00000000-0000-4000-8000-000000000001',
   customerUser: '00000000-0000-4000-8000-000000000002',

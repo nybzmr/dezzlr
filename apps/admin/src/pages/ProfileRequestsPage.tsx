@@ -13,7 +13,7 @@ import {
 import { ActionDialog, CollapsibleSection } from '@dezzlr/shared-ui';
 import { ApiError, apiFetch } from '../lib/api';
 
-export interface AdminProfileRequestItem {
+interface AdminProfileRequestItem {
   id: string;
   merchantId: string;
   businessType?: string;

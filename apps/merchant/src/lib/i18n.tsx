@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState } from 'react';
 
-export type MerchantLocale = 'en' | 'hi';
+type MerchantLocale = 'en' | 'hi';
 
 const STORAGE_KEY = 'dezzlr_merchant_locale';
 
@@ -12,7 +12,7 @@ function readInitialLocale(): MerchantLocale {
   }
 }
 
-export const MERCHANT_TRANSLATIONS = {
+const MERCHANT_TRANSLATIONS = {
   en: {
     // Nav & Shell
     portalSubtitle: 'Partner Operations Portal',
@@ -309,7 +309,7 @@ export const MERCHANT_TRANSLATIONS = {
   },
 } as const;
 
-export type MerchantTranslationKey = keyof (typeof MERCHANT_TRANSLATIONS)['en'];
+type MerchantTranslationKey = keyof (typeof MERCHANT_TRANSLATIONS)['en'];
 
 export function translate(
   locale: MerchantLocale,

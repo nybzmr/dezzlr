@@ -32,7 +32,10 @@
     "test:coverage": "bash scripts/test-mysql.sh npm exec -w @dezzlr/api -- jest --config jest.coverage.config.cjs --runInBand",
     "test:e2e": "bash scripts/test-mysql.sh node scripts/browser.test.mjs",
     "test:bench": "npm run test:bench --workspace=@dezzlr/api",
-    "typecheck": "npm run typecheck --workspace=@dezzlr/shared && npm run typecheck --workspace=@dezzlr/api && npm run typecheck --workspace=@dezzlr/customer-web && npm run typecheck --workspace=@dezzlr/customer-mobile && npm run typecheck --workspace=@dezzlr/merchant && npm run typecheck --workspace=@dezzlr/admin"
+    "typecheck": "npm run typecheck --workspace=@dezzlr/shared && npm run typecheck --workspace=@dezzlr/api && npm run typecheck --workspace=@dezzlr/customer-web && npm run typecheck --workspace=@dezzlr/customer-mobile && npm run typecheck --workspace=@dezzlr/merchant && npm run typecheck --workspace=@dezzlr/admin",
+    "lint": "oxlint apps/*/src apps/customer-mobile/app packages/shared/src deploy scripts",
+    "check:dependencies": "node scripts/check-dependencies.mjs",
+    "check:links": "node scripts/check-doc-links.mjs"
   },
   "overrides": {
     "@expo/fingerprint@0.22.0": {
@@ -43,6 +46,18 @@
     }
   },
   "devDependencies": {
-    "playwright-core": "^1.66.0"
+    "@dezzlr/shared": "*",
+    "@nestjs/core": "^11.0.11",
+    "@tanstack/react-query": "^5.108.4",
+    "@testing-library/react": "^16.3.3",
+    "expo-router": "~58.0.34",
+    "oxlint": "1.30.0",
+    "playwright-core": "^1.66.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-router-dom": "^7.4.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.3",
+    "vitest": "^5.1.2"
   }
 }

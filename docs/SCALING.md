@@ -15,6 +15,8 @@ All rows come from [BENCHMARKS.md](../BENCHMARKS.md). **Local Apple M2, Docker D
 
 The baseline distributed burst at 1,000 buyers on the same local Docker setup included one unexplained HTTP 500. The order-number collision retry addresses a separately reproduced defect. Its effect on that isolated error is unknown.
 
+The table above describes Phase 7. A [later local Docker comparison](../BENCHMARKS.md#phase-8-cleanup-comparison) on the same Apple M2 found 35 search connection resets at 800 clients. A repeat had a webhook HTTP 500 and failed final reconciliation. See [findings 65 and 66](review/FINDINGS.md#workspace-cleanup). The trigger for investigating discrepancies below now applies.
+
 ## When to change the system
 
 The following are **proposed decision triggers**, separate from measured results. Repeat the [isolated workload](../BENCHMARKS.md#repeat-on-an-isolated-staging-vm) on representative hardware and add sustained mixed traffic before sizing. Compare the same dataset, build settings and percentiles after each change.

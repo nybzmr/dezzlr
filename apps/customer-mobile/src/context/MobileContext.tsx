@@ -40,7 +40,7 @@ Notifications.setNotificationHandler({
   }),
 });
 
-export interface ActiveLocation {
+interface ActiveLocation {
   id?: string;
   labelEn: string;
   labelHi: string;

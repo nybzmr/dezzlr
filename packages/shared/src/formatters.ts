@@ -206,7 +206,6 @@ const ORDER_STATUS_LABELS: Record<string, string> = {
   CONFIRMED: 'Confirmed',
   COLLECTED: 'Collected',
   CANCELLED: 'Cancelled by customer',
-  CUSTOMER_CANCELLED: 'Cancelled by customer',
   MERCHANT_CANCELLED: 'Cancelled by partner',
   FOOD_SAFETY_BLOCKED: 'Food safety stop',
   NO_SHOW_FORFEITED: 'Missed pickup · Forfeited',

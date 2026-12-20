@@ -52,9 +52,7 @@ export function EmailVerificationGate({
     try {
       const res = await mobileFetch<RequestEmailOtpResponse>('/auth/email/request-otp', {
         method: 'POST',
-        body: JSON.stringify({
-          ...(allowEmailEdit && email.trim() ? { email: email.trim() } : {}),
-        }),
+        body: JSON.stringify(allowEmailEdit && email.trim() ? { email: email.trim() } : {}),
       });
       setSentEmail(res.email);
       setEmail(res.email);

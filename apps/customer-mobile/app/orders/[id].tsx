@@ -21,7 +21,6 @@ import {
   DisputeKind,
   formatDisputeResolutionLabel,
   formatInr,
-  formatIstDateTime,
   formatIstTime,
   LISTING_TYPE_LABELS,
   ListingType,
@@ -55,10 +54,6 @@ function formatCountdown(remainingSec: number): string {
 
 function formatTimeOnly(iso: string): string {
   return formatIstTime(iso);
-}
-
-function formatDateTime(iso: string): string {
-  return formatIstDateTime(iso);
 }
 
 function getOrderMoney(order: MobileOrderDetail) {

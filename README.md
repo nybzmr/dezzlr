@@ -45,11 +45,15 @@ npm run test:coverage
 npm run test:e2e
 ```
 
-The build covers shared contracts, API and three sites. Type checking includes mobile. The last three commands each use disposable Docker MySQL. **Bare integration tests truncate tables** in the configured test database. Browser checks need Chrome or `CHROME_PATH` and free ports 5173–5175. See [test scope](docs/review/PHASE5.md).
+The build covers shared contracts, API and three sites. Type checking includes mobile. The last three commands each use disposable Docker MySQL. **Bare integration tests truncate tables** in the configured test database. Browser checks need Chrome or `CHROME_PATH` and free ports 5173–5175. See [test scope](docs/review/HISTORY.md#phase-5).
+
+Run `npm run check:dependencies` to catch undeclared imports and `npm run check:links` after staging new documentation. It checks repository links, Markdown headings and source line ranges against tracked files. See [review history](docs/review/HISTORY.md) for earlier environments and [the cleanup review](docs/review/FINDINGS.md#workspace-cleanup) for the unused-code scan.
 
 ## What the benchmark shows
 
 [Local Apple M2, Docker Desktop, staging configuration, simulated Razorpay and console SMS](BENCHMARKS.md). With 50 search clients, store discovery p95 fell from 153.8 to 119.3 ms while p99 rose from 282.2 to 407.8 ms. In the final hot-stock burst, 200 buyers competed for 25 units. Exactly 25 succeeded and 175 got expected conflicts. The waves ran sequentially and excluded public TLS and real providers. Sustained capacity on the intended VM is unknown.
+
+A [later cleanup comparison](BENCHMARKS.md#phase-8-cleanup-comparison) on local Apple M2 Docker passed normal and peak gates. Stress testing exposed search connection resets and a failed webhook with reconciliation exceptions on a repeat. See [open findings](docs/review/FINDINGS.md#workspace-cleanup).
 
 ## Design and operations
 

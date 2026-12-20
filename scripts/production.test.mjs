@@ -30,6 +30,13 @@ function compose(...args) {
 }
 const { services } = JSON.parse(compose('config', '--format', 'json'));
 
+test('API runner installs only production dependencies', () => {
+  const dockerfile = readFileSync('apps/api/Dockerfile', 'utf8');
+  const runner = dockerfile.split(' AS runner')[1];
+  assert.match(runner, /RUN npm ci --omit=dev --omit=optional/);
+  assert.doesNotMatch(runner, /COPY .*--from=builder .*node_modules/);
+});
+
 test('Compose passes production validation and forwards optional keys', () => {
   const config = validateEnvObject(services.api.environment);
   assert.equal(config.EMAIL_PROVIDER, "disabled");
@@ -80,6 +87,17 @@ if (process.argv.includes('--boot')) {
     try {
       compose('up', '--build', '--wait', '--wait-timeout', '120');
       assert.equal(exec('id', '-un').trim(), 'node');
+      exec('node', '-e', `
+        const assert = require('node:assert/strict');
+        const fromApi = require('node:module').createRequire('/app/apps/api/package.json');
+        for (const name of ['jest', 'typescript', '@nestjs/cli', 'tsx']) {
+          assert.throws(() => fromApi.resolve(name), { code: 'MODULE_NOT_FOUND' }, name + ' leaked into the runner');
+        }
+        fetch('http://localhost:3001/health').then(async response => {
+          assert.equal(response.status, 200);
+          assert.equal((await response.json()).status, 'ok');
+        });
+      `);
       exec('sh', '-ec', 'echo private > "$PRIVATE_UPLOAD_DIR/probe"; echo public > "$PRIVATE_UPLOAD_DIR/../public-media/probe"');
       compose('up', '--wait', '--wait-timeout', '90', '--force-recreate', '--no-deps', 'api');
       assert.equal(exec('sh', '-ec', 'cat "$PRIVATE_UPLOAD_DIR/probe" "$PRIVATE_UPLOAD_DIR/../public-media/probe"'), 'private\npublic\n');

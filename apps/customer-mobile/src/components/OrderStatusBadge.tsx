@@ -32,7 +32,7 @@ const KNOWN_STATUSES = new Set([
   'REFUNDED',
 ]);
 
-export function getMobileStatusMeta(status: string, locale: SupportedLocale) {
+function getMobileStatusMeta(status: string, locale: SupportedLocale) {
   const label = KNOWN_STATUSES.has(status) ? t(locale, `status_${status}`) : status;
   const palette = STATUS_COLORS[status] ?? { bg: '#f5f5f4', fg: '#292524' };
   return { label, ...palette };

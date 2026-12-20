@@ -2,7 +2,7 @@
 
 > **WARNING:** Synthetic local development accounts only (`NODE_ENV=development`). Never seed or deploy these credentials into staging or production.
 
-All accounts below are created deterministically by `npm run db:reset:dev` (or `npm run db:seed`) via [`apps/api/src/database/seed.ts`](file:///Users/nayaabzameer/Documents/AntiGravity/dezzlr/apps/api/src/database/seed.ts) and authenticate via the standard `/api/v1/auth/login` flow.
+All accounts below are created deterministically by `npm run db:reset:dev` (or `npm run db:seed`) via [`apps/api/src/database/seed.ts`](apps/api/src/database/seed.ts) and authenticate via the standard `/api/v1/auth/login` flow.
 
 ## Database Reset & Reseed Command
 
@@ -12,7 +12,7 @@ Run from the monorepo root:
 npm run db:reset:dev
 ```
 
-This verifies the configured target is the local development database (`127.0.0.1:3307/dezzlr`, `NODE_ENV=development`), drops & reinitialises all tables by applying all SQL migrations from [`apps/api/migrations/`](file:///Users/nayaabzameer/Documents/AntiGravity/dezzlr/apps/api/migrations/), cleans obsolete dev files inside `apps/api/.dev/{private-uploads,public-media}`, inserts fresh idempotent seed records, and asserts strict financial conservation (`checkPaise === 0`).
+This verifies the configured target is the local development database (`127.0.0.1:3307/dezzlr`, `NODE_ENV=development`), drops & reinitialises all tables by applying all SQL migrations from [`apps/api/migrations/`](apps/api/migrations/), cleans obsolete dev files inside `apps/api/.dev/{private-uploads,public-media}`, inserts fresh idempotent seed records, and asserts strict financial conservation (`checkPaise === 0`).
 
 ---
 

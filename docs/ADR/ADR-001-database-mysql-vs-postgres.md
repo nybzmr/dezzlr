@@ -1,9 +1,26 @@
-# ADR 001 · Keep MySQL as the source of truth
+# ADR 001 · MySQL for stock and money
+
+**Status** Accepted
+
+**Date reviewed** 2026-12-20
+
+## Context
+
+A basket may contain several perishable listings. Availability, order items and expiry work must agree after a crash.
+
+## Options
+
+- InnoDB row locks let one transaction protect all items but buyers queue on a popular listing.
+- PostgreSQL with PostGIS would support more complex geographic queries but requires replacing MySQL-specific SQL, locking and migration tooling.
 
 ## Decision
 
-Use MySQL 8.4 InnoDB in Compose. One transaction can reserve stock, write an order and schedule expiry. The [discovery query](../../apps/api/src/modules/discovery) computes distance per nearby location before joining listings.
+Use MySQL 8.4 in Compose. Lock listings in ID order during reservation and compute discovery distance per nearby location.
 
-## Rejected alternatives and trade-offs
+## Consequences
 
-PostgreSQL with PostGIS would require porting SQL, constraints and migrations. The current pickup radius query gives no reason to incur that cost. Revisit if service areas require more complex spatial operations. Hot listings still serialize writers.
+The catalogue can become stale between browsing and reservation. Check availability again at write time. Revisit the database choice if geographic requirements outgrow radius search.
+
+## Evidence
+
+[Store query and inventory races on local Docker](../../BENCHMARKS.md#what-limited-the-local-run).

@@ -1,6 +1,6 @@
 import { LAKHIMPUR_LOCALITIES } from '@dezzlr/shared';
 
-export interface DetectedStoreAddress {
+interface DetectedStoreAddress {
   lat: number;
   lng: number;
   addressLine1?: string;

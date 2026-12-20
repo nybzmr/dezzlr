@@ -1,9 +1,26 @@
-# ADR 003 · Commit jobs with business changes
+# ADR 003 · Persist work in the transaction that creates it
+
+**Status** Accepted
+
+**Date reviewed** 2026-12-20
+
+## Context
+
+An API crash after a hold commits could leave its stock reserved without an expiry job.
+
+## Options
+
+- A MySQL job row can commit with the hold but polling uses database capacity.
+- Redis with a transactional outbox can isolate queue load but adds a broker and relay. Publishing directly after commit leaves a crash gap.
 
 ## Decision
 
-Insert expiry and refund jobs alongside the state that requires them. The [worker](../../apps/api/src/modules/jobs/jobs-worker.service.ts) claims due rows with SKIP LOCKED and checks lease ownership on completion.
+Write jobs in the relevant transaction. Claim due rows with SKIP LOCKED, recover stale leases and fence completion by owner and attempt.
 
-## Rejected alternatives and trade-offs
+## Consequences
 
-Publishing directly to Redis after committing could lose work between writes. A separate broker with a transactional outbox would add another service and relay. Polling costs database capacity and external side effects still need deduplication.
+Workers may repeat external effects. Inspect existing effects before retrying dead letters. Keep recurring scheduling tied to lease ownership.
+
+## Evidence
+
+[Job failures and concurrent processing tests](../../apps/api/test/integration/marketplace.spec.ts).

@@ -11,7 +11,6 @@ import {
   formatIstWindow,
   formatOrderStatusLabel,
   formatPayableStatusLabel,
-  formatSettlementOutcomeLabel,
 } from '@dezzlr/shared';
 import { AsyncButton, CollapsibleSection } from '@dezzlr/shared-ui';
 import { ApiError, apiFetch } from '../lib/api';

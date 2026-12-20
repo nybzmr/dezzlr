@@ -66,15 +66,3 @@ export function mountGoogleSignInButton(
     script.onload = null;
   };
 }
-
-export function buildSimulatedGoogleToken(email: string, fullName?: string): string {
-  const rawJson = JSON.stringify({
-    email: email.trim(),
-    ...(fullName?.trim() ? { fullName: fullName.trim() } : {}),
-  });
-  const encoded = btoa(unescape(encodeURIComponent(rawJson)))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '');
-  return `dev-google:${encoded}`;
-}

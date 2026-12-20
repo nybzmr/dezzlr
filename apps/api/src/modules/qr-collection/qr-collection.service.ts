@@ -77,13 +77,11 @@ export class QrCollectionService {
   }
 
   /**
-   * Step 1 at counter: inspect QR / pickup code and display food due, items, allergens
-   * before merchant confirms offline payment and handover.
+   * Step 1 at counter: inspect the prepaid order and allergens before handover.
    */
   async inspectQr(user: AuthUser, input: InspectQrInput) {
     const actorMerchantId = await this.merchants.resolveMerchantIdForUser(user);
     const decoded = this.decodeAndCheckMerchant(actorMerchantId, input.qrToken);
-    const currentSettings = await this.platformSettings.getSettings();
 
     const lookupSql = decoded
       ? `SELECT o.*, u.full_name AS customer_name, u.phone AS customer_phone, ml.name AS location_name

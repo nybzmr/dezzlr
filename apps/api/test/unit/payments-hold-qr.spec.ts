@@ -378,6 +378,7 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
       },
     ]);
 
+    const getSettings = jest.fn().mockResolvedValue({});
     const svc = new QrCollectionService(
       { query } as unknown as DatabaseService,
       cfg,
@@ -387,7 +388,7 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
       } as unknown as MerchantsService,
       {} as NotificationsService,
       {} as PayoutsService,
-      { getSettings: jest.fn().mockResolvedValue({}) } as unknown as PlatformSettingsService,
+      { getSettings } as unknown as PlatformSettingsService,
       {} as AuditService,
       new ObservabilityService(),
     );
@@ -395,5 +396,6 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
     await expect(svc.inspectQr(merchantUser, { qrToken: token })).rejects.toThrow(
       'QR credential does not match active reservation token',
     );
+    expect(getSettings).not.toHaveBeenCalled();
   });
 });

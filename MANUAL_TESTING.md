@@ -9,4 +9,4 @@ Follow the [local setup](README.md#run-locally) with a dedicated seeded database
 5. **Resolve a problem.** On the collected fixture order report wrong food within the dispute window. Review the held payable, resolve for the customer in admin and check the processed refund including fees. Verify the void or adjustment in merchant finance.
 6. **Check a shop cancellation.** Create a separate confirmed order. Cancel it as the owner before collection. Verify that handover is unavailable and follow the full refund through processing.
 
-If an order remains pending, inspect the API, worker and payment records using the [failure guide](docs/CONSISTENCY.md). For automated browser coverage see [test scope](docs/review/PHASE5.md).
+If an order remains pending, inspect the API, worker and payment records using the [failure guide](docs/CONSISTENCY.md). For automated browser coverage see [test scope](docs/review/HISTORY.md#phase-5).

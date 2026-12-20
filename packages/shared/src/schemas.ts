@@ -9,12 +9,10 @@ import {
   DietaryType,
   DISPUTE_KINDS,
   DISPUTE_RESOLUTIONS,
-  DOCUMENT_TYPES,
   INCIDENT_SEVERITIES,
   INCIDENT_STATUSES,
   LISTING_CATEGORIES,
   LISTING_TYPES,
-  OFFLINE_PAYMENT_METHODS,
   PASSWORD_RECOVERY_CHANNELS,
   SUPPORTED_LOCALES,
   TAX_MODES,
@@ -211,11 +209,6 @@ export const registerPushTokenSchema = z.object({
   expoPushToken: z.string().trim().min(10).max(255),
   platform: z.enum(['ios', 'android', 'web']),
   deviceName: z.string().trim().max(120).optional(),
-});
-
-export const submitDocumentMetadataSchema = z.object({
-  docType: z.enum(DOCUMENT_TYPES),
-  documentNumber: z.string().trim().min(3).max(80),
 });
 
 export const createLocationSchema = z.object({

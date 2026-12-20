@@ -3,7 +3,7 @@ import { apiFetch } from './api';
 export const RAZORPAY_CHECKOUT_SCRIPT_URL =
   'https://checkout.razorpay.com/v1/checkout.js';
 
-export interface RazorpaySuccessPayload {
+interface RazorpaySuccessPayload {
   razorpay_order_id: string;
   razorpay_payment_id: string;
   razorpay_signature: string;
@@ -88,7 +88,7 @@ export function loadRazorpayCheckoutScript(): Promise<void> {
   return loadScriptPromise;
 }
 
-export interface OpenRazorpayCheckoutParams {
+interface OpenRazorpayCheckoutParams {
   orderId: string;
   keyId: string;
   gatewayOrderId: string;

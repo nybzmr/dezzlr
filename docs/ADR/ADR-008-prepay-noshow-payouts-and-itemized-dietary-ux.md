@@ -1,9 +1,26 @@
-# ADR 008 · Prepay the full itemized order
+# ADR 008 · Itemized prepayment and missed pickups
+
+**Status** Accepted
+
+**Date reviewed** 2026-12-20
+
+## Context
+
+Customers need portion, dietary and allergen information before paying. Merchants need predictable compensation for food held through pickup.
+
+## Options
+
+- Charging at pickup reduces online settlement work but leaves no prepaid amount for missed pickups.
+- Full prepayment makes the charge traceable but requires refunds and merchant payables. Letting sellers decide each no-show introduces conflicting outcomes and timeout work.
 
 ## Decision
 
-Show portions, diet and allergens. Charge food, platform fee and applicable fee tax online. A collection or missed pickup after grace earns the food payable. Hold disputed funds and refund the full charge for failed fulfilment or a customer win. See [policy](../PRICING_AND_SETTLEMENT.md).
+Show itemized food details and collect the full total online. After pickup grace, consume held stock and accrue the food payable automatically. Apply the normal payout hold. Merchant history is read-only.
 
-## Rejected alternatives and trade-offs
+## Consequences
 
-Opaque bundles hide dietary details. Counter payment and seller-selected no-show outcomes would create inconsistent settlement paths. Prepayment puts refund tracking, adjustments and payout reconciliation on the platform. Bank execution stays external.
+A missed pickup alone earns no refund. A customer-favour dispute, merchant cancellation or failed fulfilment returns the full charge including fees and tax. Void unpaid funds or adjust a later batch. Bank execution remains manual.
+
+## Evidence
+
+[Missed pickup and dispute policy tests](../../scripts/portal-tests/payment-policy.test.tsx).

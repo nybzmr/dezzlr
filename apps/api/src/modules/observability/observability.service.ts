@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 
-export type LogLevel = 'info' | 'warn' | 'error';
+type LogLevel = 'info' | 'warn' | 'error';
 
 // Additional events retain only their name and envelope until fields are reviewed.
 const eventFields = new Map<string, string[]>([

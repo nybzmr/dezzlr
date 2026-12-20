@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { DatabaseService, SqlExecutor } from '../../database/database.service';
 
-export interface AuditEntryInput {
+interface AuditEntryInput {
   actorUserId?: string | null;
   actorRole: string;
   action: string;

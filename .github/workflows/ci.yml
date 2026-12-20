@@ -50,7 +50,10 @@ jobs:
         run: npm audit --omit=dev --audit-level=high
 
       - name: Lint source
-        run: npm exec --yes --package=oxlint@1.30.0 -- oxlint apps/*/src apps/customer-mobile/app packages/shared/src deploy scripts
+        run: npm run lint
+
+      - name: Check dependency declarations and local documentation links
+        run: npm run check:dependencies && npm run check:links
 
       - name: Build all web and server workspaces
         run: npm run build

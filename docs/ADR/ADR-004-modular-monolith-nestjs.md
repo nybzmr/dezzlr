@@ -1,9 +1,26 @@
-# ADR 004 · Keep one NestJS deployment
+# ADR 004 · One NestJS application with domain modules
+
+**Status** Accepted
+
+**Date reviewed** 2026-12-20
+
+## Context
+
+Handover changes inventory, order state and merchant payables together.
+
+## Options
+
+- One API process can use a local transaction across modules but shares its resources with the worker.
+- Independent services allow separate scaling and failures but require cross-service recovery and additional deployments.
 
 ## Decision
 
-Keep [domain modules](../../apps/api/src/modules) in one API with an in-process worker. Collection can consume stock and create the merchant payable in one database transaction.
+Keep controllers, domain services and the worker in one deployment. Use shared contracts for client input and server-side authorization for writes.
 
-## Rejected alternatives and trade-offs
+## Consequences
 
-Separate inventory, ordering and payout services would require coordination and recovery across network boundaries. The shared process couples resource usage and failures. Use [measured triggers](../SCALING.md) before splitting work.
+A process outage interrupts requests and polling. Check worker backlog and API saturation before separating their resources.
+
+## Evidence
+
+[Integrated browser journey](../../scripts/browser.test.mjs) and [container recovery checks](../../scripts/production.test.mjs).
