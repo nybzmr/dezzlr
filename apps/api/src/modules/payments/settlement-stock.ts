@@ -1,9 +1,12 @@
+import crypto from 'node:crypto';
+import type { SettlementInput } from './settlement';
 import { PoolConnection, RowDataPacket } from 'mysql2/promise';
 
 // Gateway capture happens outside MySQL. Repeat these checks under lock before issuing a ticket.
-export async function lockSettlementStock(
-  conn: PoolConnection, order: RowDataPacket, held: boolean,
+export async function ensureSettlementStock(
+  conn: PoolConnection, order: RowDataPacket, input: SettlementInput,
 ) {
+  const held = order.status !== 'EXPIRED';
   const orderId = String(order.id);
   // Lock user before food_listings to preserve global lock order:
   // orders -> payment_attempts -> users -> food_listings.
@@ -50,5 +53,47 @@ export async function lockSettlementStock(
     }
   }
 
-  return { orderItems, listingMap, canReclaim };
+  // Only an expired order may reclaim inventory. The caller already holds the order lock.
+  if (!canReclaim || held) return canReclaim;
+
+  for (const item of orderItems) {
+    const lid = String(item.listing_id);
+    const qty = Number(item.quantity);
+    const listing = listingMap.get(lid)!;
+    const nextAvail = Number(listing.available_qty) - qty;
+    const nextListingStatus = nextAvail === 0 ? 'SOLD_OUT' : 'ACTIVE';
+    await conn.execute(
+      `UPDATE food_listings
+       SET available_qty = available_qty - ?,
+           reserved_qty = reserved_qty + ?,
+           status = ?,
+           version = version + 1
+       WHERE id = ?`,
+      [qty, qty, nextListingStatus, lid],
+    );
+  }
+
+  await conn.execute(
+    `UPDATE users
+     SET expired_holds_24h_count = GREATEST(0, expired_holds_24h_count - 1)
+     WHERE id = ?`,
+    [String(order.customer_id)],
+  );
+
+  await conn.execute(
+    `UPDATE orders
+     SET status = 'PAYMENT_PENDING',
+         reservation_fee_payment_status = 'PENDING',
+         cancellation_reason = NULL
+     WHERE id = ?`,
+    [orderId],
+  );
+
+  await conn.execute(
+    `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason)
+     VALUES (?, ?, 'EXPIRED', 'PAYMENT_PENDING', ?, ?, 'Late payment arrived while items still available; stock reclaimed to avoid refund')`,
+    [crypto.randomUUID(), orderId, input.actorType, input.actorId],
+  );
+
+  return true;
 }

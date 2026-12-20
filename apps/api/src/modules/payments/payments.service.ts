@@ -1,5 +1,5 @@
 import { PaymentReconciliation } from './payment-reconciliation';
-import { lockSettlementStock } from './settlement-stock';
+import { ensureSettlementStock } from './settlement-stock';
 import { claimCaptureEvent, insertReceipt, matchRefundEvent } from './webhook-receipts';
 import { lockSettlement, SettlementInput } from './settlement';
 import crypto from 'node:crypto';
@@ -1073,68 +1073,16 @@ export class PaymentsService {
 
     const held = ['FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING'].includes(currentStatus);
     if (held || currentStatus === 'EXPIRED') {
-      const { orderItems, listingMap, canReclaim } = await lockSettlementStock(conn, order, held);
-      if (held && canReclaim) {
+      if (await ensureSettlementStock(conn, order, input)) {
         return {
           outcome: 'READY', orderId, orderNumber: String(order.order_number),
-          attemptId: String(attempt.id), expectedAmountPaise, expectedCurrency, reclaimedFromExpired: false,
+          attemptId: String(attempt.id), expectedAmountPaise, expectedCurrency, reclaimedFromExpired: !held,
         };
       }
       if (held) {
         await this.reservations.releaseReservationInTx(
           conn, orderId, 'EXPIRED', 'SYSTEM', null, 'Pickup slot or food no longer available',
         );
-      }
-
-      if (canReclaim) {
-        for (const item of orderItems) {
-          const lid = String(item.listing_id);
-          const qty = Number(item.quantity);
-          const listing = listingMap.get(lid)!;
-          const nextAvail = Number(listing.available_qty) - qty;
-          const nextListingStatus = nextAvail === 0 ? 'SOLD_OUT' : 'ACTIVE';
-          await conn.execute(
-            `UPDATE food_listings
-             SET available_qty = available_qty - ?,
-                 reserved_qty = reserved_qty + ?,
-                 status = ?,
-                 version = version + 1
-             WHERE id = ?`,
-            [qty, qty, nextListingStatus, lid],
-          );
-        }
-
-        await conn.execute(
-          `UPDATE users
-           SET expired_holds_24h_count = GREATEST(0, expired_holds_24h_count - 1)
-           WHERE id = ?`,
-          [String(order.customer_id)],
-        );
-
-        await conn.execute(
-          `UPDATE orders
-           SET status = 'PAYMENT_PENDING',
-               reservation_fee_payment_status = 'PENDING',
-               cancellation_reason = NULL
-           WHERE id = ?`,
-          [orderId],
-        );
-
-        await conn.execute(
-          `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason)
-           VALUES (?, ?, 'EXPIRED', 'PAYMENT_PENDING', ?, ?, 'Late payment arrived while items still available; stock reclaimed to avoid refund')`,
-          [crypto.randomUUID(), orderId, input.actorType, input.actorId],
-        );
-
-        return {
-          outcome: 'READY',
-          orderId,
-          orderNumber: String(order.order_number),
-          attemptId: String(attempt.id),
-          expectedAmountPaise,
-          expectedCurrency,
-          reclaimedFromExpired: true,
-        };
       }
 
       return {
@@ -1358,9 +1306,11 @@ export class PaymentsService {
       };
     }
 
-    if (['FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING'].includes(currentStatus)) {
-      const stock = await lockSettlementStock(conn, order, true);
-      if (!stock.canReclaim) {
+    // The worker can expire the hold while the gateway is capturing the charge.
+    if (currentStatus === 'EXPIRED') {
+      if (await ensureSettlementStock(conn, order, input)) currentStatus = 'PAYMENT_PENDING';
+    } else if (['FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING'].includes(currentStatus)) {
+      if (!await ensureSettlementStock(conn, order, input)) {
         const release = await this.reservations.releaseReservationInTx(
           conn, orderId, 'EXPIRED', 'SYSTEM', null, 'Pickup slot or food no longer available',
         );
