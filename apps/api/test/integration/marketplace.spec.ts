@@ -2500,6 +2500,13 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(verifyM1.body.verified).toBe(true);
     expect(JSON.stringify(verifyM1.body)).not.toContain(fullBankNumber);
 
+    const accountFor = async (token: string) => (await request(app.getHttpServer())
+      .get(`${prefix}/merchant/payout-account`).set('Authorization', `Bearer ${token}`).expect(200)).body;
+    const ownAccount = await accountFor(m1.token);
+    expect(ownAccount).toMatchObject({ configured: true, verified: true, account: { bankAccountLast4: '3322' } });
+    expect(JSON.stringify(ownAccount)).not.toContain(fullBankNumber);
+    expect(await accountFor(m2.token)).toMatchObject({ configured: false, verified: false, account: null });
+
     // Changing destination resets verified_at and writes audit log; identical re-save preserves verified_at
     const samePut = await request(app.getHttpServer())
       .put(`${prefix}/merchant/payout-account`)
@@ -2600,6 +2607,15 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(m1CollectPayables.length).toBe(1);
     expect(Number(m1CollectPayables[0].amount_paise)).toBe(15000);
     expect(m1CollectPayables[0].status).toBe('PENDING_HOLD');
+
+    const lines = `${prefix}/admin/payouts/lines?status=PENDING_HOLD`;
+    await request(app.getHttpServer()).get(lines).set('Authorization', `Bearer ${m1.token}`).expect(403);
+    const ledger = await request(app.getHttpServer()).get(lines).set('Authorization', `Bearer ${adminToken}`).expect(200);
+    expect(ledger.body.lines).toContainEqual(expect.objectContaining({
+      orderId: m1Collect.orderId, merchantId: m1.merchantId, amountPaise: 15000, status: 'PENDING_HOLD',
+    }));
+    expect(ledger.body.lines.every((line: { status: string }) => line.status === 'PENDING_HOLD')).toBe(true);
+    expect(JSON.stringify(ledger.body)).not.toContain('1122334455667788');
 
     // Missed pickup creates a payable. Separate admin refunds do not.
     const m1Missed = await createPaidOrder(m1.locationId, l1.id);
