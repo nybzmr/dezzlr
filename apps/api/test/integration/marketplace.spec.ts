@@ -386,7 +386,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     return res.body;
   }
 
-  test('1. E2E reservation-fee workflow: KYC gate -> Lakhimpur discover -> FEE_PENDING -> pay fee ONLY -> 2-step QR inspect & offline collect -> review -> no settlements', async () => {
+  test('1. KYC gate, Lakhimpur discovery, full prepayment, two-step QR pickup and review', async () => {
     const unverifiedReg = await request(app.getHttpServer())
       .post(`${prefix}/auth/register/merchant`)
       .send({
@@ -5345,6 +5345,18 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(offer.estimatedTotalPayablePaise).toBe(
       19900 + offer.estimatedPlatformFeePaise + offer.estimatedPlatformFeeTaxPaise,
     );
+
+    // Expo opens this listing from the catalogue before posting a reservation.
+    const detail = await request(app.getHttpServer())
+      .get(`${prefix}/discovery/listings/${listingRes.body.id}`).expect(200);
+    expect(detail.body).toMatchObject({
+      locationId: merchant.locationId,
+      merchant: { businessName: storeBefore.body.store.businessName },
+      location: { id: merchant.locationId, addressLine1: expect.any(String), lat: expect.any(Number), lng: expect.any(Number) },
+      feeRule: { feeMinPaise: expect.any(Number) },
+      estimatedPlatformFeePaise: offer.estimatedPlatformFeePaise,
+      estimatedTotalPayablePaise: offer.estimatedTotalPayablePaise,
+    });
 
     // Admin approves request -> public storefront reflects updated name & cover
     await request(app.getHttpServer())
