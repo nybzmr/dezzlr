@@ -1,4 +1,13 @@
-# Phase 6 · Mumbai pilot selected, local recovery verified
+# Phase 7 · Local benchmarks complete
+
+20 December 2026 · hardening. Keep the untracked DEZZLR_CODEX_PROMPT.md. Read [the benchmark report](../../BENCHMARKS.md) for reproduction, environment, all percentiles, throughput and caveats. Phase 8 has not started. Wait for owner approval.
+
+- c934ba8 replaces the obsolete harness. 409bf7f retries a duplicate order number after a failing MySQL regression. c24abc8 reduces repeated distance calculations. efa3559 splits secondary customer routes and adds a gzip check. See findings 08 and 56–59.
+- Local Apple M2, production API Dockerfile with staging configuration, simulated Razorpay and console SMS. Final BENCH_PAGE=1 npm run test:bench passed. At 50 clients discovery p95 was 119.3 ms and p99 407.8 ms. Both 200-buyer waves passed. No unexpected errors or stock or money mismatches through 2,515 collections. Stress exceeded the 1 s diagnostic p95 threshold for discovery and webhooks at the first stress level. No measured crash point.
+- Local npm run build and npm run typecheck passed. Merchant and admin chunks still trigger warnings. npm run test:unit passed 25 shared, 90 API, 17 customer-web and 57 portal tests. bash scripts/test-mysql.sh npm run test:integration -w @dezzlr/api -- passed 63/63 in 25.262 s. npm run test:e2e passed all four checkpoints. node --test apps/api/test/benchmarks/bundle.test.mjs passed on rebuilt assets.
+- Pending a real VM rerun and investigation of p99 and write latency under sustained load. Baseline spread reservation HTTP 500 remains unattributed. No staging or cloud resources created. No new product decisions. Phase 6 operational gaps and earlier launch blockers still apply.
+
+## Historical Phase 6 checkpoint
 
 20 December 2026 · hardening. Keep the untracked brief. Read [operations](../OPERATIONS.md), [DNS](../DEPLOYMENT.md) and findings 10–11. No live changes. No approval for Phase 7 yet.
 
