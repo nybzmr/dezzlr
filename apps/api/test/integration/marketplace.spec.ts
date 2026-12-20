@@ -6196,8 +6196,91 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .set('Authorization', auth).send({ locationId: shop.locationId, items: [{ listingId: listing.id, quantity: 1 }] }).expect(201);
     const { body: attempt } = await request(app.getHttpServer()).post(`${prefix}/orders/${order.id}/payment/initiate`)
       .set('Authorization', auth).send({}).expect(201);
-    return { order, attempt, auth, listing, locationId: shop.locationId };
+    return { order, attempt, auth, listing, locationId: shop.locationId, owner: `Bearer ${shop.token}` };
   }
+
+  it.each([1, 3])('recovers from %i receipt number collision(s) without repeating settlement', async (collisions) => {
+    const existing = await paidOrder('prior' + collisions);
+    const [prior] = await db.query<mysql.RowDataPacket[]>(
+      'SELECT dezzlr_receipt_number FROM orders WHERE id = ?', [existing.orderId],
+    );
+    const suffix = Buffer.from(prior!.dezzlr_receipt_number.split('-').pop(), 'hex');
+    const { order, attempt, auth, owner } = await authorizedAttempt('collision' + collisions, true);
+    const entity = { id: 'pay_' + crypto.randomUUID(), order_id: attempt.gatewayOrderId, amount: attempt.amountPaise, currency: 'INR' };
+    const eventId = 'evt_' + crypto.randomUUID();
+    const raw = JSON.stringify({ id: eventId, event: 'payment.captured', payload: { payment: { entity } } });
+    const deliver = () => request(app.getHttpServer()).post(`${prefix}/payments/webhooks/razorpay`)
+      .set('Content-Type', 'application/json')
+      .set('X-Razorpay-Event-Id', eventId)
+      .set('X-Razorpay-Signature', hmacSha256Hex(config.RAZORPAY_WEBHOOK_SECRET, raw)).send(raw);
+    const state = () => db.query<mysql.RowDataPacket[]>(
+      `SELECT o.status, o.reservation_fee_payment_status fee, o.settlement_outcome outcome,
+              o.dezzlr_receipt_number receipt, o.amount_charged_paise charged, o.platform_fee_paise platform,
+              o.refunded_paise refunded, p.status attempt, p.settled, p.gateway_payment_id payment,
+              p.amount_paise amount, w.provider_event_id eventId, w.gateway_payment_id reported, w.signature_valid valid,
+              w.processing_status event, w.claim_id claim, m.amount_paise payable, m.status payableStatus,
+              l.available_qty available, l.reserved_qty reserved, l.collected_qty collected,
+              (SELECT COUNT(*) FROM order_events WHERE order_id=o.id AND to_status='CONFIRMED') confirmations
+       FROM orders o JOIN payment_attempts p ON p.order_id=o.id
+       JOIN payment_webhook_events w ON w.gateway_order_id=p.gateway_order_id
+       JOIN order_items i ON i.order_id=o.id JOIN food_listings l ON l.id=i.listing_id
+       LEFT JOIN merchant_payables m ON m.order_id=o.id WHERE o.id=?`, [order.id],
+    );
+    const held = {
+      status: 'PAYMENT_PENDING', fee: 'PENDING', outcome: null, receipt: null, charged: 15800, platform: 800,
+      refunded: 0, attempt: 'CREATED', settled: null, payment: null, event: 'RETRYABLE', claim: null,
+      amount: 15800, eventId, reported: entity.id, valid: 1,
+      payable: null, payableStatus: null, available: 0, reserved: 1, collected: 0, confirmations: 0,
+    };
+    const capture = jest.spyOn(paymentGateway, 'capturePayment');
+    const randomBytes = crypto.randomBytes;
+    let draws = 0;
+    try {
+      // Force a real MySQL unique-index violation, leaving QR randomness alone.
+      const random = jest.spyOn(crypto, 'randomBytes').mockImplementation((size) =>
+        size === suffix.length && ++draws <= collisions ? suffix : randomBytes(size));
+      let response;
+      try {
+        response = await deliver();
+      } finally {
+        random.mockRestore();
+      }
+      if (collisions === 3) {
+        expect(response.status).toBe(500);
+        expect(await state()).toEqual([held]);
+        response = await deliver();
+      }
+      expect(response.status).toBe(200);
+      expect(draws).toBe(collisions === 3 ? 3 : 2);
+      const receipt = response.body.dezzlrReceiptNumber;
+      expect(receipt).toMatch(/^DZ-FEE-/);
+      expect(receipt).not.toBe(prior!.dezzlr_receipt_number);
+      const confirmed = { ...held, status: 'CONFIRMED', fee: 'PAID', receipt, attempt: 'CAPTURED',
+        settled: 1, payment: entity.id, event: 'PROCESSED', confirmations: 1 };
+      const checkReplay = async (expected: Record<string, unknown>) => {
+        expect(await state()).toEqual([expected]);
+        expect((await deliver().expect(200)).body.deduplicated).toBe(true);
+        expect(await app.get(PaymentsService).reconcileOrderPayment(order.id))
+          .toEqual({ action: 'CHECKED_' + expected.status });
+        expect(await state()).toEqual([expected]);
+      };
+      await checkReplay(confirmed);
+      const { body } = await request(app.getHttpServer()).get(`${prefix}/orders/${order.id}`)
+        .set('Authorization', auth).expect(200);
+      const collect = () => request(app.getHttpServer()).post(`${prefix}/merchant/qr/collect`)
+        .set('Authorization', owner).send({ qrToken: body.qrToken, foodHandedOverConfirmed: true });
+      await collect().expect(200);
+      await collect().expect(409);
+      await checkReplay({ ...confirmed, status: 'COLLECTED', outcome: 'COLLECTED', reserved: 0,
+        collected: 1, payable: 15000, payableStatus: 'PENDING_HOLD' });
+      expect(capture).not.toHaveBeenCalled();
+      for (const table of ['refunds', 'duplicate_payment_refunds']) {
+        expect(await db.query(`SELECT id FROM ${table} WHERE order_id=?`, [order.id])).toEqual([]);
+      }
+    } finally {
+      capture.mockRestore();
+    }
+  });
 
   it('gives the last unit to exactly one of eight independent customers', async () => {
     const shop = await registerVerifiedMerchant('lastunit');

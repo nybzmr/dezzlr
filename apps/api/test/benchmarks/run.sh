@@ -14,4 +14,9 @@ export MYSQL_ID=$(stack ps -q mysql)
 docker inspect --format '{{.Image}} cpu={{.HostConfig.NanoCpus}} memory={{.HostConfig.Memory}}' "$API_ID" "$MYSQL_ID"
 limits=$(docker inspect --format '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}' "$API_ID")
 [[ "$limits" == "2000000000 4294967296" ]] || { echo "Unexpected API resource limits: $limits" >&2; exit 1; }
-node run.mjs "$(stack port api 3001)" "$(stack port mysql 3306)"
+image=$(docker inspect --format '{{.Image}}' "$API_ID")
+export API_ADDRESS=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$API_ID")
+node host.mjs "$(stack port api 3001)" run --rm -i --network "${project}_default" \
+  -e BENCH_DB -e BENCH_ACCESS -e BENCH_HOOK -e BENCH_PAGE -e API_ADDRESS \
+  --mount "type=bind,source=$PWD,target=/app/apps/api/test/benchmarks,readonly" \
+  "$image" node apps/api/test/benchmarks/run.mjs

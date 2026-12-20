@@ -1,11 +1,11 @@
 import { createHmac, randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { checkTransport } from './transport.mjs';
 import os from 'node:os';
 import mysql from 'mysql2/promise';
 import { seed } from './seed.mjs';
 const db = await mysql.createConnection({
-  host: '127.0.0.1',
-  port: Number(process.argv[3].split(':')[1]),
+  host: 'mysql',
   user: 'bench',
   password: process.env.BENCH_DB,
   database: 'bench',
@@ -20,21 +20,21 @@ console.log(
   process.version,
 );
 const query = async (sql) => (await db.query(sql))[0];
-const base = 'http://' + process.argv[2] + '/api/v1/';
+const base = 'http://api:3001/api/v1/';
 const expected = new Map();
 const listingsById = new Map(listings.map((l) => [l.listingId, l]));
 let user = 0,
   stage = 'warm',
   misses = 0;
-function cpu() {
-  return [process.env.API_ID, process.env.MYSQL_ID].map((id) =>
-    Number(
-      execFileSync('docker', ['exec', id, 'cat', '/sys/fs/cgroup/cpu.stat'], {
-        encoding: 'utf8',
-      }).match(/usage_usec (\d+)/)[1],
-    ),
-  );
+const input = createInterface({ input: process.stdin });
+const replies = input[Symbol.asyncIterator]();
+async function host(command) {
+  console.log(command);
+  const reply = await replies.next();
+  if (reply.done) throw new Error('Benchmark host disconnected');
+  return JSON.parse(reply.value);
 }
+
 async function wave(name, clients, make, rounds = 1) {
   if (!clients.length) {
     process.exitCode = 1;
@@ -45,7 +45,7 @@ async function wave(name, clients, make, rounds = 1) {
     out = [];
   let errors = 0,
     sold = 0;
-  const before = cpu(),
+  const before = await host('@cpu'),
     start = performance.now();
   await Promise.all(
     clients.map(async (c, i) => {
@@ -95,7 +95,7 @@ async function wave(name, clients, make, rounds = 1) {
   const cores =
     duration < 500
       ? null
-      : cpu().map((v, i) => +((v - before[i]) / duration / 1000).toFixed(2));
+      : (await host('@cpu')).map((v, i) => +((v - before[i]) / duration / 1000).toFixed(2));
   times.sort((a, b) => a - b);
   const [p50, p95, p99] = [0.5, 0.95, 0.99].map(
     (p) => +times[Math.ceil(times.length * p) - 1]?.toFixed(1),
@@ -309,11 +309,8 @@ async function burst(n, idx) {
   await audit();
 }
 try {
-  if (process.env.BENCH_PAGE === '1') {
-    const { measurePage } = await import('./page.mjs');
-    await measurePage('http://' + process.argv[2]);
-  }
-  await discover(5, 4);
+  if (process.env.BENCH_PAGE === '1') await host('@page');
+  await checkTransport(() => discover(5, 4), process.env.API_ADDRESS);
   for (const [idx, n] of [10, 200, 400, 800, 1000].entries()) {
     stage = ['normal', 'peak', 'stress400', 'stress800', 'stress1000'][idx];
     misses = 0;
@@ -328,5 +325,6 @@ try {
     ),
   );
 } finally {
+  input.close();
   await db.end();
 }

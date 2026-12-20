@@ -24,7 +24,7 @@ import { signCheckoutToken, verifyCheckoutToken } from './checkout-token.util';
 
 function formatReceiptNumber(): string {
   const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
+  const rand = crypto.randomBytes(10).toString('hex').toUpperCase();
   return `DZ-FEE-${datePart}-${rand}`;
 }
 
@@ -1413,7 +1413,6 @@ export class PaymentsService {
 
     const qrNonce = crypto.randomBytes(16).toString('hex');
     const pickupCode = await this.generateUniquePickupCodeInTx(conn);
-    const receiptNumber = formatReceiptNumber();
     const qrToken = signQrToken(
       {
         v: 1,
@@ -1438,18 +1437,33 @@ export class PaymentsService {
       [input.gatewayPaymentId, JSON.stringify(input.rawPayload), attempt.id],
     );
 
-    await conn.execute(
-      `UPDATE orders
-       SET status = 'CONFIRMED',
-           reservation_fee_payment_status = 'PAID',
-           confirmed_at = NOW(3),
-           qr_nonce = ?,
-           qr_token_hash = ?,
-           pickup_code = ?,
-           dezzlr_receipt_number = ?
-       WHERE id = ?`,
-      [qrNonce, qrTokenHash, pickupCode, receiptNumber, orderId],
-    );
+    // InnoDB rolls back only the failed statement on a duplicate key. Keep
+    // the settlement locks and never repeat capture or retry another constraint.
+    let receiptNumber: string;
+    for (let tries = 1; ; tries++) {
+      receiptNumber = formatReceiptNumber();
+      try {
+        await conn.execute(
+          `UPDATE orders
+           SET status = 'CONFIRMED',
+               reservation_fee_payment_status = 'PAID',
+               confirmed_at = NOW(3),
+               qr_nonce = ?,
+               qr_token_hash = ?,
+               pickup_code = ?,
+               dezzlr_receipt_number = ?
+           WHERE id = ?`,
+          [qrNonce, qrTokenHash, pickupCode, receiptNumber, orderId],
+        );
+        break;
+      } catch (error) {
+        const duplicate = error as { code?: string; sqlMessage?: string };
+        if (tries >= 3 || duplicate.code !== 'ER_DUP_ENTRY' ||
+            !duplicate.sqlMessage?.endsWith("for key 'orders.dezzlr_receipt_number'")) {
+          throw error;
+        }
+      }
+    }
 
     await conn.execute(
       `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason)

@@ -6,7 +6,6 @@ services:
       MYSQL_DATABASE: bench
       MYSQL_USER: bench
       MYSQL_PASSWORD: ${BENCH_DB:?}
-    ports: ["127.0.0.1::3306"]
     command: ["--character-set-server=utf8mb4","--collation-server=utf8mb4_unicode_ci","--max-connections=250","--default-time-zone=+00:00"]
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
