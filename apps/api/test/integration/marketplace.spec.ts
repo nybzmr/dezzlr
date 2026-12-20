@@ -177,6 +177,21 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     }
   });
 
+  it('keeps unmatched request identifiers and query values out of HTTP diagnostics', async () => {
+    const logs = jest.spyOn(app.get(ObservabilityService), 'log');
+    try {
+      const response = await request(app.getHttpServer()).get(`${prefix}/unknown-private-id?token=private-value`)
+        .set('x-request-id', 'private-header').expect(404);
+      expect(response.body).toMatchObject({ path: 'unmatched', requestId: response.headers['x-request-id'] });
+      expect(logs).toHaveBeenCalledWith('info', 'http_request', expect.objectContaining({
+        requestId: response.headers['x-request-id'], statusCode: 404, path: 'unmatched',
+      }));
+      expect(JSON.stringify([response.body, logs.mock.calls])).not.toContain('private-');
+    } finally {
+      logs.mockRestore();
+    }
+  });
+
   it('uses the configured browser origins for CORS and auth writes, preserving native JSON', async () => {
     const origin = config.CORS_ORIGINS.split(',')[0]!.trim();
     const route = `${prefix}/auth/logout`;
@@ -742,6 +757,10 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
 
     expect(scanResponses.filter((r) => r.status === 200).length).toBe(1);
     expect(scanResponses.filter((r) => r.status === 409).length).toBe(34);
+    expect(await db.query('SELECT available_qty, reserved_qty, collected_qty FROM food_listings WHERE id = ?', [listing.id]))
+      .toEqual([{ available_qty: 2, reserved_qty: 0, collected_qty: 1 }]);
+    expect(await db.query('SELECT amount_paise FROM merchant_payables WHERE order_id = ?', [res.body.id]))
+      .toEqual([{ amount_paise: 20000 }]);
   });
 
   test('4. Cross-merchant, location-scoped staff, and private KYC document isolation', async () => {
@@ -1106,6 +1125,13 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(whResponses.every((r) => r.status === 200)).toBe(true);
     expect(whResponses.filter((r) => r.body.deduplicated === false).length).toBe(1);
     expect(whResponses.filter((r) => r.body.deduplicated === true).length).toBe(9);
+
+    expect(await db.query('SELECT processing_status FROM payment_webhook_events WHERE provider_event_id = ?', [webhookBody.id]))
+      .toEqual([{ processing_status: 'PROCESSED' }]);
+    expect(await db.query('SELECT status, gateway_payment_id FROM payment_attempts WHERE order_id = ?', [res1.body.id]))
+      .toEqual([{ status: 'CAPTURED', gateway_payment_id: webhookBody.payload.payment.entity.id }]);
+    expect(await db.query('SELECT id FROM duplicate_payment_refunds WHERE order_id = ?', [res1.body.id]))
+      .toEqual([]);
 
     // Delayed capture arriving AFTER reservation already expired:
     // (a) When stock is still available -> re-claims stock and confirms order (minimising refunds & commission loss)
@@ -6111,17 +6137,68 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(await db.query('SELECT refunded_paise FROM orders WHERE id = ?', [orderId])).toEqual([{ refunded_paise: amount }]);
   });
 
-  async function authorizedAttempt(tag: string) {
+  async function authorizedAttempt(tag: string, lastUnit = false) {
     const shop = await registerVerifiedMerchant(tag);
-    const listing = await publishListing(shop.token, shop.locationId);
+    const listing = await publishListing(shop.token, shop.locationId, lastUnit ? { totalQty: 1, maxPerOrder: 1 } : {});
     const customer = await registerCustomer(tag);
     const auth = `Bearer ${customer.token}`;
     const { body: order } = await request(app.getHttpServer()).post(`${prefix}/reservations`)
       .set('Authorization', auth).send({ locationId: shop.locationId, items: [{ listingId: listing.id, quantity: 1 }] }).expect(201);
     const { body: attempt } = await request(app.getHttpServer()).post(`${prefix}/orders/${order.id}/payment/initiate`)
       .set('Authorization', auth).send({}).expect(201);
-    return { order, attempt, auth, listing };
+    return { order, attempt, auth, listing, locationId: shop.locationId };
   }
+
+  it('gives the last unit to exactly one of eight independent customers', async () => {
+    const shop = await registerVerifiedMerchant('lastunit');
+    const listing = await publishListing(shop.token, shop.locationId, { totalQty: 1, maxPerOrder: 1 });
+    const buyers = await Promise.all(Array.from({ length: 8 }, (_, i) => registerCustomer('last' + i)));
+    const results = await Promise.all(buyers.map(buyer => request(app.getHttpServer())
+      .post(`${prefix}/reservations`).set('Authorization', `Bearer ${buyer.token}`)
+      .send({ locationId: shop.locationId, items: [{ listingId: listing.id, quantity: 1 }] })));
+    expect(results.map(r => r.status).sort()).toEqual([201, ...Array(7).fill(409)]);
+    expect(await db.query('SELECT order_id FROM order_items WHERE listing_id = ?', [listing.id]))
+      .toEqual([{ order_id: results.find(r => r.status === 201)!.body.id }]);
+    expect(await db.query('SELECT available_qty, reserved_qty FROM food_listings WHERE id = ?', [listing.id]))
+      .toEqual([{ available_qty: 0, reserved_qty: 1 }]);
+  });
+
+  it.each([false, true])('expires during capture with competing reservation = %s', async taken => {
+    const { order, attempt, listing, locationId } = await authorizedAttempt(taken ? 'racegone' : 'racefree', true);
+    const rival = await registerCustomer(taken ? 'rivalone' : 'rivaltwo');
+    const payment = 'pay_' + crypto.randomUUID();
+    // Pause at the external boundary, after preflight has committed but before settlement.
+    const capture = jest.spyOn(paymentGateway, 'capturePayment').mockImplementationOnce(async () => {
+      await db.execute('UPDATE orders SET reservation_expires_at = NOW(3) - INTERVAL 1 SECOND WHERE id = ?', [order.id]);
+      await expect(app.get(ReservationsService).expireOrderIfPastDeadline(order.id)).resolves.toBe(true);
+      if (taken) {
+        await request(app.getHttpServer()).post(`${prefix}/reservations`)
+          .set('Authorization', `Bearer ${rival.token}`)
+          .send({ locationId, items: [{ listingId: listing.id, quantity: 1 }] }).expect(201);
+      }
+      return { id: payment, orderId: attempt.gatewayOrderId, status: 'captured',
+        captured: true, amountPaise: attempt.amountPaise, currency: 'INR' };
+    });
+    try {
+      const result = await app.get(PaymentsService).settleGatewayPayment({
+        gatewayOrderId: attempt.gatewayOrderId, gatewayPaymentId: payment,
+        capturedAmountPaise: attempt.amountPaise, capturedCurrency: 'INR', alreadyCaptured: false,
+        actorType: 'WEBHOOK', actorId: null, rawPayload: {},
+      });
+      expect(capture).toHaveBeenCalledTimes(1);
+      if (taken) {
+        expect(result.status).toBe('REFUND_REQUIRED');
+        await refundsService.processRefund(String('refundId' in result && result.refundId));
+      }
+      expect(await db.query('SELECT status, refunded_paise, pickup_code FROM orders WHERE id = ?', [order.id]))
+        .toEqual([{ status: taken ? 'REFUNDED' : 'CONFIRMED', refunded_paise: taken ? attempt.amountPaise : 0,
+          pickup_code: taken ? null : expect.any(String) }]);
+      expect(await db.query('SELECT available_qty, reserved_qty FROM food_listings WHERE id = ?', [listing.id]))
+        .toEqual([{ available_qty: 0, reserved_qty: 1 }]);
+    } finally {
+      capture.mockRestore();
+    }
+  });
 
   it('retries capture after a transient error and never confirms an unverified capture response', async () => {
     const { order, attempt } = await authorizedAttempt('capretry');
