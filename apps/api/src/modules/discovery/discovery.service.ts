@@ -94,16 +94,14 @@ export class DiscoveryService {
       "m.verification_status = 'VERIFIED'",
       "m.fssai_status = 'VERIFIED'",
       '(m.fssai_valid_until IS NULL OR m.fssai_valid_until >= CURDATE())',
-      'ml.is_active = 1',
+      'ml.distance_exact <= ?',
       "fl.status = 'ACTIVE'",
       'fl.archived_at IS NULL',
       'fl.available_qty > 0',
       'fl.pickup_end > NOW(3)',
       'fl.best_before > NOW(3)',
-      "MBRContains(ST_GeomFromText(?, 4326, 'axis-order=long-lat'), ml.location)",
-      "ST_Distance_Sphere(ml.location, ST_GeomFromText(?, 4326, 'axis-order=long-lat')) <= ?",
     ];
-    const params: unknown[] = [polygon, originPoint, radiusMeters];
+    const params: unknown[] = [originPoint, polygon, radiusMeters];
 
     if (query.city && query.city.length > 0) {
       where.push('LOWER(ml.city) = LOWER(?)');
@@ -159,8 +157,10 @@ export class DiscoveryService {
       params.push(Math.round(query.pickupWithinHours * 60));
     }
 
+    // Materialize nearby locations once so distance is computed per shop
+    // before joining the matching listings. Filter on unrounded metres.
     const rows = await this.db.query<RowDataPacket[]>(
-      `SELECT
+      `SELECT /*+ NO_MERGE(ml) */
          fl.id AS listing_id, fl.category, fl.dietary_type, fl.discounted_price_paise, fl.original_price_paise,
          fl.available_qty, fl.pickup_start, fl.pickup_end, fl.image_url,
          m.id AS merchant_id, m.business_name, m.business_type, m.public_description,
@@ -168,13 +168,20 @@ export class DiscoveryService {
          ml.id AS location_id, ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.city,
          ml.pickup_slots_json, CAST(ml.lat AS DOUBLE) AS lat, CAST(ml.lng AS DOUBLE) AS lng,
          CAST(ml.avg_rating AS DOUBLE) AS avg_rating, ml.review_count,
-         ROUND(ST_Distance_Sphere(ml.location, ST_GeomFromText(?, 4326, 'axis-order=long-lat'))) AS distance_meters
+         ROUND(ml.distance_exact) AS distance_meters
        FROM food_listings fl
        JOIN merchants m ON m.id = fl.merchant_id
-       JOIN merchant_locations ml ON ml.id = fl.location_id
+       JOIN (
+         SELECT id, name, address_line1, neighborhood, city, pickup_slots_json,
+                lat, lng, avg_rating, review_count,
+                ST_Distance_Sphere(location, ST_GeomFromText(?, 4326, 'axis-order=long-lat')) AS distance_exact
+         FROM merchant_locations
+         WHERE is_active = 1
+           AND MBRContains(ST_GeomFromText(?, 4326, 'axis-order=long-lat'), location)
+       ) ml ON ml.id = fl.location_id
        WHERE ${where.join(' AND ')}
        ORDER BY distance_meters ASC, fl.pickup_end ASC`,
-      [originPoint, ...params],
+      params,
     );
 
     const storeMap = new Map<
