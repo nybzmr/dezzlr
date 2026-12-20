@@ -14,7 +14,7 @@
     "db:reset-admin-password": "tsx src/database/cli-reset-admin-password.ts",
     "test:unit": "jest --config jest.unit.config.cjs",
     "test:integration": "jest --config jest.integration.config.cjs --runInBand",
-    "test:bench": "tsx test/benchmarks/run-benchmarks.ts"
+    "test:bench": "bash test/benchmarks/run.sh"
   },
   "dependencies": {
     "@dezzlr/shared": "*",

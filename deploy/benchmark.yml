@@ -1,0 +1,42 @@
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_DATABASE: bench
+      MYSQL_USER: bench
+      MYSQL_PASSWORD: ${BENCH_DB:?}
+    ports: ["127.0.0.1::3306"]
+    command: ["--character-set-server=utf8mb4","--collation-server=utf8mb4_unicode_ci","--max-connections=250","--default-time-zone=+00:00"]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
+      interval: 2s
+      retries: 40
+  api:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    cpus: 2
+    mem_limit: 4g
+    depends_on:
+      mysql:
+        condition: service_healthy
+    ports: ["127.0.0.1::3001"]
+    environment:
+      NODE_ENV: staging
+      TRUST_PROXY: "true"
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_NAME: bench
+      DB_USER: bench
+      DB_PASSWORD: ${BENCH_DB:?}
+      JWT_ACCESS_SECRET: ${BENCH_ACCESS:?}
+      RAZORPAY_WEBHOOK_SECRET: ${BENCH_HOOK:?}
+      PAYMENT_PROVIDER: simulated_razorpay
+      SMS_PROVIDER: console
+      EMAIL_PROVIDER: disabled
+      JOB_WORKER_ENABLED: "true"
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:3001/ready').then(r=>process.exit(r.ok?0:1))"]
+      interval: 2s
+      retries: 30
