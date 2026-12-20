@@ -77,7 +77,33 @@ if (process.argv.includes('--boot')) {
       exec('sh', '-ec', `ADMIN_EMAIL=bootstrap@example.invalid ADMIN_FULL_NAME=Test ADMIN_PASSWORD=$(node -p "require('crypto').randomBytes(32).toString('hex')") node apps/api/dist/database/cli-create-admin.js`);
       const ca = compose('exec', '-T', 'web', 'cat', '/data/caddy/pki/authorities/local/root.crt');
       exec('node', '-e', readFileSync('deploy/check-https.cjs', 'utf8'), '--', ca);
+
+      const recovery = (...args) => {
+        const result = spawnSync('bash', ['deploy/recovery.sh', ...args], {
+          env: { ...env, COMPOSE_PROJECT_NAME: project, COMPOSE_ENV_FILES: '/dev/null',
+            COMPOSE_FILE: 'docker-compose.yml:deploy/test-compose.yml',
+            RESTIC_PASSWORD: env.METRICS_TOKEN, RESTIC_REPOSITORY: '/repo' },
+          encoding: 'utf8', timeout: 120000,
+        });
+        assert.equal(result.status, 0, result.stderr.slice(-1000));
+      };
+      const probe = spawnSync(process.execPath, ['deploy/watch.mjs', 'check'], {
+        env: { ...env, COMPOSE_PROJECT_NAME: project, COMPOSE_ENV_FILES: '/dev/null',
+          COMPOSE_FILE: 'docker-compose.yml:deploy/test-compose.yml' }, encoding: 'utf8',
+      });
+      assert.equal(probe.status, 0, probe.stdout + probe.stderr);
+      recovery('init');
+      recovery('backup');
+      compose('down', '--volumes');
+      compose('up', '--wait', 'mysql');
+      recovery('restore', 'latest');
+      compose('up', '--wait', 'api');
+      assert.equal(exec('sh', '-ec', 'cat "$PRIVATE_UPLOAD_DIR/probe" "$PRIVATE_UPLOAD_DIR/../public-media/probe"'), 'private\npublic\n');
+      assert.equal(compose('exec', '-T', 'mysql', 'sh', '-ec',
+        'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" "$MYSQL_DATABASE" -Nse "SELECT COUNT(*) FROM users"').trim(), '2');
+      console.log('Restored both users and both upload probes into fresh volumes');
     } finally {
+      spawnSync('docker', ['volume', 'rm', project + '-repo'], { env });
       compose('down', '--volumes', '--rmi', 'local');
     }
   });
