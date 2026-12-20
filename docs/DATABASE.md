@@ -37,8 +37,8 @@ Migrations live in [`apps/api/migrations/`](../apps/api/migrations) and are exec
 
 ## Concurrency & Security Invariants
 
-1. **Migration Tracking**: `migrator.ts` creates `schema_migrations (id VARCHAR(120) PRIMARY KEY, applied_at DATETIME(3))`, sorts `.sql` files lexicographically (`001_...` through `023_...`), and executes unapplied files inside DDL runs.
-2. **Row Lock Order**: State changes inside `DatabaseService.withTransaction` lock `SELECT ... FROM orders WHERE id = ? FOR UPDATE` first, followed by `payment_attempts`, `users` (when applicable), and `food_listings` ordered by `id ASC`.
+1. **Migration Tracking**: `migrator.ts` creates `schema_migrations (id VARCHAR(120) PRIMARY KEY, applied_at DATETIME(3))`, sorts `.sql` files lexicographically (`001_...` through `023_...`), and records each filename after its SQL completes. A partial DDL failure can leave changes without a history entry. Compare actual schema and history before retrying. See [finding 04](review/FINDINGS.md).
+2. **Row Lock Order**: Reservation creation locks the customer and then sorted listings before inserting an order. Payment settlement for an existing order locks `SELECT ... FROM orders WHERE id = ? FOR UPDATE` first, followed by `payment_attempts`, `users` (when applicable), and `food_listings` ordered by `id ASC`.
 3. **Integer Paise Columns**: Prices, fees, taxes, refunds, payables, and payout batch sums use integer `INT` / `BIGINT` paise columns (`food_subtotal_paise`, `reservation_fee_paise`, `reservation_fee_tax_paise`, `total_paise`, `amount_charged_paise`, `refunded_paise`).
 4. **Encrypted Payout Storage**: `merchant_payout_accounts` stores `bank_account_enc` (`VARBINARY(255)`) encrypted with AES-256-GCM (`PAYOUT_DATA_KEY`), alongside `bank_ifsc`, masked `bank_account_last4`, and `upi_vpa`.
 5. **Skip-Locked Worker**: `background_jobs` leases pending work atomically via `FOR UPDATE SKIP LOCKED` with exponential backoff up to `DEAD_LETTER`.

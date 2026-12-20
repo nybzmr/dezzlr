@@ -1,6 +1,23 @@
-# Phase 7 · Local benchmarks complete
+# Phase 8 complete · System design documentation
 
-20 December 2026 · hardening. Keep the untracked DEZZLR_CODEX_PROMPT.md. Read [the benchmark report](../../BENCHMARKS.md) for reproduction, environment, all percentiles, throughput and caveats. Phase 8 has not started. Wait for owner approval.
+20 December 2026 · `hardening` · implementation reviewed at 9c2eb8a. **Stop here. Phase 9 has not started.** Preserve the untracked DEZZLR_CODEX_PROMPT.md.
+
+## Done
+
+- Rewrote the [README](../../README.md), [local walkthrough](../../MANUAL_TESTING.md), [architecture with six Mermaid diagrams](../../ARCHITECTURE.md) and [eight decision records](../ADR/). Corrected [API roles](../API.md) and [database lock ordering](../DATABASE.md). See [finding 60](FINDINGS.md).
+- Added [consistency and recovery](../CONSISTENCY.md), [security boundaries](../SECURITY.md), [scaling triggers and limitations](../SCALING.md) and an [interview guide with four résumé bullets and claims to avoid](../INTERVIEW_GUIDE.md). Measurements come exclusively from [BENCHMARKS.md](../../BENCHMARKS.md). Proposed thresholds are planning criteria.
+- Documentation checks covered Mermaid parsing, local links, commands, benchmark values and whitespace. The API route-policy test passed. In a temporary Git export with existing dependencies, simulated payments, push disabled and disposable Docker MySQL 8.4 on a random loopback port, migration and seed succeeded. A second migration reported “Migrations up to date.” The development Compose override alone lacks an API build or image, so the README starts MySQL directly.
+- Documentation only. No benchmark rerun, full regression suite, provider calls or deployment in this phase.
+
+## Pending and open question
+
+Should [PROGRESS.md](../../PROGRESS.md) and [PROJECT_STATE.md](../../PROJECT_STATE.md) be archived together, retained or deleted? Both remain untouched pending approval. The first records older UI batches and duplicated payout guidance. The second still calls for production Google credentials despite the SMS-only configuration. Keep the dated review evidence below.
+
+Earlier risks remain open, including interrupted migrations, incomplete record-level authorization and file review, native and provider checks, domain and mailbox verification, remote recovery, VM capacity and tail latency. See [findings](FINDINGS.md) and [operations](../OPERATIONS.md).
+
+## Historical Phase 7 checkpoint
+
+20 December 2026 · hardening. Keep the untracked DEZZLR_CODEX_PROMPT.md. Read [the benchmark report](../../BENCHMARKS.md) for reproduction, environment, all percentiles, throughput and caveats.
 
 - c934ba8 replaces the obsolete harness. 409bf7f retries a duplicate order number after a failing MySQL regression. c24abc8 reduces repeated distance calculations. efa3559 splits secondary customer routes and adds a gzip check. See findings 08 and 56–59.
 - Local Apple M2, production API Dockerfile with staging configuration, simulated Razorpay and console SMS. Final BENCH_PAGE=1 npm run test:bench passed. At 50 clients discovery p95 was 119.3 ms and p99 407.8 ms. Both 200-buyer waves passed. No unexpected errors or stock or money mismatches through 2,515 collections. Stress exceeded the 1 s diagnostic p95 threshold for discovery and webhooks at the first stress level. No measured crash point.

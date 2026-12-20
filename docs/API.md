@@ -1,7 +1,7 @@
 # Dezzlr API Reference (`v1`)
 
 Base URL: `/api/v1` (default local API origin `http://localhost:3001/api/v1`).
-All currency amounts use **integer paise**. All timestamps are ISO-8601 UTC strings.
+All currency amounts use **integer paise**. See the [route inventory](review/ROUTES.md) for the complete controller list and role declarations.
 
 ---
 
@@ -19,8 +19,8 @@ All currency amounts use **integer paise**. All timestamps are ISO-8601 UTC stri
 | `PATCH /auth/me` | Any auth | Update `fullName`, `email`, `preferredLocale`, `dietPreference` (`ALL\|VEG\|EGG\|NON_VEG`), `preferredCity`, `preferredLocalityId`, and `notificationsEnabled` |
 | `PATCH /auth/preferences` | Any auth | Update `preferredLocale` |
 | `POST /auth/referral/redeem` | `CUSTOMER` | Redeem an invite code prior to placing an active or paid order |
-| `POST /auth/phone/request-otp` | `CUSTOMER` | Issue a 6-digit phone verification OTP (`console` in dev/test; MSG91 in production) |
-| `POST /auth/phone/verify-otp` | `CUSTOMER` | Verify phone OTP and set `verified_phone` and `phone_verified_at` |
+| `POST /auth/phone/request-otp` | Any auth | Issue a 6-digit phone verification OTP (`console` in dev/test; MSG91 in production) |
+| `POST /auth/phone/verify-otp` | Any auth | Verify phone OTP and set `verified_phone` and `phone_verified_at` |
 | `DELETE /auth/me` | `CUSTOMER` | Anonymize customer PII and deactivate account (returns `409` while active holds, confirmed pickups, or open disputes exist) |
 
 ---
@@ -29,6 +29,7 @@ All currency amounts use **integer paise**. All timestamps are ISO-8601 UTC stri
 
 | Method & Path | Auth | Purpose |
 | --- | --- | --- |
+| `GET /discovery/stores` · `GET /discovery/stores/:locationId` | Public | Nearby shops and a selected location’s catalogue |
 | `GET /discovery/listings` | Public | Nearby `ACTIVE` itemized listings filtered by `lat`, `lng`, `radiusKm`, `category`, `q`, `dietaryType` (`VEG\|EGG\|NON_VEG`), and `dietPreference` (`ALL\|VEG\|EGG\|NON_VEG`) |
 | `GET /discovery/listings/:id` | Public | Listing detail including store FSSAI metadata, coordinates, food safety/allergens, `dietaryType`, `listingType`, `portionLabel`, pickup window, and estimated prepay totals |
 | `GET /favorites` | `CUSTOMER` | Followed store locations with active listing counts |
@@ -41,13 +42,13 @@ All currency amounts use **integer paise**. All timestamps are ISO-8601 UTC stri
 
 | Method & Path | Auth | Purpose |
 | --- | --- | --- |
-| `POST /reservations` | `CUSTOMER` | Acquire inventory lock (`orders` -> `food_listings`), verify verified phone eligibility, compute integer prepay breakdown, and create order (`FEE_PENDING`) |
+| `POST /reservations` | `CUSTOMER` | Lock the customer, check phone eligibility, lock listings in ID order, compute integer prepay breakdown, and create order (`FEE_PENDING`) |
 | `GET /orders/my` | `CUSTOMER` | Customer orders with pickup window bounds, itemized details (`dietaryType`, `listingType`, `portionLabel`), missed-pickup time and settlement, dispute state, `pickupCode`, and `qrToken` |
 | `GET /orders/impact` | `CUSTOMER` | Personal and community rescued order/savings metrics (`totalMoneySavedPaise`, `estimatedFoodSavedKg`, `estimatedCo2AvoidedKg`, `recentRescues`) |
 | `GET /orders/:id` | `CUSTOMER` | Full order detail with pickup instructions and store coordinates |
 | `POST /orders/:id/cancel` | `CUSTOMER` | Release an unpaid hold. Paid orders return 409. |
-| `POST /orders/:orderId/payment/initiate` | `CUSTOMER` | Create `payment_attempts` row and return Razorpay order payload or hosted mobile checkout URL |
-| `POST /orders/:orderId/payment/verify` | `CUSTOMER` | Verify Razorpay signature (`gatewayOrderId`, `gatewayPaymentId`, `signature`) and confirm order |
+| `POST /orders/:orderId/payment/initiate` | `CUSTOMER` | Create or reuse a `payment_attempts` row and return Razorpay order payload or hosted mobile checkout URL |
+| `POST /orders/:orderId/payment/verify` | `CUSTOMER` | Verify checkout signature and payment details, then settle under [stock and refund rules](CONSISTENCY.md) |
 | `POST /orders/:orderId/payment/simulate` | `CUSTOMER` | Non-production outcome simulator (`success`, `failure`, `duplicate_webhook`, `delayed_after_expiry`) |
 | `GET /checkout/:attemptId` | Public (signed query) | Hosted checkout HTML view for native mobile fallback/redirect flows |
 | `POST /checkout/:attemptId/complete` | Public (signed payload) | Finalize hosted checkout attempt callback |
@@ -61,16 +62,18 @@ All currency amounts use **integer paise**. All timestamps are ISO-8601 UTC stri
 
 | Method & Path | Role | Purpose |
 | --- | --- | --- |
-| `GET /merchant/me` · `PATCH /merchant/me` | `MERCHANT_*` | Read or update merchant profile details |
-| `POST /merchant/documents/upload` · `POST /merchant/documents` | `MERCHANT_OWNER` | Upload private KYC/FSSAI verification documents |
-| `GET /merchant/documents/:docId/file` | `MERCHANT_*` | Stream authorized private KYC document bytes |
+| `GET /merchant/me` | Owner, staff | Read merchant profile details |
+| `PATCH /merchant/me` | Owner | Update merchant profile details |
+| `POST /merchant/documents/upload` | Owner | Upload private KYC/FSSAI documents as multipart files |
+| `POST /merchant/documents` | Owner | Legacy URL submission returns HTTP 400 |
+| `GET /merchant/documents/:docId/file` | Owner | Stream authorized private KYC document bytes |
 | `POST /merchant/locations` · `PATCH /merchant/locations/:locationId/status` | `MERCHANT_OWNER` | Create locations or toggle active status |
 | `POST /merchant/staff` | `MERCHANT_OWNER` | Add store counter staff member |
 | `GET /merchant/analytics` | `MERCHANT_*` | Store revenue, rescued units, and order status breakdown |
 | `GET /merchant/listings` · `POST /merchant/listings` · `PATCH /merchant/listings/:id` | `MERCHANT_*` | Manage itemized food listings with mandatory `dietaryType` (`VEG\|EGG\|NON_VEG`) |
 | `POST /merchant/listings/:id/pause` · `/resume` · `/withdraw` | `MERCHANT_*` | Listing availability transitions |
 | `GET /merchant/orders` · `POST /merchant/orders/:id/cancel` | `MERCHANT_*` | List or cancel store orders. Paid cancellations refund the complete charge, including the fee. Unsafe food also blocks the listing. |
-| `POST /merchant/qr/inspect` · `/collect` · `/verify` | `MERCHANT_*` | Validate signed QR token or 6-character pickup code and atomically transition order to `COLLECTED` |
+| `POST /merchant/qr/inspect` · `/collect` · `/verify` | `MERCHANT_*` | Inspect previews the order. Collect and verify recheck the QR or pickup code and atomically mark the order `COLLECTED` |
 | `GET /merchant/no-shows` | Owner, staff | Read-only missed pickup history scoped to the merchant and assigned location. |
 | `GET /merchant/payout-account` · `PUT /merchant/payout-account` | `MERCHANT_OWNER` | Read masked or update UPI VPA / AES-256-GCM encrypted bank payout details |
 | `GET /merchant/payouts` · `GET /merchant/settlements` | `MERCHANT_*` | View `merchant_payables` holds, eligible items, and payout batch history |
@@ -85,7 +88,7 @@ All currency amounts use **integer paise**. All timestamps are ISO-8601 UTC stri
 | Support & Incidents | `POST /support/tickets`, `GET /support/tickets/my`, `POST /incidents` |
 | Public Config | `GET /config/public` |
 | Admin (`ADMIN`) | `GET /admin/analytics`, `GET /admin/merchants`, `GET /admin/merchants/:id/no-show-stats`, `GET /admin/documents/:docId/file`, `POST /admin/merchants/:id/verify`, `POST /admin/merchants/:id/payout-account/verify`, `GET /admin/listings`, `POST /admin/listings/:id/moderate`, `GET /admin/orders`, `GET /admin/users`, `PATCH /admin/users/:id/status`, `GET /admin/tickets`, `PATCH /admin/tickets/:id`, `GET /admin/incidents`, `PATCH /admin/incidents/:id`, `GET /admin/jobs`, `POST /admin/jobs/:id/retry`, `GET /admin/audit-logs`, `GET /admin/disputes`, `POST /admin/disputes/:id/resolve`, `GET /admin/payouts/eligible-preview`, `GET/POST /admin/payouts/batches`, `GET /admin/payouts/batches/:id`, `GET /admin/payouts/batches/:id/export.csv`, `POST /admin/payouts/batches/:id/mark-paid`, `GET /admin/finance/summary`, `POST /orders/:orderId/refund`, `GET/PATCH /admin/settings` |
-| Health & Metrics | `GET /health`, `GET /ready`, `GET /metrics` (optional `X-Metrics-Token` header) |
+| Health & Metrics | `GET /health`, `GET /ready`, `GET /metrics` at the internal root. Ready and metrics require `X-Metrics-Token` when configured. |
 
 ## Finance and merchant filters
 

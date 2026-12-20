@@ -152,8 +152,14 @@ See [benchmark evidence and exact workload](../../BENCHMARKS.md). Baseline paths
 
 **59 · P2 open · Stress and tail latency.** Repeat the stress400 and stress800 levels in apps/api/test/benchmarks/run.mjs:316–325. Final 50-client store p99 rose from 282.2 to 407.8 ms despite lower p95. At 425 concurrent signed captures p95 reached 1,170.8 ms, delaying payment acknowledgement. Inspect src/modules/payments/payments.service.ts:675–699 and database waits on staging before changing concurrency or durability. No failure of the requested peak objectives on the Mac.
 
+## Phase 8 documentation review · 20 December 2026
+
+**60 · P2 resolved · API role and upload guidance.** At 9c2eb8a compare docs/API.md:64–66 with apps/api/src/modules/merchants/merchants.controller.ts:56–113. The guide grouped profile edits and private document downloads with staff access and described a rejected URL route as an upload. Following it would lead to authorization or validation errors. The guide now separates owner actions and the multipart route. Run `npm run test:unit -w @dezzlr/api -- --runInBand route-policy.spec.ts` to compare controller roles with the inventory. This checks declarations only. Runtime policy is unchanged.
+
+[Architecture](../../ARCHITECTURE.md), [security](../SECURITY.md) and [limits](../SCALING.md) describe the current implementation. Earlier entries retain their historical evidence. Findings 04, 53 and 59 remain open. The two root progress summaries await an owner decision.
+
 ## Fix sequence
 
 1. Phase 1 closed 01–03 on fresh volumes. Keep 04 open before populated upgrades. Phase 2 implementation and local checks are recorded in STATUS and SECURITY. Security sign-off is outstanding.
 2. Preserve the SMS-only decision in 05 and handle 09 with compatibility checks. Include 13–14 in single-instance and device testing. The owner settled 06–07 in Phase 3.
-3. Phase 5 expands regression coverage. Phase 6 addresses 10–11 and recovery. Phase 7 replaced 08. Reconcile remaining documentation in Phase 8. Optimize 16–17 only with measured benefit or improved testability.
+3. Phase 5 expands regression coverage. Phase 6 addresses 10–11 and recovery. Phase 7 replaced 08. Phase 8 reconciled system design documentation. Optimize 16–17 only with measured benefit or improved testability.
