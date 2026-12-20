@@ -194,7 +194,7 @@ export default function HelpTab() {
               {publicConfig?.grievanceOfficer?.name ?? 'Dezzlr Grievance Officer'}
             </Text>
             <Text style={styles.grievanceInfo}>
-              {publicConfig?.grievanceOfficer?.email ?? 'grievance@dezzlr.in'} ·{' '}
+              {publicConfig?.grievanceOfficer?.email ?? 'grievance@dezzlr.com'} ·{' '}
               {publicConfig?.grievanceOfficer?.phone ?? '+91-80000-00000'}
             </Text>
           </View>

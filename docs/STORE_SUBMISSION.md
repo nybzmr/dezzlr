@@ -9,10 +9,10 @@ Unified pre-submission checklist covering **Google Play Console** and **Apple Ap
 - **iOS Bundle Identifier**: `com.dezzlr.customer` (`eas build --platform ios --profile production` -> signed `.ipa`, `ITSAppUsesNonExemptEncryption: false`)
 - **URL Scheme**: `dezzlr://` (used by hosted Razorpay checkout redirect `dezzlr://payment-result`)
 - **Required Live HTTPS URLs**:
-  - **Privacy Policy URL**: `https://dezzlr.in/privacy`
-  - **Terms of Service / Cancellation & No-Show Policy URL**: `https://dezzlr.in/legal/terms`
-  - **Support & Grievance Contact URL**: `https://dezzlr.in/support`
-  - **Web Account Deletion URL**: `https://dezzlr.in/account/delete` (in-app deletion triggers `DELETE /api/v1/auth/me` from **You -> Delete my account**)
+  - **Privacy Policy URL**: `https://dezzlr.com/privacy`
+  - **Terms of Service / Cancellation & No-Show Policy URL**: `https://dezzlr.com/legal/terms`
+  - **Support & Grievance Contact URL**: `https://dezzlr.com/support`
+  - **Web Account Deletion URL**: `https://dezzlr.com/account/delete` (in-app deletion triggers `DELETE /api/v1/auth/me` from **You -> Delete my account**)
 
 ## 2. Permissions & Business Model Disclosure
 

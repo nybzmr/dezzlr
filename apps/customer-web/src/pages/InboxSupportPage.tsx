@@ -340,7 +340,7 @@ export function InboxSupportPage() {
               <div className="flex items-center gap-1.5">
                 <Mail className="h-3.5 w-3.5 text-[#0B5D3B]" />
                 <span>
-                  {publicConfig?.grievanceOfficer?.email ?? 'grievance@dezzlr.in'}
+                  {publicConfig?.grievanceOfficer?.email ?? 'grievance@dezzlr.com'}
                 </span>
               </div>
               <div className="flex items-center gap-1.5">

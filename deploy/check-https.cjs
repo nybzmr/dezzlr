@@ -60,6 +60,7 @@ async function checkRegistration() {
   assert.equal(headers['access-control-allow-origin'], 'https://' + host);
   const cookie = headers['set-cookie']?.find(value => value.startsWith('dezzlr_refresh_customer='));
   assert.ok(cookie);
+  assert.doesNotMatch(cookie, /;\s*domain=/i);
   for (const flag of ['Secure', 'HttpOnly', 'SameSite=Lax', 'Path=/api/v1/auth']) {
     assert.ok(cookie.split('; ').includes(flag), 'Missing cookie attribute ' + flag);
   }

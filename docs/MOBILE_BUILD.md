@@ -23,8 +23,8 @@ Build-profile API URLs are declared in `apps/customer-mobile/eas.json`:
 | Profile | Distribution | Android Artifact | iOS Artifact | `EXPO_PUBLIC_API_URL` |
 |---|---|---|---|---|
 | `development` | `internal` (`developmentClient: true`) | Dev client `.apk` | Ad-hoc dev `.ipa` | `http://127.0.0.1:3001/api/v1` (override with Mac LAN IP for physical devices, e.g. `http://192.168.1.x:3001/api/v1`) |
-| `preview` | `internal` | Internal `.apk` | Ad-hoc `.ipa` | `https://staging-api.dezzlr.in/api/v1` |
-| `production` | `store` (`autoIncrement: true`) | Signed `.aab` | App Store `.ipa` | `https://api.dezzlr.in/api/v1` |
+| `preview` | `internal` | Internal `.apk` | Ad-hoc `.ipa` | `https://staging-api.dezzlr.com/api/v1` |
+| `production` | `store` (`autoIncrement: true`) | Signed `.aab` | App Store `.ipa` | `https://api.dezzlr.com/api/v1` |
 
 For local Metro runs without EAS, create `apps/customer-mobile/.env`:
 

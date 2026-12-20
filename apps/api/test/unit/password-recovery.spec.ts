@@ -118,7 +118,7 @@ describe('Password Recovery, Email Providers & Admin Reset CLI Unit Tests', () =
         ...process.env,
         NODE_ENV: 'production',
         DB_PASSWORD: 'prod_strong_mysql_password_9876',
-        CORS_ORIGINS: 'https://dezzlr.in',
+        CORS_ORIGINS: 'https://dezzlr.com',
         PAYMENT_PROVIDER: 'razorpay',
         RAZORPAY_KEY_ID: 'rzp_live_actualkey123456',
         RAZORPAY_KEY_SECRET: 'actual_razorpay_live_secret_9876543210',
@@ -152,7 +152,7 @@ describe('Password Recovery, Email Providers & Admin Reset CLI Unit Tests', () =
         ...baseConfig,
         EMAIL_PROVIDER: 'resend',
         RESEND_API_KEY: 're_test_key',
-        EMAIL_FROM: 'Dezzlr <no-reply@dezzlr.in>',
+        EMAIL_FROM: 'Dezzlr <no-reply@dezzlr.com>',
       });
       await resend.sendPasswordResetOtp('zmrnyb@gmail.com', '654321', {
         fullName: 'Nayaab',

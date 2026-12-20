@@ -1,5 +1,22 @@
 # Dezzlr production Compose deployment
 
+## DNS plan for dezzlr.com
+
+Proposed records only. Inventory existing DNS and services first. Leave occupied names and mail records untouched until an approved cutover. Use DNS-only A records with TTL 300 seconds initially. Each column targets its own host's reserved public IPv4 address.
+
+| Caddy setting | Production record | Staging record |
+|---|---|---|
+| CUSTOMER_DOMAIN | @ (dezzlr.com) | staging |
+| MERCHANT_DOMAIN | merchant | staging-merchant |
+| ADMIN_DOMAIN | admin | staging-admin |
+| API_DOMAIN | api | staging-api |
+
+Add AAAA only for working public IPv6 on the same host. No wildcard, www, separate checkout, assets, database or monitoring record is needed. Verify grievance@dezzlr.com separately with the mail operator. The app stack does not provision a mailbox.
+
+Use [production](../deploy/production.env.example) or [staging](../deploy/staging.env.example) on **separate hosts**, with isolated secrets, data, provider accounts and backups. For staging substitute .env.staging throughout and use Expo preview, test credentials and restricted egress. Production-mode Compose selects real provider adapters even on staging. Never run it with live credentials for a rehearsal. For fully local checks use the disposable test below.
+
+Caddy takes the four names directly from Compose. Each portal uses its own /api/v1 proxy. Allow just that environment's three web origins. Keep Secure, HttpOnly refresh cookies host-only (omit Domain). All eight names share a browser site, so retain explicit Origin checks. Expo uses the API host directly. Use the same environment's API host for the payment webhook. See [operations](OPERATIONS.md) for recovery and releases.
+
 ## Clean installation
 
 Use one host with Docker Engine and Docker Compose v2.24.4+ or newer. The image builds install their own dependencies. One API runs the jobs and migrations. MySQL 8.4 and the API have no published ports. Caddy serves three separate web origins and an API hostname for Expo and webhooks.
@@ -7,7 +24,7 @@ Use one host with Docker Engine and Docker Compose v2.24.4+ or newer. The image 
 1. Point four distinct DNS names at the host. Open inbound TCP 80 and 443 for [Caddy automatic HTTPS](https://caddyserver.com/docs/automatic-https). Use bare hostnames in the domain fields. Set CORS_ORIGINS to the three exact HTTPS web origins without trailing slashes.
 2. From the repository root, prepare a **new** file with `umask 077 && cp -n deploy/production.env.example .env.production`. Fill it from a secret manager. Use distinct random values as indicated. Keep an independent protected copy of PAYOUT_DATA_KEY. Losing it prevents decryption of bank details. Avoid conflicting exported shell variables, which take precedence over the file. Never print rendered Compose configuration with real values.
 3. Supply live Razorpay credentials and the matching webhook secret for `https://<API_DOMAIN>/api/v1/payments/webhooks/razorpay`. Configure an approved [MSG91 SMS flow](https://docs.msg91.com/en/sms/send-sms) with matching sender and template variables. Verify delivery and payment events separately before launch. Boot checks do not validate provider credentials.
-4. Match API_DOMAIN to the production EXPO_PUBLIC_API_URL in [eas.json](../apps/customer-mobile/eas.json), currently `https://api.dezzlr.in/api/v1`. Rebuild after URL changes. [Expo embeds public variables in bundles](https://docs.expo.dev/guides/environment-variables/). Keep secrets out of them. See [mobile builds](MOBILE_BUILD.md).
+4. Match API_DOMAIN to the production EXPO_PUBLIC_API_URL in [eas.json](../apps/customer-mobile/eas.json), currently `https://api.dezzlr.com/api/v1`. Rebuild after URL changes. [Expo embeds public variables in bundles](https://docs.expo.dev/guides/environment-variables/). Keep secrets out of them. See [mobile builds](MOBILE_BUILD.md).
 5. On a fresh installation run the following from the root.
 
 ```sh
