@@ -1,4 +1,15 @@
-# Phase 5 complete · awaiting approval for Phase 6
+# Phase 6 · local operations verified, hosting choice pending
+
+20 December 2026 · hardening. Keep the untracked brief. Read [operations](../OPERATIONS.md), [DNS](../DEPLOYMENT.md) and findings 10–11. No live changes. No approval for Phase 7 yet.
+
+- 67aabf6 aligns the two sets of four hosts, support contacts and Expo. The new domain tests first failed on placeholder production names and absent staging settings. Both passed after the change. No former domain remains in tracked source. Caddy reads environment variables and secure cookies remain host-only.
+- 6aa45e4 added coordinated encrypted backup, empty-target restore and failure counts. ede1228 added CI checks and operator-triggered upgrades. The first bind-mounted drill failed on Docker file sharing I/O. Docker scratch volume rerun of node scripts/production.test.mjs --boot passed 5/5 in 65.254 s. Restored two users and private/public probes on fresh MySQL 8.4 and app volumes. Checked startup, local TLS, host-only cookie, readiness and clean monitoring probe. Encrypted repository was a separate local Docker volume. No remote restore, real customer data or external notification tested.
+- npm run build and npm run typecheck completed. Vite chunk warnings remain. npm run test:unit passed 25 shared, 89 API, 17 customer-web and 57 portal tests. npm run test:coverage passed 151/151 in 30.096 s on disposable MySQL. npm run test:e2e passed merchant, customer, staff and admin/refund checkpoints. node --test scripts/{domains,ops,mobile-dependencies}.test.mjs passed 5/5.
+- npm audit --omit=dev --audit-level=high reported 0 vulnerabilities. CI Oxlint command reported 7 warnings and 0 errors. Gitleaks 8.24.2 initially flagged 40 tracked synthetic fixtures. Restricted exceptions to exact values in specific files. Clean export reported no leaks and a random canary in core.spec.ts reported one. GitHub Actions and release on a real VM untested.
+- Offline Expo export:android with production URL and export:ios with preview URL succeeded. rg -alF found the expected URL in each Hermes bundle. No native builds or provider calls.
+- Owner decision needed on hosting and maintenance/recovery tolerance. No infrastructure purchased, DNS changes, cron activation, provider edits or live deployment. Before pilot verify external backups and paging, domain availability, mail, certificate issuance, staging release/rollback and independent uptime checks. Earlier security, migration, provider and device gaps remain. Wait for owner before Phase 7.
+
+## Historical Phase 5 checkpoint
 
 20 December 2026 · hardening. Leave the untracked DEZZLR_CODEX_PROMPT.md in place. Read [Phase 5 results and reproduction](PHASE5.md), [findings](FINDINGS.md), [map](MAP.md), [routes](ROUTES.md) and [settlement rules](../PRICING_AND_SETTLEMENT.md).
 

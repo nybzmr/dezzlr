@@ -68,9 +68,9 @@ Migration 017 adds `CHECK_PUSH_RECEIPTS` to the job types. Deploy the API and wo
 
 ## Persistence and upgrades
 
-Retain the Compose project name and volumes for MySQL, private uploads, public media and Caddy state. Never use `down -v` on a deployment. Before upgrades, back up MySQL and both upload trees together. The current SQL backup alone is insufficient.
+Retain the Compose project name and volumes for MySQL, private uploads, public media and Caddy state. Never use `down -v` on a deployment. Before upgrades, back up MySQL and both upload trees together. Use the [coordinated recovery procedure](OPERATIONS.md). The legacy SQL scripts omit uploads.
 
-For installations predating Phase 1, stop writes and preserve any files from the old API container's /var/dezzlr/public-media **before** removing or recreating it. Restore them into the new dezzlr_public_media volume. Check ownership on both volumes, including any pre-existing root-owned dezzlr_private_uploads. The runtime is node (UID/GID 1000). Image directory permissions initialize fresh volumes only. Verify reads and writes before reopening. No populated-volume migration or restore has been rehearsed.
+For installations predating Phase 1, stop writes and preserve any files from the old API container's /var/dezzlr/public-media **before** removing or recreating it. Restore them into the new dezzlr_public_media volume. Check ownership on both volumes, including any pre-existing root-owned dezzlr_private_uploads. The runtime is node (UID/GID 1000). Image directory permissions initialize fresh volumes only. Verify reads and writes before reopening. Fresh-volume restoration was rehearsed with disposable data only. Legacy populated-volume upgrades remain untested.
 
 ## Disposable verification
 
