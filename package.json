@@ -29,6 +29,8 @@
     "test:unit": "npm run test:unit --workspace=@dezzlr/shared && npm run test:unit --workspace=@dezzlr/api && npm run test:unit --workspace=@dezzlr/customer-web && npm run test:portals",
     "test:portals": "vitest run --config apps/customer-web/vitest.config.ts scripts/portal-tests",
     "test:integration": "npm run test:integration --workspace=@dezzlr/api",
+    "test:coverage": "bash scripts/test-mysql.sh npm exec -w @dezzlr/api -- jest --config jest.coverage.config.cjs --runInBand",
+    "test:e2e": "bash scripts/test-mysql.sh node scripts/browser.test.mjs",
     "test:bench": "npm run test:bench --workspace=@dezzlr/api",
     "typecheck": "npm run typecheck --workspace=@dezzlr/shared && npm run typecheck --workspace=@dezzlr/api && npm run typecheck --workspace=@dezzlr/customer-web && npm run typecheck --workspace=@dezzlr/customer-mobile && npm run typecheck --workspace=@dezzlr/merchant && npm run typecheck --workspace=@dezzlr/admin"
   },
@@ -39,5 +41,8 @@
     "css-select@5.2.2": {
       "css-what": "8.1.0"
     }
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.0"
   }
 }
