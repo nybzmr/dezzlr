@@ -679,6 +679,28 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(Number(settlementCountRow.cnt)).toBe(0);
   });
 
+  test('order number collision retries without consuming a second unit', async () => {
+    const shop = await registerVerifiedMerchant('number-retry');
+    const listing = await publishListing(shop.token, shop.locationId, { totalQty: 3 });
+    const reserve = (token: string) => request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ locationId: shop.locationId, items: [{ listingId: listing.id, quantity: 1 }] });
+    const first = await reserve((await registerCustomer('number-a')).token).expect(201);
+    const second = await registerCustomer('number-b');
+    const suffix = Buffer.from(first.body.orderNumber.split('-').pop(), 'hex');
+    const random = jest.spyOn(crypto, 'randomBytes').mockImplementationOnce(() => suffix);
+    try {
+      const result = await reserve(second.token).expect(201);
+      expect(result.body.orderNumber).not.toBe(first.body.orderNumber);
+      expect(random).toHaveBeenCalledWith(3);
+      expect(await db.query('SELECT reserved_qty FROM food_listings WHERE id = ?', [listing.id]))
+        .toEqual([{ reserved_qty: 2 }]);
+    } finally {
+      random.mockRestore();
+    }
+  });
+
   test('2. High concurrency reservations: 80 concurrent buyers vs 5 units yields 0 oversell', async () => {
     const merchant = await registerVerifiedMerchant('conc-res');
     const listing = await publishListing(merchant.token, merchant.locationId, {

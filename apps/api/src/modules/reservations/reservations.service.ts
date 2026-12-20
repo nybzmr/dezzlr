@@ -297,7 +297,7 @@ export class ReservationsService {
         const platformFeeAndTaxPaise =
           totals.platformFeePaise + totals.platformFeeTaxPaise;
         const orderId = crypto.randomUUID();
-        const orderNumber = formatOrderNumber();
+        let orderNumber = formatOrderNumber();
         const expiresAt = new Date(
           nowMs + this.config.RESERVATION_TTL_SECONDS * 1000,
         );
@@ -305,7 +305,7 @@ export class ReservationsService {
           expiresAt.getTime() + this.config.RESERVATION_EXPIRY_GRACE_SECONDS * 1000,
         );
 
-        await conn.execute(
+        const insertOrder = () => conn.execute(
           `INSERT INTO orders
             (id, order_number, customer_id, merchant_id, location_id,
              status, reservation_fee_payment_status, merchant_payment_status,
@@ -335,6 +335,18 @@ export class ReservationsService {
             currentSettings.cancellationPolicyText,
           ],
         );
+
+        // A daily six-hex suffix can collide. Retry only the failed INSERT,
+        // keeping the same inventory locks and order ID.
+        try {
+          await insertOrder();
+        } catch (error) {
+          const duplicate = error as { code?: string; sqlMessage?: string };
+          if (duplicate.code !== 'ER_DUP_ENTRY' ||
+              !duplicate.sqlMessage?.includes('order_number')) throw error;
+          orderNumber = formatOrderNumber();
+          await insertOrder();
+        }
 
         for (const line of preparedLines) {
           await conn.execute(
