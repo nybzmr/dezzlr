@@ -1,3 +1,4 @@
+import { insertId, insertOnce } from '../../database/identifiers';
 import crypto from 'node:crypto';
 import {
   Inject,
@@ -26,7 +27,7 @@ const recurring = {
 
 @Injectable()
 export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
-  private readonly workerId = `worker-${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
+  private readonly workerId = `worker-${process.pid}-${crypto.randomUUID()}`;
   private timer: NodeJS.Timeout | null = null;
   private isTicking = false;
 
@@ -83,11 +84,11 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
          WHERE dedupe_key = ? AND status NOT IN ('PENDING', 'PROCESSING')`,
         [key],
       );
-      await conn.execute(
+      await insertOnce('background_jobs', 'dedupe_key', rowId => conn.execute(
         `INSERT INTO background_jobs (id, job_type, dedupe_key, payload_json, run_at)
-         VALUES (?, ?, ?, '{}', NOW(3)) ON DUPLICATE KEY UPDATE id = id`,
-        [crypto.randomUUID(), type, key],
-      );
+         VALUES (?, ?, ?, '{}', NOW(3))`,
+        [rowId, type, key],
+      ));
     });
   }
 
@@ -111,11 +112,11 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
       );
       if (!result.affectedRows) return false;
       if (reschedule) {
-        await conn.execute(
+        await insertId('background_jobs', rowId => conn.execute(
           `INSERT INTO background_jobs (id, job_type, dedupe_key, payload_json, run_at)
            VALUES (?, ?, ?, '{}', DATE_ADD(NOW(3), INTERVAL ? SECOND))`,
-          [crypto.randomUUID(), job.job_type, schedule.key, schedule.seconds],
-        );
+          [rowId, job.job_type, schedule.key, schedule.seconds],
+        ));
       }
       return true;
     });

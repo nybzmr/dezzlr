@@ -1,5 +1,7 @@
 # Pricing, Cancellation & Settlement Policy
 
+Developers and finance operators use this policy to calculate checkout totals, refunds and merchant earnings.
+
 Dezzlr operates a full online prepay model where food price, platform fee, and applicable fee tax are collected at checkout and settled cleanly between customers, merchants, and the platform.
 
 ---
@@ -10,7 +12,7 @@ Pricing is calculated strictly in integer paise by [`calculateOrderTotals`](../p
 
 1. **Food Price (`foodSubtotalPaise`)**: `sum(quantity * listing.discountedPricePaise)`.
 2. **Platform Fee (`platformFeePaise`)**: Configured percentage (`feePercentBps`) rounded to the nearest whole rupee (`100` paise) and clamped between `feeMinPaise` and `feeMaxPaise` (default config: `5%`, minimum `₹5`, maximum `₹15`).
-3. **Platform Fee Tax (`platformFeeTaxPaise`)**: Computed from `platform_settings.tax_mode` and `tax_rate_bps` (`0` when `UNCONFIGURED_PENDING_CA_REVIEW` or `EXEMPT`; exclusive GST on the platform fee when `GST_EXCLUSIVE`).
+3. **Platform Fee Tax (`platformFeeTaxPaise`)**: Computed from `platform_settings.tax_mode` and `tax_rate_bps` (`0` when the tax configuration is pending or `EXEMPT`; exclusive GST on the platform fee when `GST_EXCLUSIVE`).
 4. **Total Paid Online (`totalPayablePaise`)**: `foodSubtotalPaise + platformFeePaise + platformFeeTaxPaise`.
 
 No balance is collected at the pickup counter.
@@ -31,8 +33,12 @@ After pickup ends and the configured QR grace period elapses, `DETECT_NO_SHOWS` 
 
 ## 4. Disputes
 
-Customers have 24 hours from collection to report wrong or unsafe food. For missed pickups the 24 hours start at the recorded missed pickup. Customers may report a closed shop, an on-time arrival, wrong or unsafe food, or another issue. Open disputes hold eligible merchant funds. Admins can choose `UPHELD` or `REFUND_FULL`. If the customer wins, refund the full charge including the fee. Void the merchant payable or record a negative adjustment for a batched or paid amount. The manual refund API cannot override dispute review.
+Customers have 24 hours from collection to report wrong or unsafe food. For missed pickups the 24 hours start at the recorded missed pickup. Customers may report a closed shop, an on-time arrival, wrong or unsafe food, or another issue. Open disputes hold eligible merchant funds. Admins can choose `UPHELD` or `REFUND_FULL`. If the customer wins, refund the full charge including the fee. Void the merchant payable or record a negative adjustment for a batched or paid amount. The manual refund API cannot override dispute resolution.
 
 ## 5. Accounting
 
 For each settled sale, charged paise equal processed refunds plus the net merchant payable plus retained platform fees and tax. Pending refunds reserve the refundable balance and stay out of processed totals. Duplicate charges and their reversals are counted separately in `duplicateCharges` on the finance summary. Every extra charge is either outstanding or refunded. A failed refund needs follow-up through the jobs queue.
+
+## Limitations
+
+The bank transfer occurs outside the application. An unconfigured tax rate requires confirmation before live billing.

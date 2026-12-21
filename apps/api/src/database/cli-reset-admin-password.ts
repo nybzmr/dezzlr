@@ -1,5 +1,5 @@
+import { insertId } from './identifiers';
 import { databaseTls } from './database-tls';
-import crypto from 'node:crypto';
 import mysql, { Connection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
 import { hashPassword } from '../common/crypto';
@@ -84,11 +84,11 @@ export async function resetAdminPassword(
       'UPDATE refresh_tokens SET revoked_at = NOW(3) WHERE user_id = ? AND revoked_at IS NULL',
       [userId],
     );
-    await conn.execute<ResultSetHeader>(
+    await insertId('audit_logs', rowId => conn.execute<ResultSetHeader>(
       `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, entity_type, entity_id, after_json, request_id)
        VALUES (?, NULL, 'SYSTEM', 'ADMIN_PASSWORD_RESET_CLI', 'user', ?, ?, 'cli-reset-admin-password')`,
-      [crypto.randomUUID(), userId, JSON.stringify({ email })],
-    );
+      [rowId, userId, JSON.stringify({ email })],
+    ));
 
     await conn.commit();
     return { userId, email };

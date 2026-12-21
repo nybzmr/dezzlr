@@ -1,12 +1,12 @@
 # Dezzlr Development Test Accounts
 
-> **WARNING:** Synthetic local development accounts only (`NODE_ENV=development`). Never seed or deploy these credentials into staging or production.
+Developers use this directory to test customer, merchant and administrator permissions.
 
-All accounts below are created deterministically by `npm run db:reset:dev` (or `npm run db:seed`) via [`apps/api/src/database/seed.ts`](apps/api/src/database/seed.ts) and authenticate via the standard `/api/v1/auth/login` flow.
+The [seed](apps/api/src/database/seed.ts) supplies synthetic accounts for local development only. Credentials must stay out of shared environments.
 
 ## Database Reset & Reseed Command
 
-Run from the monorepo root:
+The reset command runs at the repository root. It deletes local development data.
 
 ```bash
 npm run db:reset:dev
@@ -27,17 +27,17 @@ This verifies the configured target is the local development database (`127.0.0.
 
 ---
 
-## Merchant Owners & Staff (`http://localhost:5174`)
+## Shop managers & Staff (`http://localhost:5174`)
 
 | Persona / Store | Email | Password | Role / Verification | Notes |
 | --- | --- | --- | --- | --- |
-| Sadar Artisan Bakehouse (Owner) | `bakery@dezzlr.local` | `MerchantPass123!` | `MERCHANT_OWNER` · `VERIFIED` | Multi-branch (Sadar Bazar & Civil Lines), verified UPI/Bank payout, Paid/Exported/Eligible/Held payables, Active/Draft/Expired/Archived listings |
+| Sadar Artisan Bakehouse (manager) | `bakery@dezzlr.local` | `MerchantPass123!` | `Shop manager` · `VERIFIED` | Multi-branch (Sadar Bazar & Civil Lines), verified UPI/Bank payout, Paid/Exported/Eligible/Held payables, Active/Draft/Expired/Archived listings |
 | Bakehouse Counter Staff | `staff@dezzlr.local` | `MerchantPass123!` | `MERCHANT_STAFF` (`COUNTER_STAFF`) | Assigned to Sadar Bazar Counter; scan active ticket `BAK401` on Scanner / Orders |
 | Bakehouse Branch Manager | `manager@dezzlr.local` | `MerchantPass123!` | `MERCHANT_STAFF` (`MANAGER`) | Assigned to Civil Lines Outlet |
-| Civil Lines Brew & Bites | `cafe@dezzlr.local` | `MerchantPass123!` | `MERCHANT_OWNER` · `VERIFIED` | Verified payout account, pending storefront profile change request |
-| Station Road Homestyle Kitchen | `kitchen@dezzlr.local` | `MerchantPass123!` | `MERCHANT_OWNER` · `VERIFIED` (`review_flag`) | Unverified payout destination (blocks payout batching until admin verifies), missed pickup with payout held for dispute, moderated listing |
-| Gola Road Fresh Basket | `pending@dezzlr.local` | `MerchantPass123!` | `MERCHANT_OWNER` · `PENDING` | Pending KYC FSSAI PDF review in Admin Portal |
-| Kutchery Craft Patisserie | `patisserie@dezzlr.local` | `MerchantPass123!` | `MERCHANT_OWNER` · `UNDER_REVIEW` | Uploaded KYC docs & cover media ready for admin review |
+| Civil Lines Brew & Bites | `cafe@dezzlr.local` | `MerchantPass123!` | `Shop manager` · `VERIFIED` | Verified payout account, pending storefront profile change request |
+| Station Road Homestyle Kitchen | `kitchen@dezzlr.local` | `MerchantPass123!` | `Shop manager` · `VERIFIED` (flagged) | Unverified payout destination (blocks payout batching until admin verifies), missed pickup with payout held for dispute, moderated listing |
+| Gola Road Fresh Basket | `pending@dezzlr.local` | `MerchantPass123!` | `Shop manager` · `PENDING` | Pending KYC FSSAI PDF verification in Admin Portal |
+| Kutchery Craft Patisserie | `patisserie@dezzlr.local` | `MerchantPass123!` | `Shop manager` · `Awaiting verification` | Uploaded KYC docs & cover media ready for admin verification |
 
 *(An inactive seasonal staff record `former.staff@dezzlr.local` also exists under Sadar Artisan Bakehouse for staff reactivation testing.)*
 

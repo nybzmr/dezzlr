@@ -1,8 +1,8 @@
 # ADR 011 · Share a daily paid SMS cap
 
-**Status** Accepted
+This record explains the SMS allowance for operators.
 
-**Date reviewed** 2026-12-20
+**Status** Accepted
 
 ## Context
 
@@ -15,7 +15,7 @@ OTP cooldowns limit one number but many numbers can exhaust the daily messaging 
 
 ## Decision
 
-Admit at most 200 paid SMS requests per IST day across flows. Warn at 150 and alert at 200. Count admitted calls even when the provider rejects or times out.
+All paid SMS flows share a daily allowance of 200 requests in Indian Standard Time. The dashboard warns at 150 and alerts at 200. Rejections and timeouts count against the limit.
 
 ## Consequences
 
@@ -23,4 +23,4 @@ A failed request can consume allowance. Once exhausted, new paid requests wait f
 
 ## Evidence
 
-[Shared allowance integration test](../../apps/api/test/integration/marketplace.spec.ts#L5798) and [dashboard tests](../../scripts/portal-tests/sms-usage.test.tsx).
+[Shared allowance integration test](../../apps/api/test/integration/marketplace.spec.ts) and [dashboard tests](../../scripts/portal-tests/sms-usage.test.tsx).

@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { insertId, insertOnce, retryUnique } from '../../database/identifiers';
 import { Inject, Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import { RowDataPacket } from 'mysql2/promise';
@@ -52,8 +52,7 @@ export class NotificationsService {
       }
     }
 
-    const id = crypto.randomUUID();
-    await exec.execute(
+    const id = await insertId('notifications', id => exec.execute(
       `INSERT INTO notifications (id, user_id, type, title, body, metadata_json)
        VALUES (?, ?, ?, ?, ?, ?)`,
       [
@@ -64,7 +63,7 @@ export class NotificationsService {
         input.body,
         input.metadata ? JSON.stringify(input.metadata) : null,
       ],
-    );
+    ));
     return id;
   }
 
@@ -81,14 +80,12 @@ export class NotificationsService {
     executor?: SqlExecutor,
   ): Promise<void> {
     const exec = executor ?? this.db.getPool();
-    const key =
-      input.dedupeKey ?? `notify:${input.userId}:${input.type}:${crypto.randomUUID()}`;
-    await exec.execute(
-      `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
+    const write = (rowId: string) => exec.execute(
+      `INSERT INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
        VALUES (?, 'NOTIFY_USER', ?, ?, 'PENDING', NOW(3))`,
       [
-        crypto.randomUUID(),
-        key,
+        rowId,
+        input.dedupeKey ?? `notify:${input.userId}:${input.type}:${rowId}`,
         JSON.stringify({
           userId: input.userId,
           type: input.type,
@@ -99,6 +96,11 @@ export class NotificationsService {
         }),
       ],
     );
+    if (input.dedupeKey === undefined) {
+      await retryUnique(['background_jobs.dedupe_key'], () => insertId('background_jobs', write));
+    } else {
+      await insertOnce('background_jobs', 'dedupe_key', write);
+    }
   }
 
   async registerPushToken(
@@ -118,12 +120,11 @@ export class NotificationsService {
       );
       return { id: String(existing[0].id), registered: true };
     }
-    const id = crypto.randomUUID();
-    await this.db.execute(
+    const id = await insertId('push_tokens', id => this.db.execute(
       `INSERT INTO push_tokens (id, user_id, expo_push_token, platform, device_name, is_active)
        VALUES (?, ?, ?, ?, ?, 1)`,
       [id, userId, input.expoPushToken, input.platform, input.deviceName ?? null],
-    );
+    ));
     return { id, registered: true };
   }
 
@@ -208,11 +209,11 @@ export class NotificationsService {
       if (tickets.length) {
         // Separate receipt checks from send retries. No phone, message or device token in this job.
         try {
-          await this.db.execute(
+          await insertId('background_jobs', rowId => this.db.execute(
             `INSERT INTO background_jobs (id, job_type, payload_json, status, run_at)
              VALUES (?, 'CHECK_PUSH_RECEIPTS', ?, 'PENDING', DATE_ADD(NOW(3), INTERVAL 15 MINUTE))`,
-            [crypto.randomUUID(), JSON.stringify({ tickets })],
-          );
+            [rowId, JSON.stringify({ tickets })],
+          ));
         } catch {
           result.pushReceiptUntracked += tickets.length;
           this.obs.inc('dezzlr_push_untracked_total', undefined, tickets.length);

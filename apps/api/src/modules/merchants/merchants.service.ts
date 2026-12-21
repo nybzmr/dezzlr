@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { insertId } from '../../database/identifiers';
 import { Inject, Injectable } from '@nestjs/common';
 import { RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
@@ -291,9 +291,8 @@ export class MerchantsService {
       buffer: file.buffer,
     });
 
-    const docId = crypto.randomUUID();
-    await this.db.withTransaction(async (conn) => {
-      await conn.execute(
+    const docId = await this.db.withTransaction(async (conn) => {
+      const docId = await insertId('merchant_documents', docId => conn.execute(
         `INSERT INTO merchant_documents
           (id, merchant_id, doc_type, document_number, file_name, storage_key, mime_type, file_size_bytes, sha256_hex, file_url, status)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'PENDING')`,
@@ -308,7 +307,7 @@ export class MerchantsService {
           saved.fileSizeBytes,
           saved.sha256Hex,
         ],
-      );
+      ));
 
       await conn.execute(
         `UPDATE merchants
@@ -338,6 +337,7 @@ export class MerchantsService {
         },
         conn,
       );
+      return docId;
     });
 
     return {
@@ -374,8 +374,7 @@ export class MerchantsService {
     meta?: { ip?: string; requestId?: string },
   ) {
     const merchantId = await this.resolveMerchantIdForUser(user);
-    const locationId = crypto.randomUUID();
-    await this.db.execute(
+    const locationId = await insertId('merchant_locations', locationId => this.db.execute(
       `INSERT INTO merchant_locations
         (id, merchant_id, name, address_line1, neighborhood, city, postal_code, lat, lng, location, phone, pickup_instructions, pickup_slots_json, is_active)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ST_GeomFromText(?, 4326, 'axis-order=long-lat'), ?, ?, ?, 1)`,
@@ -394,7 +393,7 @@ export class MerchantsService {
         input.pickupInstructions,
         JSON.stringify([...DEFAULT_STORE_PICKUP_SLOTS]),
       ],
-    );
+    ));
 
     await this.audit.record({
       actorUserId: user.id,
@@ -516,11 +515,8 @@ export class MerchantsService {
       throw Errors.conflict('EMAIL_EXISTS', 'A user with this email already exists');
     }
 
-    const staffUserId = crypto.randomUUID();
-    const membershipId = crypto.randomUUID();
-
-    await this.db.withTransaction(async (conn) => {
-      await conn.execute(
+    const { membershipId, staffUserId } = await this.db.withTransaction(async (conn) => {
+      const staffUserId = await insertId('users', staffUserId => conn.execute(
         `INSERT INTO users (id, email, phone, password_hash, full_name, role, status)
          VALUES (?, ?, ?, ?, ?, 'MERCHANT_STAFF', 'ACTIVE')`,
         [
@@ -530,8 +526,8 @@ export class MerchantsService {
           hashPassword(input.password),
           input.fullName,
         ],
-      );
-      await conn.execute(
+      ));
+      const membershipId = await insertId('merchant_staff', membershipId => conn.execute(
         `INSERT INTO merchant_staff (id, merchant_id, location_id, user_id, staff_role, is_active)
          VALUES (?, ?, ?, ?, ?, 1)`,
         [
@@ -541,7 +537,7 @@ export class MerchantsService {
           staffUserId,
           input.staffRole,
         ],
-      );
+      ));
       await this.audit.record(
         {
           actorUserId: user.id,
@@ -555,6 +551,7 @@ export class MerchantsService {
         },
         conn,
       );
+      return { membershipId, staffUserId };
     });
 
     return { id: membershipId, userId: staffUserId, email, staffRole: input.staffRole };
@@ -667,7 +664,7 @@ export class MerchantsService {
       }
 
       const requiresApproval = String(merchant.verification_status) === 'VERIFIED';
-      const requestId = crypto.randomUUID();
+      let requestId: string;
 
       if (requiresApproval) {
         await conn.execute(
@@ -679,7 +676,7 @@ export class MerchantsService {
           [merchantId],
         );
 
-        await conn.execute(
+        requestId = await insertId('merchant_profile_requests', requestId => conn.execute(
           `INSERT INTO merchant_profile_requests
             (id, merchant_id, requested_by_user_id, business_name, public_description, logo_url, cover_image_url, opening_hours_text, public_contact_phone, status)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
@@ -694,7 +691,7 @@ export class MerchantsService {
             input.openingHoursText ?? null,
             input.publicContactPhone ?? null,
           ],
-        );
+        ));
       } else {
         await conn.execute(
           `UPDATE merchants
@@ -722,7 +719,7 @@ export class MerchantsService {
           ],
         );
 
-        await conn.execute(
+        requestId = await insertId('merchant_profile_requests', requestId => conn.execute(
           `INSERT INTO merchant_profile_requests
             (id, merchant_id, requested_by_user_id, business_name, public_description, logo_url, cover_image_url, opening_hours_text, public_contact_phone, status, review_notes, reviewed_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'APPROVED', 'Applied directly prior to store verification approval', NOW(3))`,
@@ -737,7 +734,7 @@ export class MerchantsService {
             input.openingHoursText ?? null,
             input.publicContactPhone ?? null,
           ],
-        );
+        ));
       }
 
       await this.audit.record(

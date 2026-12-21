@@ -1,8 +1,8 @@
 # ADR 012 · Single VM and hourly database backups
 
-**Status** Accepted
+This record explains the backup topology for infrastructure engineers.
 
-**Date reviewed** 2026-12-20
+**Status** Accepted
 
 ## Context
 
@@ -15,11 +15,11 @@ The pilot has a small operations budget. The API, database and media must be rec
 
 ## Decision
 
-Plan one VM with local MySQL, hourly online dumps and five-minute binlog archives. Keep encrypted backups off-host and recovery keys separately. Back up uploads as well.
+The pilot uses one VM with local MySQL. The schedule calls for hourly dumps and upload copies plus binary log archives every five minutes. Encrypted backups reside off-host. Recovery keys stay separate.
 
 ## Consequences
 
-These intervals are scheduling targets. Activation and remote restore remain unverified. Revisit managed MySQL at the [operations triggers](../OPERATIONS.md#when-to-move-mysql), including a failed recovery drill or sustained saturation.
+These intervals are scheduling targets. Activation and remote restore remain unverified. Managed MySQL becomes a candidate at the [operations triggers](../OPERATIONS.md#when-to-move-mysql), including a failed recovery drill or sustained saturation.
 
 ## Evidence
 

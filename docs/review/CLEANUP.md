@@ -1,5 +1,7 @@
 # Phase 8 cleanup verification
 
+Hardening log for maintainers. This file preserves engineering evidence and historical context.
+
 20–21 December 2026 IST · hardening
 
 No local tags existed and `git ls-remote --tags origin` returned no refs. The comparison uses commit **9475432**, the Phase 8 commit immediately before cleanup. No tag was created. This is a fresh comparison of two Git exports, separate from the earlier Phase 7 benchmark pair.
@@ -13,7 +15,7 @@ No local tags existed and `git ls-remote --tags origin` returned no refs. The co
 | docs/review/BASELINE.md | Merged into [history](HISTORY.md#baseline). |
 | docs/review/PHASE4.md | Merged into [history](HISTORY.md#phase-4). |
 | docs/review/PHASE5.md | Merged into [history](HISTORY.md#phase-5). |
-| docs/review/SECURITY.md | Consolidated into the [security model](../SECURITY.md#phase-2-evidence). |
+| docs/review/SECURITY.md | Consolidated into the [security model](../SECURITY.md). |
 | apps/merchant/src/pages/StoreSettingsPage.tsx | Unreferenced component. The merchant router uses the dedicated store profile, account security, KYC and staff pages. |
 
 The [route inventory](ROUTES.md) and applied migrations are unchanged. The untracked brief is excluded from both exports.
@@ -103,9 +105,9 @@ Vite transformed the same 1,801 customer, 1,744 merchant and 1,723 admin modules
 | Android export bundling, ms | 5452 → 6231 |
 | iOS export bundling, ms | 5210 → 5118 |
 
-Treat timings as observations from one pair. The baseline Docker drill overlapped a separate installation and build. The final cleanup drill overlapped local checks, including disposable MySQL tests. Benchmark waves ran after the other suites finished on each revision. See the [full comparison](../../BENCHMARKS.md#phase-8-cleanup-comparison) for every wave and browser sample.
+Treat timings as observations from one pair. The baseline Docker drill overlapped a separate installation and build. The final cleanup drill overlapped local checks, including disposable MySQL tests. Benchmark waves ran after the other suites finished on each revision. See the [full comparison](cleanup-timings.csv) for every wave and browser sample.
 
-The first cleanup run passed normal and peak objectives. The stress800 discovery wave recorded **35 connection resets in 800 attempts** on local Apple M2 Docker with simulated payments. The baseline recorded none. The benchmark exits successfully for diagnostic stress misses. **An unchanged repeat exited 1.** It had no resets but one HTTP 500 at 1,025 simultaneous webhooks. The final audit found 2,514 processed receipts for 2,515 orders and flagged two ledger checks and one stock check. These counts can overlap. There is no evidence identifying the cause yet. See [findings 65 and 66](FINDINGS.md#workspace-cleanup) and the [wave tables](../../BENCHMARKS.md#phase-8-cleanup-comparison).
+The first cleanup run passed normal and peak objectives. The stress800 discovery wave recorded **35 connection resets in 800 attempts** on local Apple M2 Docker with simulated payments. The baseline recorded none. The benchmark exits successfully for diagnostic stress misses. **An unchanged repeat exited 1.** It had no resets but one HTTP 500 at 1,025 simultaneous webhooks. The final audit found 2,514 processed receipts for 2,515 orders and flagged two ledger checks and one stock check. These counts can overlap. There is no evidence identifying the cause yet. See [findings 65 and 66](FINDINGS.md#workspace-cleanup) and the [wave tables](cleanup-timings.csv).
 
 ## Production image and recovery
 

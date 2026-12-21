@@ -1,7 +1,7 @@
+import { insertId } from '../../database/identifiers';
 import { getFinanceSummary } from './finance-summary';
 import { parseDateRange } from '../../common/date-range';
 import { checkPayoutLedger } from './payout-ledger';
-import crypto from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import {
@@ -106,14 +106,13 @@ export class PayoutsService {
         : input.payoutHoldHours <= 0
           ? 'ELIGIBLE'
           : 'PENDING_HOLD';
-    const payableId = crypto.randomUUID();
 
-    await conn.execute(
+    const payableId = await insertId('merchant_payables', payableId => conn.execute(
       `INSERT INTO merchant_payables
         (id, order_id, kind, merchant_id, amount_paise, status, eligible_at)
        VALUES (?, ?, 'PAYABLE', ?, ?, ?, ?)`,
       [payableId, input.orderId, input.merchantId, canonicalFoodPaise, initialStatus, eligibleAt],
-    );
+    ));
 
     return {
       payableId,
@@ -311,12 +310,12 @@ export class PayoutsService {
       return { created: false, amountPaise: 0 };
     }
 
-    await conn.execute(
+    await insertId('merchant_payables', rowId => conn.execute(
       `INSERT INTO merchant_payables
         (id, order_id, kind, merchant_id, amount_paise, status, eligible_at)
        VALUES (?, ?, 'ADJUSTMENT', ?, ?, 'ELIGIBLE', NOW(3))`,
-      [crypto.randomUUID(), orderId, String(payable.merchant_id), negAmount],
-    );
+      [rowId, orderId, String(payable.merchant_id), negAmount],
+    ));
 
     return { created: true, amountPaise: negAmount };
   }
@@ -390,7 +389,7 @@ export class PayoutsService {
         destinationChanged = !(sameHolder && sameUpi && sameIfsc && sameBankNumber);
       }
 
-      const accountId = existing ? String(existing.id) : crypto.randomUUID();
+      let accountId: string;
       const verifiedAt =
         !destinationChanged && existing?.verified_at ? existing.verified_at : null;
       const verifiedByAdminId =
@@ -399,6 +398,7 @@ export class PayoutsService {
           : null;
 
       if (existing) {
+        accountId = String(existing.id);
         await conn.execute(
           `UPDATE merchant_payout_accounts
            SET account_holder_name = ?,
@@ -421,7 +421,7 @@ export class PayoutsService {
           ],
         );
       } else {
-        await conn.execute(
+        accountId = await insertId('merchant_payout_accounts', accountId => conn.execute(
           `INSERT INTO merchant_payout_accounts
             (id, merchant_id, account_holder_name, upi_vpa, bank_account_enc, bank_ifsc, bank_account_last4, verified_at, verified_by_admin_id)
            VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
@@ -434,7 +434,7 @@ export class PayoutsService {
             newBankIfsc,
             newLast4,
           ],
-        );
+        ));
       }
 
       await this.audit.record(
@@ -1093,17 +1093,16 @@ export class PayoutsService {
       if (!Number.isSafeInteger(candidates.totalPaise) || candidates.totalPaise > 2_147_483_647) {
         throw Errors.conflict('PAYOUT_TOTAL_TOO_LARGE', 'Payout total exceeds the database amount limit');
       }
-      const batchId = crypto.randomUUID();
       const merchantCount = candidates.merchants.length;
       const totalPaise = candidates.totalPaise;
       const batchedPayableIds = candidates.merchants.flatMap((g) => g.payableIds);
 
-      await conn.execute(
+      const batchId = await insertId('payout_batches', batchId => conn.execute(
         `INSERT INTO payout_batches
           (id, created_by_admin_id, status, total_paise, merchant_count, notes)
          VALUES (?, ?, 'DRAFT', ?, ?, ?)`,
         [batchId, admin.id, totalPaise, merchantCount, input.notes ?? null],
-      );
+      ));
 
       const createdItems: Array<{
         id: string;
@@ -1115,8 +1114,7 @@ export class PayoutsService {
       }> = [];
 
       for (const group of candidates.merchants) {
-        const itemId = crypto.randomUUID();
-        await conn.execute(
+        const itemId = await insertId('payout_batch_items', itemId => conn.execute(
           `INSERT INTO payout_batch_items
             (id, batch_id, merchant_id, amount_paise, payable_count, payout_method, destination_snapshot)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -1129,7 +1127,7 @@ export class PayoutsService {
             group.payoutMethod,
             group.destinationSnapshot,
           ],
-        );
+        ));
 
         createdItems.push({
           id: itemId,

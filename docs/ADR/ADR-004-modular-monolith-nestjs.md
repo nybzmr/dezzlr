@@ -1,8 +1,8 @@
 # ADR 004 · One NestJS application with domain modules
 
-**Status** Accepted
+This record explains the deployment boundary for service developers.
 
-**Date reviewed** 2026-12-20
+**Status** Accepted
 
 ## Context
 
@@ -15,7 +15,7 @@ Handover changes inventory, order state and merchant payables together.
 
 ## Decision
 
-Keep controllers, domain services and the worker in one deployment. Use shared contracts for client input and server-side authorization for writes.
+One deployment contains controllers, domain services and the worker. Clients share input contracts. The server enforces authorization.
 
 ## Consequences
 

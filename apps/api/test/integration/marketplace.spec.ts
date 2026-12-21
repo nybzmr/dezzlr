@@ -6199,6 +6199,45 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     return { order, attempt, auth, listing, locationId: shop.locationId, owner: `Bearer ${shop.token}` };
   }
 
+  it('replaces a colliding simulated gateway order ID without another createOrder call', async () => {
+    const first = await authorizedAttempt('gateway-first');
+    const create = jest.spyOn(paymentGateway, 'createOrder').mockResolvedValueOnce({
+      provider: 'SIMULATED_RAZORPAY', gatewayOrderId: first.attempt.gatewayOrderId,
+    });
+    try {
+      const second = await authorizedAttempt('gateway-second');
+      expect(second.attempt.gatewayOrderId).not.toBe(first.attempt.gatewayOrderId);
+      expect(create).toHaveBeenCalledTimes(1);
+    } finally {
+      create.mockRestore();
+    }
+  });
+
+  it('handles a pickup code collision between lookup and confirmation without another capture', async () => {
+    const prior = await paidOrder('pickup-first');
+    const [row] = await db.query<mysql.RowDataPacket[]>('SELECT pickup_code FROM orders WHERE id=?', [prior.orderId]);
+    const { order, attempt } = await authorizedAttempt('pickup-race', true);
+    const service = app.get(PaymentsService);
+    const code = jest.spyOn(service as unknown as { generateUniquePickupCodeInTx(): Promise<string> },
+      'generateUniquePickupCodeInTx').mockResolvedValueOnce(row!.pickup_code);
+    const capture = jest.spyOn(paymentGateway, 'capturePayment');
+    try {
+      await service.settleGatewayPayment({
+        gatewayOrderId: attempt.gatewayOrderId, gatewayPaymentId: 'pay_' + crypto.randomUUID(),
+        alreadyCaptured: false, capturedAmountPaise: attempt.amountPaise, capturedCurrency: 'INR',
+        actorType: 'SYSTEM', actorId: null, rawPayload: {},
+      });
+      expect(capture).toHaveBeenCalledTimes(1);
+      const rows = await db.query<mysql.RowDataPacket[]>('SELECT status,pickup_code FROM orders WHERE id=?', [order.id]);
+      expect(rows[0]!.status).toBe('CONFIRMED');
+      expect(rows[0]!.pickup_code).not.toBe(row!.pickup_code);
+      expect(await db.query("SELECT id FROM order_events WHERE order_id=? AND to_status='CONFIRMED'", [order.id])).toHaveLength(1);
+    } finally {
+      code.mockRestore();
+      capture.mockRestore();
+    }
+  });
+
   it.each([1, 3])('recovers from %i receipt number collision(s) without repeating settlement', async (collisions) => {
     const existing = await paidOrder('prior' + collisions);
     const [prior] = await db.query<mysql.RowDataPacket[]>(

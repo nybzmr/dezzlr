@@ -1,8 +1,8 @@
 # ADR 006 · Verify pickup online and consume once
 
-**Status** Accepted
+This record explains the handover checks for merchant portal developers.
 
-**Date reviewed** 2026-12-20
+**Status** Accepted
 
 ## Context
 
@@ -15,7 +15,7 @@ A customer can present the same QR image or manual code at two counters. Staff n
 
 ## Decision
 
-Issue the ticket on confirmation. Separate inspection from collection. Recheck merchant, location, time, credential and confirmed state in the collection transaction.
+Confirmation issues a pickup ticket. Inspection leaves the order unchanged. Collection checks shop, location, time, credential and order state inside one transaction.
 
 ## Consequences
 
@@ -23,4 +23,4 @@ Both credential paths share one order state. A second collector sees the complet
 
 ## Evidence
 
-[QR claims test](../../apps/api/test/unit/payments-hold-qr.spec.ts) and [concurrent collection evidence](../review/HISTORY.md#concurrency-and-the-payment-fix).
+[QR claims test](../../apps/api/test/unit/payments-hold-qr.spec.ts) and [concurrent collection evidence](../../apps/api/test/integration/marketplace.spec.ts).

@@ -1,5 +1,7 @@
 # Review history
 
+Hardening log for maintainers. This file preserves engineering evidence and historical context.
+
 These dated snapshots preserve the original environments, failures and follow-up notes. For current work see [status](STATUS.md) and [findings](FINDINGS.md). Only the [benchmark report](../../BENCHMARKS.md) supplies current performance claims.
 
 [Baseline](#baseline) · [Phase 4](#phase-4) · [Phase 5](#phase-5) · [Earlier handoffs](#earlier-handoffs)
@@ -286,7 +288,7 @@ Used a fresh Git export without the local .env and compared changed files using 
 
 #### Known risks and owner dependencies
 
-- **Independent verification needed** for the two open requests, full file validation and signed-in hosted checkout. Keep findings 04–05, 08–11, 13 and 15–17 tracked. The two temporary dependency overrides exceed the parent ranges. See [SECURITY](../SECURITY.md#phase-2-evidence).
+- **Independent verification needed** for the two open requests, full file validation and signed-in hosted checkout. Keep findings 04–05, 08–11, 13 and 15–17 tracked. The two temporary dependency overrides exceed the parent ranges. See [SECURITY](../SECURITY.md).
 - **Owner or environment dependent** work includes optional outgoing webhook configuration, delivery on live MSG91 and Expo devices, Razorpay activation and settlement, DNS/TLS, native builds, populated upgrades and backup restoration. No outbound alert URL was configured in the reviewed launch setup. The admin dashboard works without one.
 - The owner resolved findings 06 and 07 in Phase 3. Hosting selection remains open for Phase 6.
 
@@ -330,7 +332,7 @@ Ran in temporary Git exports without the developer .env, with changed source, te
 - 06d2d7e implemented the approved shared SMS cap, including timeouts, and required explicit MSG91 acceptance. The overlap guard for a single number is process-local. See [deployment](../DEPLOYMENT.md#sms-and-push-delivery) before migration, particularly if there were earlier sends that day.
 - 9e92350 restricts structured log fields. b61f361 records Expo tickets and schedules receipt checks separately. Outcomes include unknown for missing results. Only simulated providers were used.
 - 4893142 added version-specific npm overrides beyond the ranges declared by two mobile dependencies. The first trial install left the old versions and npm reported ELSPROBLEMS. A targeted update in the trial export refreshed the lockfile. Keep finding 09 open for native compatibility and independent dependency review.
-- 7ac35c1 checked ordinary customer registration through Caddy. aa52916 checked 225 permitted guard combinations across 133 routes, including the expected merchant context. Only selected cases exercise ownership through the complete HTTP handler. See [security model](../SECURITY.md#phase-2-evidence).
+- 7ac35c1 checked ordinary customer registration through Caddy. aa52916 checked 225 permitted guard combinations across 133 routes, including the expected merchant context. Only selected cases exercise ownership through the complete HTTP handler. See [security model](../SECURITY.md).
 
 #### Follow-up checks on 16 December
 

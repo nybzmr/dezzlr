@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { insertId } from '../../database/identifiers';
 import { Body, Controller, Get, Inject, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { RowDataPacket } from 'mysql2/promise';
@@ -39,8 +39,7 @@ export class SupportController {
       merchantId = String(order.merchant_id);
     }
 
-    const ticketId = crypto.randomUUID();
-    await this.db.execute(
+    const ticketId = await insertId('support_tickets', ticketId => this.db.execute(
       `INSERT INTO support_tickets (id, user_id, order_id, merchant_id, category, subject, description, status)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'OPEN')`,
       [
@@ -52,7 +51,7 @@ export class SupportController {
         body.subject,
         body.description,
       ],
-    );
+    ));
 
     return {
       id: ticketId,
@@ -93,8 +92,7 @@ export class SupportController {
     @Body(new ZodValidationPipe(createIncidentSchema))
     body: z.infer<typeof createIncidentSchema>,
   ) {
-    const id = crypto.randomUUID();
-    await this.db.execute(
+    const id = await insertId('food_safety_incidents', id => this.db.execute(
       `INSERT INTO food_safety_incidents (id, order_id, listing_id, merchant_id, reported_by_user_id, severity, summary, status)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'OPEN')`,
       [
@@ -106,7 +104,7 @@ export class SupportController {
         body.severity,
         body.summary,
       ],
-    );
+    ));
     return { id, status: 'OPEN', severity: body.severity };
   }
 }

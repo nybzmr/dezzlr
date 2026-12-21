@@ -1,12 +1,12 @@
 # ADR 014 · Install API runtime dependencies separately
 
-**Status** Accepted
+This record explains the image dependency policy for release engineers.
 
-**Date reviewed** 2026-12-21
+**Status** Accepted
 
 ## Context
 
-The API imports Express for static assets and middleware. The previous lockfile made Express available through a Swagger package. Removing that unused package exposed the missing declaration on a fresh install. Copying the build dependency tree into production could also conceal a runtime import from a development tool.
+The API imports Express directly. Transitive installation can hide missing package declarations until production startup.
 
 ## Options
 
@@ -16,7 +16,7 @@ The API imports Express for static assets and middleware. The previous lockfile 
 
 ## Decision
 
-Use a separate production install without optional packages in the [API runner](../../apps/api/Dockerfile). Declare runtime imports in their owning packages and declare build and test dependencies in the workspaces that use them. Keep the same lockfile for both stages.
+The [API runner](../../apps/api/Dockerfile) installs production dependencies without optional packages. Each workspace declares its runtime imports. Both image stages use the same lockfile.
 
 ## Consequences
 
@@ -24,4 +24,4 @@ A manifest change invalidates the install layer. CI checks package declarations 
 
 ## Evidence
 
-[Production boot and recovery tests](../../scripts/production.test.mjs) and [findings 61 and 62](../review/FINDINGS.md#workspace-cleanup).
+[Production boot and recovery tests](../../scripts/production.test.mjs).

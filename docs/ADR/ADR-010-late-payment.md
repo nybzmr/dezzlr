@@ -1,8 +1,8 @@
 # ADR 010 · Recover expired stock conditionally
 
-**Status** Accepted
+This record explains the late capture policy for payment developers.
 
-**Date reviewed** 2026-12-20
+**Status** Accepted
 
 ## Context
 
@@ -15,7 +15,7 @@ Payment may arrive after expiry or the hold can expire during a capture request.
 
 ## Decision
 
-Only an expired hold can reclaim available stock. Check every quantity, listing state, freshness and booked pickup end. Recheck after external capture. Explicit release stays closed.
+Only an expired hold can reclaim stock. The API checks each quantity, listing state, freshness deadline and booked window before and after external capture. Explicit release stays closed.
 
 ## Consequences
 
@@ -23,4 +23,4 @@ Leave unusable authorizations uncaptured. Fully refund an unusable capture. Rele
 
 ## Evidence
 
-[Finding 52 and its regression](../review/FINDINGS.md#phase-5--resolved-p1-finding) and [stock recovery tests](../../apps/api/test/unit/payments-hold-qr.spec.ts).
+[Stock recovery tests](../../apps/api/test/unit/payments-hold-qr.spec.ts).

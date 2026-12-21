@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { insertId } from '../../database/identifiers';
 import { forwardRef, Inject, Injectable } from '@nestjs/common';
 import { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import {
@@ -128,17 +128,15 @@ export class DisputesService {
         );
       }
 
-      const disputeId = crypto.randomUUID();
-      const ticketId = crypto.randomUUID();
       const orderNumber = String(order.order_number);
       const merchantId = String(order.merchant_id);
 
-      await conn.execute(
+      const disputeId = await insertId('order_disputes', disputeId => conn.execute(
         `INSERT INTO order_disputes
           (id, order_id, customer_id, kind, description, status)
          VALUES (?, ?, ?, ?, ?, 'OPEN')`,
         [disputeId, orderId, customerId, input.kind, input.description],
-      );
+      ));
 
       await conn.execute(
         `UPDATE orders SET dispute_status = 'OPEN' WHERE id = ?`,
@@ -147,7 +145,7 @@ export class DisputesService {
 
       await this.payouts.holdForDispute(orderId, conn);
 
-      await conn.execute(
+      const ticketId = await insertId('support_tickets', ticketId => conn.execute(
         `INSERT INTO support_tickets
           (id, user_id, order_id, merchant_id, category, subject, description, status)
          VALUES (?, ?, ?, ?, 'REFUND_REQUEST', ?, ?, 'OPEN')`,
@@ -159,7 +157,7 @@ export class DisputesService {
           `Order dispute (${orderNumber}): ${input.kind}`,
           input.description,
         ],
-      );
+      ));
 
       const [merchantRows] = await conn.query<RowDataPacket[]>(
         'SELECT owner_user_id, business_name FROM merchants WHERE id = ? LIMIT 1',

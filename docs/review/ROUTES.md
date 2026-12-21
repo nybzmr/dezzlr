@@ -1,5 +1,7 @@
 # HTTP inventory · Phase 3
 
+Hardening log for maintainers. This file preserves engineering evidence and historical context.
+
 133 distinct controller method and path pairs. Links point to the method decorators. Owner and Staff mean MERCHANT_OWNER and MERCHANT_STAFF. Signed in means any authenticated role. Public means no application session required. The scope column describes how the application associates records with actors. This static inventory does not certify isolation.
 
 The global guard is registered in `modules/auth/auth.module.ts:18–21`. Handler metadata overrides class defaults in `auth.guard.ts:26,80`. The default prefix and exceptions come from `config/env.ts:58` and `app.bootstrap.ts:120–139`. Express also serves GET /assets/* and development or staging Swagger UI at /docs with generated API documents. Framework-generated HEAD and OPTIONS responses are outside this controller count.

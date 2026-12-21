@@ -1,3 +1,4 @@
+import { insertId, retryUnique } from '../../database/identifiers';
 import crypto from 'node:crypto';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import jwt from 'jsonwebtoken';
@@ -45,7 +46,7 @@ import {
 import { AuditService } from '../audit/audit.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ObservabilityService } from '../observability/observability.service';
-import { AccountService, generateReferralCode } from './account.service';
+import { AccountService, assignReferral } from './account.service';
 import { GoogleTokenVerifier } from './google-token.verifier';
 import { JwtAccessClaims, JwtRefreshClaims } from './auth.types';
 
@@ -197,7 +198,7 @@ export class AuthService {
           : Boolean(Number(row.notifications_enabled)),
       referralCode: row.referral_code
         ? String(row.referral_code)
-        : generateReferralCode(String(row.id)),
+        : null,
       hasPasswordSet:
         row.has_password_set === undefined
           ? true
@@ -240,8 +241,6 @@ export class AuthService {
       throw Errors.conflict('EMAIL_EXISTS', 'An account with this email already exists');
     }
 
-    const userId = crypto.randomUUID();
-    const referralCode = generateReferralCode(userId);
     const passwordHash = hashPassword(input.password);
     const preferredLocale: SupportedLocale = input.preferredLocale ?? 'en';
     const normalizedPhone = input.phone
@@ -249,9 +248,9 @@ export class AuthService {
       : null;
 
     return this.db.withTransaction(async (conn) => {
-      await conn.execute(
-        `INSERT INTO users (id, email, phone, password_hash, full_name, role, status, preferred_locale, diet_preference, preferred_city, preferred_locality_id, notifications_enabled, referral_code)
-         VALUES (?, ?, ?, ?, ?, 'CUSTOMER', 'ACTIVE', ?, 'ALL', ?, 'lakhimpur-sadar', 1, ?)`,
+      const userId = await insertId('users', userId => conn.execute(
+        `INSERT INTO users (id, email, phone, password_hash, full_name, role, status, preferred_locale, diet_preference, preferred_city, preferred_locality_id, notifications_enabled)
+         VALUES (?, ?, ?, ?, ?, 'CUSTOMER', 'ACTIVE', ?, 'ALL', ?, 'lakhimpur-sadar', 1)`,
         [
           userId,
           email,
@@ -260,9 +259,9 @@ export class AuthService {
           input.fullName,
           preferredLocale,
           this.config.DEFAULT_CITY,
-          referralCode,
         ],
-      );
+      ));
+      const referralCode = await assignReferral(conn, userId);
 
       await this.audit.record(
         {
@@ -314,20 +313,17 @@ export class AuthService {
       throw Errors.conflict('EMAIL_EXISTS', 'An account with this email already exists');
     }
 
-    const userId = crypto.randomUUID();
-    const merchantId = crypto.randomUUID();
-    const locationId = crypto.randomUUID();
-    const staffId = crypto.randomUUID();
     const passwordHash = hashPassword(input.password);
 
     return this.db.withTransaction(async (conn) => {
-      await conn.execute(
+      const userId = await insertId('users', userId => conn.execute(
         `INSERT INTO users (id, email, phone, password_hash, full_name, role, status, preferred_locale)
          VALUES (?, ?, ?, ?, ?, 'MERCHANT_OWNER', 'ACTIVE', 'en')`,
         [userId, email, input.phone, passwordHash, input.fullName],
-      );
+      ));
 
-      await conn.execute(
+      const referralCode = await assignReferral(conn, userId);
+      const merchantId = await insertId('merchants', merchantId => conn.execute(
         `INSERT INTO merchants
           (id, owner_user_id, business_name, legal_name, business_type, fssai_license_no, fssai_valid_until, fssai_status, gst_no, contact_phone, verification_status, commission_bps)
          VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, 'PENDING', 0)`,
@@ -342,9 +338,9 @@ export class AuthService {
           input.gstNo ?? null,
           input.contactPhone ?? input.phone,
         ],
-      );
+      ));
 
-      await conn.execute(
+      await insertId('merchant_locations', locationId => conn.execute(
         `INSERT INTO merchant_locations
           (id, merchant_id, name, address_line1, neighborhood, city, postal_code, lat, lng, location, phone, pickup_instructions, is_active)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ST_GeomFromText(?, 4326, 'axis-order=long-lat'), ?, ?, 1)`,
@@ -362,13 +358,13 @@ export class AuthService {
           input.location.phone ?? input.phone,
           input.location.pickupInstructions,
         ],
-      );
+      ));
 
-      await conn.execute(
+      await insertId('merchant_staff', staffId => conn.execute(
         `INSERT INTO merchant_staff (id, merchant_id, location_id, user_id, staff_role, is_active)
          VALUES (?, ?, NULL, ?, 'MANAGER', 1)`,
         [staffId, merchantId, userId],
-      );
+      ));
 
       await this.audit.record(
         {
@@ -400,7 +396,7 @@ export class AuthService {
         preferredCity: input.location.city,
         preferredLocalityId: null,
         notificationsEnabled: true,
-        referralCode: generateReferralCode(userId),
+        referralCode,
         hasPasswordSet: true,
         hasGoogleLinked: false,
         role: 'MERCHANT_OWNER',
@@ -602,11 +598,11 @@ export class AuthService {
        WHERE user_id = ? AND phone = ? AND verified_at IS NULL AND expires_at > NOW(3)`,
       [userId, normalizedPhone],
     );
-    await this.db.execute(
+    await insertId('phone_verification_otps', rowId => this.db.execute(
       `INSERT INTO phone_verification_otps (id, user_id, phone, otp_hash, expires_at)
        VALUES (?, ?, ?, ?, ?)`,
-      [crypto.randomUUID(), userId, normalizedPhone, otpHash, expiresAt],
-    );
+      [rowId, userId, normalizedPhone, otpHash, expiresAt],
+    ));
 
     return {
       sent: true,
@@ -917,17 +913,16 @@ export class AuthService {
         const userId = String(existing.id);
         const referralCode = existing.referral_code
           ? String(existing.referral_code)
-          : generateReferralCode(userId);
+          : await assignReferral(conn, userId);
         const emailMatchesGoogle =
           String(existing.email).toLowerCase().trim() === identity.email;
         await conn.execute(
           `UPDATE users
            SET google_sub = COALESCE(google_sub, ?),
                avatar_url = COALESCE(?, avatar_url),
-               referral_code = COALESCE(referral_code, ?),
                email_verified_at = CASE WHEN ? = 1 THEN COALESCE(email_verified_at, NOW(3)) ELSE email_verified_at END
            WHERE id = ?`,
-          [identity.sub, identity.avatarUrl, referralCode, emailMatchesGoogle ? 1 : 0, userId],
+          [identity.sub, identity.avatarUrl, emailMatchesGoogle ? 1 : 0, userId],
         );
 
         await this.audit.record(
@@ -953,14 +948,12 @@ export class AuthService {
         return this.issueTokenPair(conn, sessionUser);
       }
 
-      const userId = crypto.randomUUID();
-      const referralCode = generateReferralCode(userId);
       const unguessableHash = hashPassword(crypto.randomBytes(32).toString('hex'));
 
-      await conn.execute(
+      const userId = await insertId('users', userId => conn.execute(
         `INSERT INTO users
-          (id, email, email_verified_at, google_sub, avatar_url, password_hash, has_password_set, full_name, role, status, preferred_locale, diet_preference, preferred_city, preferred_locality_id, notifications_enabled, referral_code)
-         VALUES (?, ?, NOW(3), ?, ?, ?, 0, ?, 'CUSTOMER', 'ACTIVE', 'en', 'ALL', ?, 'lakhimpur-sadar', 1, ?)`,
+          (id, email, email_verified_at, google_sub, avatar_url, password_hash, has_password_set, full_name, role, status, preferred_locale, diet_preference, preferred_city, preferred_locality_id, notifications_enabled)
+         VALUES (?, ?, NOW(3), ?, ?, ?, 0, ?, 'CUSTOMER', 'ACTIVE', 'en', 'ALL', ?, 'lakhimpur-sadar', 1)`,
         [
           userId,
           identity.email,
@@ -969,9 +962,9 @@ export class AuthService {
           unguessableHash,
           identity.fullName,
           this.config.DEFAULT_CITY,
-          referralCode,
         ],
-      );
+      ));
+      const referralCode = await assignReferral(conn, userId);
 
       await this.audit.record(
         {
@@ -1025,21 +1018,21 @@ export class AuthService {
     userId: string,
     method: PasswordRecoveryMethod,
   ): Promise<{ resetToken: string; expiresAt: Date }> {
-    const rawToken = crypto.randomBytes(32).toString('base64url');
-    const tokenHash = sha256Hex(rawToken);
     const expiresAt = new Date(Date.now() + 10 * 60_000);
 
     await conn.execute(
       'UPDATE password_reset_tokens SET used_at = NOW(3) WHERE user_id = ? AND used_at IS NULL',
       [userId],
     );
-    await conn.execute(
-      `INSERT INTO password_reset_tokens (id, user_id, method, token_hash, expires_at)
-       VALUES (?, ?, ?, ?, ?)`,
-      [crypto.randomUUID(), userId, method, tokenHash, expiresAt],
-    );
-
-    return { resetToken: rawToken, expiresAt };
+    return retryUnique(['password_reset_tokens.PRIMARY', 'password_reset_tokens.token_hash'], async () => {
+      const resetToken = crypto.randomBytes(32).toString('base64url');
+      await conn.execute(
+        `INSERT INTO password_reset_tokens (id, user_id, method, token_hash, expires_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        [crypto.randomUUID(), userId, method, sha256Hex(resetToken), expiresAt],
+      );
+      return { resetToken, expiresAt };
+    });
   }
 
   private async issueEmailVerificationOtp(params: {
@@ -1063,9 +1056,8 @@ export class AuthService {
     );
     this.assertOtpRateLimits(rateRows[0], 'email verification');
 
-    const otpId = crypto.randomUUID();
     const otp = String(crypto.randomInt(100000, 1000000));
-    const otpHash = hashEmailVerificationOtp(
+    const otpHash = (otpId: string) => hashEmailVerificationOtp(
       this.getOtpHmacSecret(),
       otpId,
       userId,
@@ -1094,11 +1086,11 @@ export class AuthService {
        WHERE user_id = ? AND email = ? AND verified_at IS NULL AND expires_at > NOW(3)`,
       [userId, targetEmail],
     );
-    await this.db.execute(
+    await insertId('email_verification_otps', otpId => this.db.execute(
       `INSERT INTO email_verification_otps (id, user_id, email, otp_hash, expires_at)
        VALUES (?, ?, ?, ?, ?)`,
-      [otpId, userId, targetEmail, otpHash, expiresAt],
-    );
+      [otpId, userId, targetEmail, otpHash(otpId), expiresAt],
+    ));
 
     await this.audit.record({
       actorUserId: userId,
@@ -1531,9 +1523,8 @@ export class AuthService {
     );
     this.assertOtpRateLimits(rateRows[0], 'password change');
 
-    const otpId = crypto.randomUUID();
     const otp = String(crypto.randomInt(100000, 1000000));
-    const otpHash = hashPasswordResetOtp(
+    const otpHash = (otpId: string) => hashPasswordResetOtp(
       this.getOtpHmacSecret(),
       otpId,
       userId,
@@ -1577,11 +1568,11 @@ export class AuthService {
        WHERE user_id = ? AND purpose = 'PASSWORD_CHANGE' AND channel = ? AND verified_at IS NULL AND expires_at > NOW(3)`,
       [userId, channel],
     );
-    await this.db.execute(
+    await insertId('password_reset_otps', otpId => this.db.execute(
       `INSERT INTO password_reset_otps (id, user_id, purpose, channel, target, otp_hash, expires_at)
        VALUES (?, ?, 'PASSWORD_CHANGE', ?, ?, ?, ?)`,
-      [otpId, userId, channel, target, otpHash, expiresAt],
-    );
+      [otpId, userId, channel, target, otpHash(otpId), expiresAt],
+    ));
 
     await this.audit.record({
       actorUserId: userId,
@@ -1663,9 +1654,8 @@ export class AuthService {
       return genericResponse;
     }
 
-    const otpId = crypto.randomUUID();
     const otp = String(crypto.randomInt(100000, 1000000));
-    const otpHash = hashPasswordResetOtp(
+    const otpHash = (otpId: string) => hashPasswordResetOtp(
       this.getOtpHmacSecret(),
       otpId,
       userId,
@@ -1708,11 +1698,11 @@ export class AuthService {
        WHERE user_id = ? AND purpose = 'PASSWORD_RESET' AND channel = ? AND verified_at IS NULL AND expires_at > NOW(3)`,
       [userId, input.channel],
     );
-    await this.db.execute(
+    await insertId('password_reset_otps', otpId => this.db.execute(
       `INSERT INTO password_reset_otps (id, user_id, purpose, channel, target, otp_hash, expires_at)
        VALUES (?, ?, 'PASSWORD_RESET', ?, ?, ?, ?)`,
-      [otpId, userId, input.channel, target, otpHash, expiresAt],
-    );
+      [otpId, userId, input.channel, target, otpHash(otpId), expiresAt],
+    ));
 
     await this.audit.record({
       actorUserId: userId,
@@ -2286,26 +2276,29 @@ export class AuthService {
       expiresIn: this.config.JWT_ACCESS_TTL_SECONDS,
     });
 
-    const refreshId = crypto.randomUUID();
-    const familyId = existingFamilyId ?? crypto.randomUUID();
-    const refreshClaims: JwtRefreshClaims = {
-      sub: user.id,
-      jti: refreshId,
-      familyId,
-      type: 'refresh',
-    };
-    const refreshToken = jwt.sign(refreshClaims, this.config.JWT_REFRESH_SECRET, {
-      expiresIn: this.config.JWT_REFRESH_TTL_SECONDS,
-    });
+    const refreshToken = await retryUnique(['refresh_tokens.PRIMARY', 'refresh_tokens.token_hash'], async () => {
+      const refreshId = crypto.randomUUID();
+      const familyId = existingFamilyId ?? refreshId;
+      const refreshClaims: JwtRefreshClaims = {
+        sub: user.id,
+        jti: refreshId,
+        familyId,
+        type: 'refresh',
+      };
+      const token = jwt.sign(refreshClaims, this.config.JWT_REFRESH_SECRET, {
+        expiresIn: this.config.JWT_REFRESH_TTL_SECONDS,
+      });
 
-    const expiresAt = new Date(
-      Date.now() + this.config.JWT_REFRESH_TTL_SECONDS * 1000,
-    );
-    await conn.execute(
-      `INSERT INTO refresh_tokens (id, user_id, token_family_id, token_hash, expires_at)
-       VALUES (?, ?, ?, ?, ?)`,
-      [refreshId, user.id, familyId, sha256Hex(refreshToken), expiresAt],
-    );
+      const expiresAt = new Date(
+        Date.now() + this.config.JWT_REFRESH_TTL_SECONDS * 1000,
+      );
+      await conn.execute(
+        `INSERT INTO refresh_tokens (id, user_id, token_family_id, token_hash, expires_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        [refreshId, user.id, familyId, sha256Hex(token), expiresAt],
+      );
+      return token;
+    });
 
     return {
       accessToken,

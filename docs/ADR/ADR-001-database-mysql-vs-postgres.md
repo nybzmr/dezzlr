@@ -1,8 +1,8 @@
 # ADR 001 · MySQL for stock and money
 
-**Status** Accepted
+This record explains the storage choice for backend developers.
 
-**Date reviewed** 2026-12-20
+**Status** Accepted
 
 ## Context
 
@@ -15,12 +15,12 @@ A basket may contain several perishable listings. Availability, order items and 
 
 ## Decision
 
-Use MySQL 8.4 in Compose. Lock listings in ID order during reservation and compute discovery distance per nearby location.
+Compose runs MySQL 8.4. Reservations lock listings in ID order. Discovery calculates distance once per nearby location.
 
 ## Consequences
 
-The catalogue can become stale between browsing and reservation. Check availability again at write time. Revisit the database choice if geographic requirements outgrow radius search.
+The catalogue can become stale between browsing and reservation. Check availability again at write time. The database choice depends on whether geographic requirements outgrow radius search.
 
 ## Evidence
 
-[Store query and inventory races on local Docker](../../BENCHMARKS.md#what-limited-the-local-run).
+[Store query and inventory races on local Docker](../../BENCHMARKS.md#capacity-interpretation).

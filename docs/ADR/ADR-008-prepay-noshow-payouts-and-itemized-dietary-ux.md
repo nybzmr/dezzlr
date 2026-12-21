@@ -1,8 +1,8 @@
 # ADR 008 · Itemized prepayment and missed pickups
 
-**Status** Accepted
+This record explains the earnings model for finance developers.
 
-**Date reviewed** 2026-12-20
+**Status** Accepted
 
 ## Context
 
@@ -15,7 +15,7 @@ Customers need portion, dietary and allergen information before paying. Merchant
 
 ## Decision
 
-Show itemized food details and collect the full total online. After pickup grace, consume held stock and accrue the food payable automatically. Apply the normal payout hold. Merchant history is read-only.
+Checkout shows itemized food details and charges the full amount online. After pickup grace, the worker consumes reserved units and records merchant earnings under the normal payout hold.
 
 ## Consequences
 

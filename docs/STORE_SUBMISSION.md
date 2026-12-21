@@ -1,52 +1,26 @@
-# App Store & Google Play Submission Checklist (`apps/customer-mobile`)
+# Store submission
 
-Unified pre-submission checklist covering **Google Play Console** and **Apple App Store Connect** for `com.dezzlr.customer`.
+Mobile release engineers use this checklist for Google Play and App Store Connect submissions.
 
-## 1. App Identity & Public Policy URLs
+## Identity and public pages
 
-- **App Name**: `Dezzlr` (`slug: dezzlr-customer`)
-- **Android Package**: `com.dezzlr.customer` (`eas build --platform android --profile production` -> signed `.aab`)
-- **iOS Bundle Identifier**: `com.dezzlr.customer` (`eas build --platform ios --profile production` -> signed `.ipa`, `ITSAppUsesNonExemptEncryption: false`)
-- **URL Scheme**: `dezzlr://` (used by hosted Razorpay checkout redirect `dezzlr://payment-result`)
-- **Required Live HTTPS URLs**:
-  - **Privacy Policy URL**: `https://dezzlr.com/privacy`
-  - **Terms of Service / Cancellation & No-Show Policy URL**: `https://dezzlr.com/legal/terms`
-  - **Support & Grievance Contact URL**: `https://dezzlr.com/support`
-  - **Web Account Deletion URL**: `https://dezzlr.com/account/delete` (in-app deletion triggers `DELETE /api/v1/auth/me` from **You -> Delete my account**)
+The signed application uses `com.dezzlr.customer` and the `dezzlr://` scheme. The release engineer verifies the build number, signing credentials and environment against the [build configuration](MOBILE_BUILD.md). The release engineer checks each [customer route](../apps/customer-web/src/App.tsx) on the configured HTTPS origin. The planned customer origin is `https://dezzlr.com`.
 
-## 2. Permissions & Business Model Disclosure
+| Purpose | Route | Access |
+|---|---|---|
+| Privacy | `/legal/privacy` | Public |
+| Terms | `/legal/terms` | Public |
+| Refunds | `/legal/refunds` | Public |
+| Support | `/help` | Contact information is public |
+| Account deletion | `/account/delete` | Sign-in required |
 
-- **Full Online Prepay**: Customers pay `food price + platform fee (+ tax if configured)` via Razorpay upfront and present their QR or 6-character code at the counter. No money is collected at pickup.
-- **Location Permission** (`ACCESS_FINE_LOCATION` / `NSLocationWhenInUseUsageDescription`): Optional foreground location for nearby distance calculation; denying permission falls back to manual city/locality selection.
-- **Push Notifications** (`POST_NOTIFICATIONS` / APNs): Order confirmation tickets, pickup reminders, refund notifications, and followed store batch alerts.
-- **Apple IAP Guideline 3.1.3(e)**: Explain in **App Review Notes** that Dezzlr fulfills physical food items collected in person at local bakeries/stores, exempting checkout from Apple In-App Purchase.
+## Device checks
 
-## 3. Data Safety & Privacy Disclosures
+1. The tester signs in with a dedicated customer account. The account has a verified phone and no administrative privileges. Store access instructions contain no production credentials.
+2. Denying location permission leaves locality search available. Notification denial leaves order status accessible. Store disclosures cover account data, location, transactions, diagnostics and push tokens according to actual collection.
+3. A physical food order uses hosted checkout. The return link opens the app. Server confirmation enables the pickup ticket. The counter collects no additional payment.
+4. The tester verifies account deletion, support, dispute access and failed checkout recovery. Screenshots show synthetic data and match the signed build. Icons, splash assets and permission descriptions match the store listing.
 
-| Data Category | Collected | Purpose | Linked to Identity | Encrypted in Transit | Notes |
-| --- | --- | --- | --- | --- | --- |
-| **Name, Email, Verified Phone** | Yes | Account authentication, OTP check, order pickup code | Yes | Yes (HTTPS/TLS) | Anonymized via `DELETE /auth/me` |
-| **Approximate / Precise Location** | Optional | Nearby listing search & distance display | No (query only) | Yes (HTTPS/TLS) | Manual locality selection supported |
-| **Order & Refund History** | Yes | Bookings, pickup verification, disputes, refunds | Yes | Yes (HTTPS/TLS) | Card/UPI secrets handled strictly by Razorpay |
-| **Device Push Token (FCM / APNs)** | Optional | Order and pickup notifications | Yes | Yes (HTTPS/TLS) | Deleted on logout and `DELETE /auth/me` |
-| **Tracking Across Apps/Websites** | **No** | — | — | — | Declare **No Tracking** in both consoles |
+## Limitations
 
-## 4. App Review Test Account
-
-Supply a dedicated non-admin customer reviewer account in **App Access** (Google Play) and **Sign-In Information** (App Store Connect):
-- **Reviewer Email**: `<reviewer-customer-email>` (pre-verified phone attached so checkout can be tested end-to-end without SMS blockers, plus OTP test instructions if reviewing verification)
-- **Reviewer Password**: `<reviewer-customer-password>`
-- **Checkout Mode**: Hosted Razorpay test mode (`PAYMENT_PROVIDER=razorpay` with test key credentials) and test UPI/card instructions in Review Notes.
-- **Account Deletion Test Note**: Provide a disposable test account or registration flow instructions demonstrating **You -> Delete my account** (blocked with `409 Conflict` if active holds, confirmed orders, or open disputes exist).
-
-## 5. Binary & Visual Asset Checklist
-
-- [ ] **Google Play**: Upload production `.aab`, configure **Play App Signing**, and attach phone screenshots (`1080x1920`+).
-- [ ] **App Store Connect**: Upload production `.ipa` (`eas submit --platform ios --profile production`) and attach **6.7" iPhone** and **6.1" iPhone** screenshots (`supportsTablet: false`).
-- [ ] **Screenshot Coverage**:
-  1. `Tonight` feed showing itemized Veg (Eggless) / Contains Egg / Non-Veg badges, pickup time slots, and transparent prepay pricing.
-  2. Listing detail view with item breakdown, fee lines, missed-pickup summary, and FSSAI/allergen disclosures.
-  3. Hosted Razorpay checkout flow returning to `Orders`.
-  4. `Orders` tab (`Active` / `Past`) with sunlight-readable QR pass, 6-character code, pickup window banner, and countdown.
-  5. `You` profile view with profile editor, diet preference (`Veg (Eggless)`, `Veg + Egg`, `Non-Veg`), invite code, language toggle (`English` / `हिन्दी`), and **Delete my account**.
-- [ ] **Push Credentials Verified**: FCM v1 service account configured (`eas credentials --platform android`) and APNs `.p8` key active (`eas credentials --platform ios`).
+The deletion screen redirects signed-out visitors to the account page. A public deletion instructions page requires separate verification. Submission requires working DNS, public pages, provider credentials and physical device testing. A successful export provides no store approval.

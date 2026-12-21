@@ -1,8 +1,8 @@
 # ADR 005 · Separate event delivery from settlement
 
-**Status** Accepted
+This record explains the settlement rules for payment developers.
 
-**Date reviewed** 2026-12-20
+**Status** Accepted
 
 ## Context
 
@@ -15,7 +15,7 @@ A checkout callback, a webhook and a reconciliation pass can describe the same c
 
 ## Decision
 
-Claim signed events by provider and event ID. Enforce one settled attempt per order even after refund. Record each distinct extra capture separately and request its full reversal.
+The API claims signed events by provider and event ID. One attempt settles an order even after refund. Each distinct extra charge has a separate reversal. A receipt number combines the UTC date with an 80-bit suffix. An index collision retries only the confirmation update under the same locks.
 
 ## Consequences
 

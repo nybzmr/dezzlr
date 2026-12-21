@@ -1,8 +1,8 @@
 # ADR 009 · No customer cancellation after payment
 
-**Status** Accepted
+This record explains the cancellation boundary for checkout developers.
 
-**Date reviewed** 2026-12-20
+**Status** Accepted
 
 ## Context
 
@@ -15,7 +15,7 @@ A paid order commits a shop to hold scarce stock. Customers still need to abando
 
 ## Decision
 
-Allow customers to release unpaid holds. Reject paid customer cancellation. Keep merchant failure and customer-favour disputes on the full refund path.
+Customers can release unpaid holds. Paid orders reject customer cancellation. A merchant cancellation or a dispute resolved for the customer requires a full refund.
 
 ## Consequences
 

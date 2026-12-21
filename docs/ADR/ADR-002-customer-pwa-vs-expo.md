@@ -1,8 +1,8 @@
 # ADR 002 · Keep browser access for customers
 
-**Status** Accepted
+This record explains the browser entry point for client developers.
 
-**Date reviewed** 2026-12-20
+**Status** Accepted
 
 ## Context
 
@@ -15,7 +15,7 @@ Customers following a shop link should see available food without installing an 
 
 ## Decision
 
-Keep the customer site, load secondary pages on demand and offer [Expo](ADR-007-reservation-fee-and-expo-native-app.md) alongside it.
+The customer website loads secondary pages on demand. [Expo](ADR-007-reservation-fee-and-expo-native-app.md) provides the native client.
 
 ## Consequences
 

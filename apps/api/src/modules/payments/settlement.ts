@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { insertId } from '../../database/identifiers';
 import { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { OrderStatus } from '@dezzlr/shared';
 import { Errors } from '../../common/errors';
@@ -130,17 +130,19 @@ async function queueDuplicateRefund(
   if (primary.length || (row && (row.payment_attempt_id !== attemptId || row.amount_paise !== amount))) {
     throw Errors.conflict('PAYMENT_SETTLEMENT_CONFLICT', 'Payment belongs to a different attempt');
   }
-  const duplicateRefundId = row ? String(row.id) : crypto.randomUUID();
-  if (!row) {
-    await conn.execute(
+  let duplicateRefundId: string;
+  if (row) {
+    duplicateRefundId = String(row.id);
+  } else {
+    duplicateRefundId = await insertId('duplicate_payment_refunds', duplicateRefundId => conn.execute(
       `INSERT INTO duplicate_payment_refunds (id, order_id, payment_attempt_id, gateway_payment_id, amount_paise)
        VALUES (?, ?, ?, ?, ?)`, [duplicateRefundId, orderId, attemptId, paymentId, amount],
-    );
-    await conn.execute(
+    ));
+    await insertId('background_jobs', rowId => conn.execute(
       `INSERT INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
        VALUES (?, 'AUTO_REFUND', ?, ?, 'PENDING', NOW(3))`,
-      [crypto.randomUUID(), 'duplicate:' + duplicateRefundId, JSON.stringify({ duplicateRefundId, orderId })],
-    );
+      [rowId, 'duplicate:' + duplicateRefundId, JSON.stringify({ duplicateRefundId, orderId })],
+    ));
   }
   return { orderId, duplicateRefundId, status: row?.status === 'PROCESSED' ? 'DUPLICATE_REFUNDED' : 'DUPLICATE_REFUND_REQUIRED' };
 }

@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { insertOnce } from '../../database/identifiers';
 import { Inject, Injectable } from '@nestjs/common';
 import { RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
@@ -904,12 +904,11 @@ export class DiscoveryService {
       throw Errors.notFound('LOCATION_NOT_FOUND', 'Store counter location not found');
     }
 
-    await this.db.execute(
+    await insertOnce('user_favorites', 'uq_user_favorite_loc', rowId => this.db.execute(
       `INSERT INTO user_favorites (id, user_id, location_id)
-       VALUES (?, ?, ?)
-       ON DUPLICATE KEY UPDATE location_id = VALUES(location_id)`,
-      [crypto.randomUUID(), userId, locationId],
-    );
+       VALUES (?, ?, ?)`,
+      [rowId, userId, locationId],
+    ));
 
     return { locationId, favorited: true };
   }

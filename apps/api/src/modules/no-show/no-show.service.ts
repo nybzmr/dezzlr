@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { insertId } from '../../database/identifiers';
 import { Inject, Injectable } from '@nestjs/common';
 import { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { calculateSettlement } from '@dezzlr/shared';
@@ -153,11 +153,11 @@ export class NoShowService {
          WHERE customer_id = ? AND no_show_at >= DATE_SUB(NOW(3), INTERVAL 30 DAY)) WHERE id = ?`,
         [order.customer_id, order.customer_id],
       );
-      await conn.execute(
+      await insertId('order_events', rowId => conn.execute(
         `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, reason)
          VALUES (?, ?, 'CONFIRMED', 'NO_SHOW_FORFEITED', 'SYSTEM', 'Pickup window and grace period elapsed')`,
-        [crypto.randomUUID(), orderId],
-      );
+        [rowId, orderId],
+      ));
 
       const [merchantRows] = await conn.query<RowDataPacket[]>(
         'SELECT owner_user_id FROM merchants WHERE id = ? LIMIT 1',

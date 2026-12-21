@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { insertId, insertOnce } from '../../database/identifiers';
 import { forwardRef, Inject, Injectable } from '@nestjs/common';
 import { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { OrderStatus, RefundKind, SettlementOutcome } from '@dezzlr/shared';
@@ -167,8 +167,7 @@ export class RefundsService {
       );
     }
 
-    const refundId = crypto.randomUUID();
-    await conn.execute(
+    const refundId = await insertId('refunds', refundId => conn.execute(
       `INSERT INTO refunds
         (id, order_id, payment_attempt_id, amount_paise, kind, reason, idempotency_key, initiated_by_user_id, status)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
@@ -182,7 +181,7 @@ export class RefundsService {
         idempotencyKey,
         input.actor?.id ?? null,
       ],
-    );
+    ));
 
     if (!input.keepOrderStatus) {
       await conn.execute(
@@ -194,11 +193,11 @@ export class RefundsService {
       );
     }
 
-    await conn.execute(
-      `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
+    await insertOnce('background_jobs', 'dedupe_key', rowId => conn.execute(
+      `INSERT INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
        VALUES (?, 'AUTO_REFUND', ?, ?, 'PENDING', NOW(3))`,
       [
-        crypto.randomUUID(),
+        rowId,
         `autorefund:${refundId}`,
         JSON.stringify({
           refundId,
@@ -207,7 +206,7 @@ export class RefundsService {
           reason: input.reason,
         }),
       ],
-    );
+    ));
 
     return {
       refundId,
@@ -497,11 +496,11 @@ export class RefundsService {
         ? 'ADMIN'
         : 'SYSTEM';
 
-    await conn.execute(
+    await insertId('order_events', rowId => conn.execute(
       `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason, metadata_json)
        VALUES (?, ?, ?, 'REFUNDED', ?, ?, ?, ?)`,
       [
-        crypto.randomUUID(),
+        rowId,
         orderId,
         previousOrderStatus,
         eventActorRole,
@@ -518,7 +517,7 @@ export class RefundsService {
           settlementOutcome,
         }),
       ],
-    );
+    ));
 
     const amountDisplay = formatRupees(refundAmount);
     const orderNumber = String(order.order_number);
@@ -685,11 +684,11 @@ export class RefundsService {
          WHERE dedupe_key = ? AND status NOT IN ('PENDING', 'PROCESSING')`,
         [`autorefund:${refundId}`],
       );
-      await conn.execute(
-        `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
+      await insertOnce('background_jobs', 'dedupe_key', rowId => conn.execute(
+        `INSERT INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
          VALUES (?, 'AUTO_REFUND', ?, ?, 'PENDING', DATE_ADD(NOW(3), INTERVAL 1 MINUTE))`,
         [
-          crypto.randomUUID(),
+          rowId,
           `autorefund:${refundId}`,
           JSON.stringify({
             refundId,
@@ -698,7 +697,7 @@ export class RefundsService {
             reason: String(lockedRefund.reason),
           }),
         ],
-      );
+      ));
     }
   }
 

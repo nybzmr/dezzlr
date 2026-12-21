@@ -1,3 +1,4 @@
+import { insertId, insertOnce, retryUnique } from '../../database/identifiers';
 import { PaymentReconciliation } from './payment-reconciliation';
 import { ensureSettlementStock } from './settlement-stock';
 import { claimCaptureEvent, insertReceipt, matchRefundEvent } from './webhook-receipts';
@@ -72,9 +73,6 @@ export class PaymentsService {
   ) {
     await this.reservations.expireOrderIfPastDeadline(orderId);
 
-    const idempotencyKey =
-      providedIdempotencyKey ?? `pay_${orderId}_${crypto.randomBytes(6).toString('hex')}`;
-
     return this.db.withTransaction(async (conn) => {
       const [orderRows] = await conn.query<RowDataPacket[]>(
         'SELECT * FROM orders WHERE id = ? FOR UPDATE',
@@ -117,7 +115,7 @@ export class PaymentsService {
 
       const [existingByKey] = await conn.query<RowDataPacket[]>(
         'SELECT * FROM payment_attempts WHERE idempotency_key = ? LIMIT 1',
-        [idempotencyKey],
+        [providedIdempotencyKey ?? null],
       );
       if (existingByKey[0]) {
         const existing = existingByKey[0];
@@ -184,21 +182,35 @@ export class PaymentsService {
         },
       });
 
-      const attemptId = crypto.randomUUID();
-      await conn.execute(
-        `INSERT INTO payment_attempts
-          (id, order_id, provider, idempotency_key, gateway_order_id, amount_paise, currency, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'CREATED')`,
-        [
-          attemptId,
-          orderId,
-          gwOrder.provider,
-          idempotencyKey,
-          gwOrder.gatewayOrderId,
-          totalDuePaise,
-          String(order.currency),
-        ],
-      );
+      const keys = ['payment_attempts.PRIMARY'];
+      if (providedIdempotencyKey === undefined) keys.push('payment_attempts.idempotency_key');
+      if (gwOrder.provider === 'SIMULATED_RAZORPAY') keys.push('payment_attempts.gateway_order_id');
+
+      // A live provider order is immutable. Only the in-process simulator can
+      // replace its local reference without creating another gateway order.
+      let first = true;
+      const { attemptId, gatewayOrderId } = await retryUnique(keys, async () => {
+        const attemptId = crypto.randomUUID();
+        const idempotencyKey = providedIdempotencyKey ?? `pay_${orderId}_${attemptId}`;
+        const gatewayOrderId = first || gwOrder.provider !== 'SIMULATED_RAZORPAY'
+          ? gwOrder.gatewayOrderId : `order_sim_${attemptId}`;
+        first = false;
+        await conn.execute(
+          `INSERT INTO payment_attempts
+            (id, order_id, provider, idempotency_key, gateway_order_id, amount_paise, currency, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'CREATED')`,
+          [
+            attemptId,
+            orderId,
+            gwOrder.provider,
+            idempotencyKey,
+            gatewayOrderId,
+            totalDuePaise,
+            String(order.currency),
+          ],
+        );
+        return { attemptId, gatewayOrderId };
+      });
 
       await conn.execute(
         `UPDATE orders
@@ -208,40 +220,31 @@ export class PaymentsService {
         [orderId],
       );
 
-      await conn.execute(
+      await insertId('order_events', rowId => conn.execute(
         `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason)
          VALUES (?, ?, ?, 'PAYMENT_PENDING', 'CUSTOMER', ?, 'Prepay checkout initiated')`,
-        [crypto.randomUUID(), orderId, String(order.status), customerId],
-      );
+        [rowId, orderId, String(order.status), customerId],
+      ));
 
       const reconcileAt2m = new Date(Date.now() + 2 * 60_000);
       const reconcileAtTtl = new Date(
         new Date(order.reservation_expires_at).getTime() + 60_000,
       );
 
-      await conn.execute(
-        `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
-         VALUES
-           (?, 'RECONCILE_PAYMENT', ?, ?, 'PENDING', ?),
-           (?, 'RECONCILE_PAYMENT', ?, ?, 'PENDING', ?)`,
-        [
-          crypto.randomUUID(),
-          `reconcile:${attemptId}:2m`,
-          JSON.stringify({ orderId, attemptId }),
-          reconcileAt2m,
-          crypto.randomUUID(),
-          `reconcile:${attemptId}:ttl`,
-          JSON.stringify({ orderId, attemptId }),
-          reconcileAtTtl,
-        ],
-      );
+      for (const [suffix, runAt] of [['2m', reconcileAt2m], ['ttl', reconcileAtTtl]] as const) {
+        await insertOnce('background_jobs', 'dedupe_key', rowId => conn.execute(
+          `INSERT INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
+           VALUES (?, 'RECONCILE_PAYMENT', ?, ?, 'PENDING', ?)`,
+          [rowId, `reconcile:${attemptId}:${suffix}`, JSON.stringify({ orderId, attemptId }), runAt],
+        ));
+      }
 
       return {
         attemptId,
         orderId,
         provider: gwOrder.provider,
         keyId: this.config.RAZORPAY_KEY_ID,
-        gatewayOrderId: gwOrder.gatewayOrderId,
+        gatewayOrderId,
         amountPaise: totalDuePaise,
         payNowPaise: totalDuePaise,
         payAtPickupPaise: 0,
@@ -638,20 +641,20 @@ export class PaymentsService {
       hmacSha256Hex('dedupe', rawBody);
 
     if (!signatureValid) {
-      await this.db.execute(
-        `INSERT IGNORE INTO payment_webhook_events
+      await insertOnce('payment_webhook_events', 'uq_webhook_provider_event', rowId => this.db.execute(
+        `INSERT INTO payment_webhook_events
           (id, provider, provider_event_id, event_type, gateway_order_id, gateway_payment_id, signature_valid, processing_status, payload_json)
          VALUES (?, ?, ?, ?, ?, ?, 0, 'FAILED', ?)`,
         [
-          crypto.randomUUID(),
+          rowId,
           this.gateway.providerName,
-          `invalid:${providerEventId}`,
-          eventType,
-          gatewayOrderId,
-          gatewayPaymentId,
+          `invalid:${providerEventId.length <= 132 ? providerEventId : hmacSha256Hex('dedupe', rawBody)}`,
+          eventType.slice(0, 80),
+          gatewayOrderId?.slice(0, 120) ?? null,
+          gatewayPaymentId?.slice(0, 120) ?? null,
           JSON.stringify(payload),
         ],
-      );
+      ));
       throw Errors.unauthorized(
         'INVALID_WEBHOOK_SIGNATURE',
         'Webhook HMAC signature check failed',
@@ -771,11 +774,11 @@ export class PaymentsService {
             );
           }
 
-          await conn.execute(
+          await insertId('order_events', rowId => conn.execute(
             `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason)
              VALUES (?, ?, ?, 'PAYMENT_PENDING', 'WEBHOOK', NULL, 'Payment failed at gateway; reservation hold retained for retry')`,
-            [crypto.randomUUID(), failedOrderId, previousStatus],
-          );
+            [rowId, failedOrderId, previousStatus],
+          ));
 
           const expiryFormatted = new Date(
             orderRow.reservation_expires_at,
@@ -893,11 +896,11 @@ export class PaymentsService {
     }
 
     const attempt = await this.initiatePayment(customerId, orderId);
-    const gatewayPaymentId = `pay_sim_${crypto.randomBytes(8).toString('hex')}`;
+    const gatewayPaymentId = `pay_sim_${attempt.attemptId}`;
 
     if (outcome === 'failure') {
       const failBody = {
-        id: `evt_sim_fail_${crypto.randomBytes(6).toString('hex')}`,
+        id: `evt_sim_fail_${attempt.attemptId}`,
         event: 'payment.failed',
         payload: {
           payment: {
@@ -935,7 +938,7 @@ export class PaymentsService {
     }
 
     const captureEvent = {
-      id: `evt_sim_cap_${crypto.randomBytes(6).toString('hex')}`,
+      id: `evt_sim_cap_${attempt.attemptId}`,
       event: 'payment.captured',
       payload: {
         payment: {
@@ -1165,18 +1168,18 @@ export class PaymentsService {
     );
 
     const currentStatus = String(order.status) as OrderStatus;
-    await conn.execute(
+    await insertId('order_events', rowId => conn.execute(
       `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason)
        VALUES (?, ?, ?, ?, ?, ?, 'Late authorization left uncaptured to avoid gateway commission; bank hold auto-releases')`,
       [
-        crypto.randomUUID(),
+        rowId,
         input.orderId,
         currentStatus,
         currentStatus,
         input.actorType,
         input.actorId,
       ],
-    );
+    ));
 
     const notifId = await this.notifications.create(
       {
@@ -1364,18 +1367,18 @@ export class PaymentsService {
       });
       const refundId = requestedRefund.refundId;
 
-      await conn.execute(
+      await insertId('order_events', rowId => conn.execute(
         `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason)
          VALUES (?, ?, ?, ?, ?, ?, 'Payment captured after hold closed; auto-refund queued')`,
         [
-          crypto.randomUUID(),
+          rowId,
           orderId,
           currentStatus,
           nextStatus,
           input.actorType,
           input.actorId,
         ],
-      );
+      ));
 
       const delayedNotifId = await this.notifications.create(
         {
@@ -1411,22 +1414,6 @@ export class PaymentsService {
 
     const maxPickupEndMs = new Date(order.pickup_slot_end).getTime();
 
-    const qrNonce = crypto.randomBytes(16).toString('hex');
-    const pickupCode = await this.generateUniquePickupCodeInTx(conn);
-    const qrToken = signQrToken(
-      {
-        v: 1,
-        oid: orderId,
-        mid: String(order.merchant_id),
-        lid: String(order.location_id),
-        uid: String(order.customer_id),
-        nonce: qrNonce,
-        exp: Math.floor(maxPickupEndMs / 1000),
-      },
-      this.config.QR_SIGNING_SECRET,
-    );
-    const qrTokenHash = hashQrToken(qrToken);
-
     await conn.execute(
       `UPDATE payment_attempts
        SET status = 'CAPTURED',
@@ -1437,12 +1424,27 @@ export class PaymentsService {
       [input.gatewayPaymentId, JSON.stringify(input.rawPayload), attempt.id],
     );
 
-    // InnoDB rolls back only the failed statement on a duplicate key. Keep
-    // the settlement locks and never repeat capture or retry another constraint.
-    let receiptNumber: string;
-    for (let tries = 1; ; tries++) {
-      receiptNumber = formatReceiptNumber();
-      try {
+    // A competing order can claim the pickup code after the lookup.
+    // Retry only the ticket write under the same locks, never gateway capture.
+    const { receiptNumber, pickupCode, qrToken } = await retryUnique(
+      ['orders.dezzlr_receipt_number', 'orders.uq_orders_pickup_code', 'orders.qr_token_hash'],
+      async () => {
+        const qrNonce = crypto.randomBytes(16).toString('hex');
+        const pickupCode = await this.generateUniquePickupCodeInTx(conn);
+        const qrToken = signQrToken(
+          {
+            v: 1,
+            oid: orderId,
+            mid: String(order.merchant_id),
+            lid: String(order.location_id),
+            uid: String(order.customer_id),
+            nonce: qrNonce,
+            exp: Math.floor(maxPickupEndMs / 1000),
+          },
+          this.config.QR_SIGNING_SECRET,
+        );
+        const qrTokenHash = hashQrToken(qrToken);
+        const receiptNumber = formatReceiptNumber();
         await conn.execute(
           `UPDATE orders
            SET status = 'CONFIRMED',
@@ -1455,27 +1457,21 @@ export class PaymentsService {
            WHERE id = ?`,
           [qrNonce, qrTokenHash, pickupCode, receiptNumber, orderId],
         );
-        break;
-      } catch (error) {
-        const duplicate = error as { code?: string; sqlMessage?: string };
-        if (tries >= 3 || duplicate.code !== 'ER_DUP_ENTRY' ||
-            !duplicate.sqlMessage?.endsWith("for key 'orders.dezzlr_receipt_number'")) {
-          throw error;
-        }
-      }
-    }
+        return { receiptNumber, pickupCode, qrToken };
+      },
+    );
 
-    await conn.execute(
+    await insertId('order_events', rowId => conn.execute(
       `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason)
        VALUES (?, ?, ?, 'CONFIRMED', ?, ?, 'Online payment verified; QR pickup ticket issued')`,
       [
-        crypto.randomUUID(),
+        rowId,
         orderId,
         currentStatus,
         input.actorType,
         input.actorId,
       ],
-    );
+    ));
 
     const paidPaise = Number(attempt.amount_paise);
     const paidRupees =
@@ -1542,11 +1538,11 @@ export class PaymentsService {
     // Schedule pickup reminder 30 mins before pickup window ends if enough time remains
     const reminderAtMs = maxPickupEndMs - 30 * 60_000;
     if (reminderAtMs > Date.now() + 5 * 60_000) {
-      await conn.execute(
-        `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
+      await insertOnce('background_jobs', 'dedupe_key', rowId => conn.execute(
+        `INSERT INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
          VALUES (?, 'PICKUP_REMINDER', ?, ?, 'PENDING', ?)`,
         [
-          crypto.randomUUID(),
+          rowId,
           `reminder:${orderId}`,
           JSON.stringify({
             orderId,
@@ -1556,7 +1552,7 @@ export class PaymentsService {
           }),
           new Date(reminderAtMs),
         ],
-      );
+      ));
     }
 
     this.obs.inc('dezzlr_payments_captured_total');

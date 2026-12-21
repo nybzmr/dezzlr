@@ -1,5 +1,7 @@
 # Dezzlr architecture
 
+Developers use these diagrams to trace requests, data relationships and order transitions.
+
 One NestJS application owns the business rules. MySQL holds the order, inventory, money and work queue. The diagrams describe the repository's [Compose configuration](docker-compose.yml) and code paths. Hosting and provider connections are deployment choices, with no live deployment implied.
 
 ## Context
@@ -7,7 +9,7 @@ One NestJS application owns the business rules. MySQL holds the order, inventory
 ```mermaid
 flowchart LR
     C[Customer] -->|Find food, pay, show ticket, dispute| D[Dezzlr]
-    M[Merchant owner] -->|Publish stock and manage staff| D
+    M[Shop manager] -->|Publish stock and manage staff| D
     S[Counter staff] -->|Inspect and collect| D
     A[Admin] -->|Verify, resolve, export batches| D
     D -->|Orders, captures, refunds| R[Razorpay]
@@ -92,7 +94,7 @@ stateDiagram-v2
     REFUND_REQUIRED --> REFUNDED : refund processed
 ```
 
-Common paths through [reservations](apps/api/src/modules/reservations/reservations.service.ts) and [settlement](apps/api/src/modules/payments/payments.service.ts). A shop can also stop an unpaid hold. The [shared transition map](packages/shared/src/state-machine.ts) includes `RESERVED` and additional allowed edges. New holds start in `FEE_PENDING`. The legacy name covers full prepayment. A collected or missed order can still be disputed.
+Common paths through [reservations](apps/api/src/modules/reservations/reservations.service.ts) and [settlement](apps/api/src/modules/payments/payments.service.ts). A shop can also stop an unpaid hold. The [shared transition map](packages/shared/src/state-machine.ts) includes `RESERVED` and additional allowed edges. New holds start in `FEE_PENDING`. The state covers the full prepaid total. A collected or missed order can still be disputed.
 
 ## Payment attempt lifecycle
 
@@ -153,3 +155,7 @@ sequenceDiagram
 ```
 
 Either payment signal can arrive first. A reconciliation job can also discover a payment. See [consistency and failure handling](docs/CONSISTENCY.md), [security boundaries](docs/SECURITY.md), [scaling and limitations](docs/SCALING.md) and [decisions](docs/ADR/).
+
+## Limitations
+
+The API and worker share a process. Gateway capture and MySQL commit have separate failure boundaries. Reconciliation covers uncertain outcomes.

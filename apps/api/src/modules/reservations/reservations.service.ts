@@ -1,3 +1,4 @@
+import { insertId, retryUnique } from '../../database/identifiers';
 import { parseDateRange } from '../../common/date-range';
 import crypto from 'node:crypto';
 import { forwardRef, Inject, Injectable } from '@nestjs/common';
@@ -296,8 +297,7 @@ export class ReservationsService {
         }
         const platformFeeAndTaxPaise =
           totals.platformFeePaise + totals.platformFeeTaxPaise;
-        const orderId = crypto.randomUUID();
-        let orderNumber = formatOrderNumber();
+
         const expiresAt = new Date(
           nowMs + this.config.RESERVATION_TTL_SECONDS * 1000,
         );
@@ -305,57 +305,50 @@ export class ReservationsService {
           expiresAt.getTime() + this.config.RESERVATION_EXPIRY_GRACE_SECONDS * 1000,
         );
 
-        const insertOrder = () => conn.execute(
-          `INSERT INTO orders
-            (id, order_number, customer_id, merchant_id, location_id,
-             status, reservation_fee_payment_status, merchant_payment_status,
-             subtotal_paise, food_subtotal_paise, reservation_fee_paise, reservation_fee_tax_paise,
-             fee_config_snapshot_json, platform_fee_paise, merchant_payout_paise, total_paise,
-             amount_charged_paise, refunded_paise,
-             reservation_expires_at, pickup_slot_start, pickup_slot_end, cancellation_policy_snapshot)
-           VALUES (?, ?, ?, ?, ?, 'FEE_PENDING', 'UNPAID', 'UNPAID', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
-          [
-            orderId,
-            orderNumber,
-            customerId,
-            location.merchant_id,
-            input.locationId,
-            totals.foodSubtotalPaise,
-            totals.foodSubtotalPaise,
-            totals.platformFeePaise,
-            totals.platformFeeTaxPaise,
-            JSON.stringify(feeConfig),
-            platformFeeAndTaxPaise,
-            totals.foodSubtotalPaise,
-            totals.totalPayablePaise,
-            totals.totalPayablePaise,
-            expiresAt,
-            chosenStart,
-            chosenEnd,
-            currentSettings.cancellationPolicyText,
-          ],
-        );
-
-        // A daily six-hex suffix can collide. Retry only the failed INSERT,
-        // keeping the same inventory locks and order ID.
-        try {
-          await insertOrder();
-        } catch (error) {
-          const duplicate = error as { code?: string; sqlMessage?: string };
-          if (duplicate.code !== 'ER_DUP_ENTRY' ||
-              !duplicate.sqlMessage?.includes('order_number')) throw error;
-          orderNumber = formatOrderNumber();
-          await insertOrder();
-        }
+        const { orderId, orderNumber } = await retryUnique(['orders.PRIMARY', 'orders.order_number'], async () => {
+          const orderId = crypto.randomUUID();
+          const orderNumber = formatOrderNumber();
+          await conn.execute(
+            `INSERT INTO orders
+              (id, order_number, customer_id, merchant_id, location_id,
+               status, reservation_fee_payment_status, merchant_payment_status,
+               subtotal_paise, food_subtotal_paise, reservation_fee_paise, reservation_fee_tax_paise,
+               fee_config_snapshot_json, platform_fee_paise, merchant_payout_paise, total_paise,
+               amount_charged_paise, refunded_paise,
+               reservation_expires_at, pickup_slot_start, pickup_slot_end, cancellation_policy_snapshot)
+             VALUES (?, ?, ?, ?, ?, 'FEE_PENDING', 'UNPAID', 'UNPAID', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+            [
+              orderId,
+              orderNumber,
+              customerId,
+              location.merchant_id,
+              input.locationId,
+              totals.foodSubtotalPaise,
+              totals.foodSubtotalPaise,
+              totals.platformFeePaise,
+              totals.platformFeeTaxPaise,
+              JSON.stringify(feeConfig),
+              platformFeeAndTaxPaise,
+              totals.foodSubtotalPaise,
+              totals.totalPayablePaise,
+              totals.totalPayablePaise,
+              expiresAt,
+              chosenStart,
+              chosenEnd,
+              currentSettings.cancellationPolicyText,
+            ],
+          );
+          return { orderId, orderNumber };
+        });
 
         for (const line of preparedLines) {
-          await conn.execute(
+          await insertId('order_items', rowId => conn.execute(
             `INSERT INTO order_items
               (id, order_id, listing_id, title_snapshot, unit_original_price_paise, unit_discounted_price_paise,
                quantity, line_total_paise, food_safety_snapshot_json)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
-              crypto.randomUUID(),
+              rowId,
               orderId,
               line.listingId,
               line.title,
@@ -365,14 +358,14 @@ export class ReservationsService {
               line.lineTotalPaise,
               JSON.stringify(line.foodSafetySnapshot),
             ],
-          );
+          ));
         }
 
-        await conn.execute(
+        await insertId('order_events', rowId => conn.execute(
           `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason, metadata_json)
            VALUES (?, ?, NULL, 'FEE_PENDING', 'CUSTOMER', ?, 'Inventory held awaiting prepay checkout', ?)`,
           [
-            crypto.randomUUID(),
+            rowId,
             orderId,
             customerId,
             JSON.stringify({
@@ -386,18 +379,18 @@ export class ReservationsService {
               payNowPaise: totals.totalPayablePaise,
             }),
           ],
-        );
+        ));
 
-        await conn.execute(
+        await insertId('background_jobs', rowId => conn.execute(
           `INSERT INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
            VALUES (?, 'EXPIRE_RESERVATION', ?, ?, 'PENDING', ?)`,
           [
-            crypto.randomUUID(),
+            rowId,
             `expire:${orderId}`,
             JSON.stringify({ orderId }),
             expiryJobRunAt,
           ],
-        );
+        ));
 
         this.obs.inc('dezzlr_reservations_created_total');
 
@@ -552,11 +545,11 @@ export class ReservationsService {
       [targetStatus, targetStatus, reason, orderId],
     );
 
-    await conn.execute(
+    await insertId('order_events', rowId => conn.execute(
       `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
       [
-        crypto.randomUUID(),
+        rowId,
         orderId,
         currentStatus,
         targetStatus,
@@ -564,7 +557,7 @@ export class ReservationsService {
         actorId,
         reason,
       ],
-    );
+    ));
 
     if (targetStatus === 'EXPIRED') {
       this.obs.inc('dezzlr_reservations_expired_total');

@@ -1,21 +1,21 @@
 # ADR 007 · Expo checkout uses the full order total
 
-**Status** Accepted
+This record explains the checkout contract for mobile developers.
 
-**Date reviewed** 2026-12-20
+**Status** Accepted
 
 ## Context
 
-The mobile client needs device location, push registration and session storage. Legacy fee field names can obscure the amount due.
+The mobile client needs device location, push registration and credential storage. Legacy fee field names can obscure the amount due.
 
 ## Options
 
 - The website alone reduces client maintenance but omits the dedicated native experience.
-- Expo with hosted payment reuses server settlement while adding browser return, session recovery and device testing. Collecting only a fee online would require a separate counter payment.
+- Expo with hosted payment reuses server settlement while adding browser return, credential recovery and device testing. Collecting only a fee online would require a separate counter payment.
 
 ## Decision
 
-Keep Expo alongside web. Review one listing and quantity, then prepay food, platform fee and applicable fee tax. Refresh server order state after checkout. Customers may release only unpaid holds.
+Expo checkout accepts one listing and a quantity. Customers prepay food, the platform fee and applicable tax. The app reloads the order after checkout. Only unpaid holds support customer release.
 
 ## Consequences
 

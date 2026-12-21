@@ -1,3 +1,4 @@
+import { insertOnce } from '../../database/identifiers';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Errors } from '../../common/errors';
 import crypto from 'node:crypto';
@@ -15,23 +16,17 @@ interface Receipt {
 
 // Local-only effects share the insert transaction. A capture may need an external call.
 export async function insertReceipt(conn: SqlExecutor, receipt: Receipt, claimId?: string) {
-  try {
-    await conn.execute(
-      `INSERT INTO payment_webhook_events
-        (id, provider, provider_event_id, event_type, gateway_order_id, gateway_payment_id,
-         signature_valid, processing_status, payload_json, claim_id)
-       VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
-      [
-        crypto.randomUUID(), receipt.provider, receipt.providerEventId, receipt.eventType,
-        receipt.gatewayOrderId, receipt.gatewayPaymentId, claimId ? 'PROCESSING' : 'PROCESSED',
-        JSON.stringify(receipt.payload), claimId ?? null,
-      ],
-    );
-    return true;
-  } catch (error) {
-    if ((error as { code?: string }).code === 'ER_DUP_ENTRY') return false;
-    throw error;
-  }
+  return insertOnce('payment_webhook_events', 'uq_webhook_provider_event', rowId => conn.execute(
+    `INSERT INTO payment_webhook_events
+      (id, provider, provider_event_id, event_type, gateway_order_id, gateway_payment_id,
+       signature_valid, processing_status, payload_json, claim_id)
+     VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+    [
+      rowId, receipt.provider, receipt.providerEventId, receipt.eventType,
+      receipt.gatewayOrderId, receipt.gatewayPaymentId, claimId ? 'PROCESSING' : 'PROCESSED',
+      JSON.stringify(receipt.payload), claimId ?? null,
+    ],
+  ));
 }
 
 export async function claimCaptureEvent(db: DatabaseService, receipt: Receipt) {

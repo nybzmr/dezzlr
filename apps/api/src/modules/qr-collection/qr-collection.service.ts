@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { insertId } from '../../database/identifiers';
 import { Inject, Injectable } from '@nestjs/common';
 import { RowDataPacket } from 'mysql2/promise';
 import {
@@ -353,16 +353,16 @@ export class QrCollectionService {
         now,
       });
 
-      await conn.execute(
+      await insertId('order_events', rowId => conn.execute(
         `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason, metadata_json)
          VALUES (?, ?, 'CONFIRMED', 'COLLECTED', 'MERCHANT', ?, 'QR verified, merchant confirmed prepaid food handover', ?)`,
         [
-          crypto.randomUUID(),
+          rowId,
           order.id,
           user.id,
           JSON.stringify({ collectedBy: user.id }),
         ],
-      );
+      ));
 
       const collectedNotifId = await this.notifications.create(
         {

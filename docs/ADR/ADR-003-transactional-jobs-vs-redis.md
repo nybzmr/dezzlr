@@ -1,8 +1,8 @@
 # ADR 003 · Persist work in the transaction that creates it
 
-**Status** Accepted
+This record explains the job durability model for worker developers.
 
-**Date reviewed** 2026-12-20
+**Status** Accepted
 
 ## Context
 
@@ -15,11 +15,11 @@ An API crash after a hold commits could leave its stock reserved without an expi
 
 ## Decision
 
-Write jobs in the relevant transaction. Claim due rows with SKIP LOCKED, recover stale leases and fence completion by owner and attempt.
+Business transactions insert their own jobs. Workers use SKIP LOCKED to claim due rows. The job ID, worker ID and attempt number guard completion.
 
 ## Consequences
 
-Workers may repeat external effects. Inspect existing effects before retrying dead letters. Keep recurring scheduling tied to lease ownership.
+Workers may repeat external effects. Inspect existing effects before retrying dead letters. Keep recurring scheduling tied to the lease holder.
 
 ## Evidence
 

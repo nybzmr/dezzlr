@@ -1,5 +1,5 @@
+import { insertId } from './identifiers';
 import { databaseTls } from './database-tls';
-import crypto from 'node:crypto';
 import mysql, { Connection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
 import { hashPassword } from '../common/crypto';
@@ -101,25 +101,24 @@ export async function createAdminUser(
       throw new AdminAlreadyExistsError(email);
     }
 
-    const userId = crypto.randomUUID();
     const passwordHash = hashPassword(password);
     const phoneVerifiedAt = phone ? new Date() : null;
 
-    await conn.execute<ResultSetHeader>(
+    const userId = await insertId('users', userId => conn.execute<ResultSetHeader>(
       `INSERT INTO users (id, email, phone, phone_verified_at, password_hash, full_name, role, status, preferred_locale)
        VALUES (?, ?, ?, ?, ?, ?, 'ADMIN', 'ACTIVE', 'en')`,
       [userId, email, phone, phoneVerifiedAt, passwordHash, fullName],
-    );
+    ));
 
-    await conn.execute<ResultSetHeader>(
+    await insertId('audit_logs', rowId => conn.execute<ResultSetHeader>(
       `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, entity_type, entity_id, after_json, request_id)
        VALUES (?, NULL, 'SYSTEM', 'ADMIN_BOOTSTRAPPED', 'user', ?, ?, 'cli-create-admin')`,
       [
-        crypto.randomUUID(),
+        rowId,
         userId,
         JSON.stringify({ email, fullName, phone, role: 'ADMIN' }),
       ],
-    );
+    ));
 
     await conn.commit();
     return { userId, email, fullName, phone };

@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { insertId } from '../../database/identifiers';
 import type { SettlementInput } from './settlement';
 import { PoolConnection, RowDataPacket } from 'mysql2/promise';
 
@@ -89,11 +89,11 @@ export async function ensureSettlementStock(
     [orderId],
   );
 
-  await conn.execute(
+  await insertId('order_events', rowId => conn.execute(
     `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason)
      VALUES (?, ?, 'EXPIRED', 'PAYMENT_PENDING', ?, ?, 'Late payment arrived while items still available; stock reclaimed to avoid refund')`,
-    [crypto.randomUUID(), orderId, input.actorType, input.actorId],
-  );
+    [rowId, orderId, input.actorType, input.actorId],
+  ));
 
   return true;
 }

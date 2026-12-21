@@ -181,7 +181,7 @@ export class RazorpayGateway implements PaymentGateway {
     if (this.providerName === 'SIMULATED_RAZORPAY') {
       return {
         provider: 'SIMULATED_RAZORPAY',
-        gatewayOrderId: `order_sim_${crypto.randomBytes(8).toString('hex')}`,
+        gatewayOrderId: `order_sim_${crypto.randomUUID()}`,
       };
     }
 
@@ -467,7 +467,7 @@ export class RazorpayGateway implements PaymentGateway {
         }
       }
 
-      const gatewayRefundId = `rfnd_sim_${crypto.randomBytes(8).toString('hex')}`;
+      const gatewayRefundId = `rfnd_sim_${input.ref}`;
       existing.push({
         id: gatewayRefundId,
         paymentId: input.gatewayPaymentId,

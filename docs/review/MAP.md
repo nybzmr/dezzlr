@@ -1,5 +1,7 @@
 # System map · Phase 3 payment and job updates
 
+Hardening log for maintainers. This file preserves engineering evidence and historical context.
+
 Baseline paths refer to f2b9cd0. The lifecycle, jobs and new tables below reflect migrations through 023.
 
 ## Request and persistence paths

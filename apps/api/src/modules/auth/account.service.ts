@@ -1,13 +1,25 @@
 import crypto from 'node:crypto';
-import { RowDataPacket } from 'mysql2/promise';
+import { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { SupportedLocale, UpdateProfileInput, UserDietPreference } from '@dezzlr/shared';
 import { Errors } from '../../common/errors';
-import { DatabaseService } from '../../database/database.service';
+import { retryUnique } from '../../database/identifiers';
+import { DatabaseService, SqlExecutor } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
 import { NotificationsService } from '../notifications/notifications.service';
 
-export function generateReferralCode(userId: string): string {
-  return `DZ${crypto.createHash('sha256').update(userId).digest('hex').slice(0, 8).toUpperCase()}`;
+export async function assignReferral(conn: SqlExecutor, userId: string): Promise<string> {
+  return retryUnique(['users.uq_users_referral_code'], async () => {
+    const code = `DZ${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
+    const [result] = await conn.execute<ResultSetHeader>(
+      'UPDATE users SET referral_code = ? WHERE id = ? AND referral_code IS NULL',
+      [code, userId],
+    );
+    if (result.affectedRows) return code;
+    // A concurrent profile read may have won the conditional update.
+    const [rows] = await conn.query<RowDataPacket[]>('SELECT referral_code FROM users WHERE id = ?', [userId]);
+    if (!rows[0]?.referral_code) throw Errors.notFound('USER_NOT_FOUND', 'User not found');
+    return String(rows[0].referral_code);
+  });
 }
 
 export class AccountService {
@@ -418,14 +430,9 @@ export class AccountService {
     const r = rows[0];
     if (!r) throw Errors.notFound('USER_NOT_FOUND', 'User not found');
 
-    let referralCode = r.referral_code ? String(r.referral_code) : null;
-    if (!referralCode) {
-      referralCode = generateReferralCode(userId);
-      await this.db.execute(
-        'UPDATE users SET referral_code = ? WHERE id = ? AND referral_code IS NULL',
-        [referralCode, userId],
-      );
-    }
+    const referralCode = r.referral_code
+      ? String(r.referral_code)
+      : await assignReferral(this.db.getPool(), userId);
 
     const [referralCountRows, orderStatRows, itemStatRows] = await Promise.all([
       this.db.query<RowDataPacket[]>(
