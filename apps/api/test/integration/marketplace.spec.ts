@@ -81,6 +81,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     try {
       await conn.query('SET FOREIGN_KEY_CHECKS = 0');
       const tables = [
+        'pilot_daily_usage', 'pickup_attempt_budget', 'consent_events',
         'audit_logs',
         'background_jobs',
         'food_listings',
@@ -121,6 +122,11 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       for (const t of tables) {
         await conn.query(`TRUNCATE TABLE ${t}`);
       }
+      // This suite creates hundreds of unrelated shops and reservations in one schema.
+      // Assert the production defaults first, then exercise the same gates at fixture scale.
+      const [limits] = await conn.query<mysql.RowDataPacket[]>("SELECT max_order_value_paise,max_daily_orders,max_active_shops FROM platform_settings WHERE id='default'");
+      expect(limits[0]).toMatchObject({max_order_value_paise:30000,max_daily_orders:15,max_active_shops:5});
+      await conn.execute("UPDATE platform_settings SET max_order_value_paise=2147483647,max_daily_orders=10000,max_active_shops=1000 WHERE id='default'");
       // Restore default Lakhimpur / 5% [₹5..₹15] fee config cleanly
       await conn.execute(
         `UPDATE platform_settings
@@ -302,6 +308,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     const res = await request(app.getHttpServer())
       .post(`${prefix}/auth/register/customer`)
       .send({
+        noticeVersion:'pilot-1',
         email: `cust-${tag}@test.local`,
         password: 'CustomerPass123!',
         fullName: `Customer ${tag}`,
@@ -807,6 +814,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
     for (const doc of [ownDoc, adminDoc]) {
+      expect(doc.headers['content-disposition']).toMatch(/^attachment/);
       expect(doc.headers['cache-control']).toBe('private, no-store');
       expect(doc.headers['x-content-type-options']).toBe('nosniff');
       expect(doc.headers['cross-origin-resource-policy']).toBe('same-origin');
@@ -1145,6 +1153,10 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       ),
     );
     expect(whResponses.every((r) => r.status === 200)).toBe(true);
+    for (const response of whResponses) {
+      expect(response.body).not.toHaveProperty('pickupCode');
+      expect(response.body).not.toHaveProperty('qrToken');
+    }
     expect(whResponses.filter((r) => r.body.deduplicated === false).length).toBe(1);
     expect(whResponses.filter((r) => r.body.deduplicated === true).length).toBe(9);
 
@@ -2974,6 +2986,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     await request(app.getHttpServer())
       .post(`${prefix}/auth/register/customer`)
       .send({
+        noticeVersion:'pilot-1',
         email: 'bad-phone-p7a@test.local',
         password: 'CustomerPass123!',
         fullName: 'Bad Phone User',
@@ -3979,6 +3992,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .set('Authorization', `Bearer ${m.token}`)
       .expect(403);
 
+    await request(app.getHttpServer()).patch(prefix+'/auth/me').set('Authorization','Bearer '+cust.token)
+      .send({notificationsEnabled:true}).expect(200);
     // Register a push token for this customer
     await request(app.getHttpServer())
       .post(`${prefix}/notifications/push-tokens`)
@@ -4336,7 +4351,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     const gNewRes = await request(app.getHttpServer())
       .post(`${prefix}/auth/google`)
       .set('X-Client-Surface', 'customer')
-      .send({ idToken: devToken('new-google-user@gmail.com', 'Google New') })
+      .send({ noticeVersion:'pilot-1', idToken: devToken('new-google-user@gmail.com', 'Google New') })
       .expect(200);
 
     expect(gNewRes.body.user.role).toBe('CUSTOMER');
@@ -4413,6 +4428,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     const custEmailRes = await request(app.getHttpServer())
       .post(`${prefix}/auth/register/customer`)
       .send({
+        noticeVersion:'pilot-1',
         email: 'recover-email@test.local',
         password: 'OldPassword123!',
         fullName: 'Recover Email User',
@@ -4488,6 +4504,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     await request(app.getHttpServer())
       .post(`${prefix}/auth/register/customer`)
       .send({
+        noticeVersion:'pilot-1',
         email: 'unverified-phone-rec@test.local',
         password: 'Password123!',
         fullName: 'Unverified Phone',
@@ -4541,7 +4558,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     // 3. Google-created customer starts with hasPasswordSet=false, can set initial password via /change or /forgot/google
     const gUserRes = await request(app.getHttpServer())
       .post(`${prefix}/auth/google`)
-      .send({ idToken: devToken('google-rec-user@gmail.com', 'Google Rec User', 'sub-rec-1') })
+      .send({ noticeVersion:'pilot-1', idToken: devToken('google-rec-user@gmail.com', 'Google Rec User', 'sub-rec-1') })
       .expect(200);
     expect(gUserRes.body.user.hasPasswordSet).toBe(false);
     expect(gUserRes.body.user.hasGoogleLinked).toBe(true);
@@ -4669,7 +4686,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
 
     const gSignUp = await request(app.getHttpServer())
       .post(`${prefix}/auth/google`)
-      .send({ idToken: devToken('p12-google@gmail.com', 'P12 Google User', 'p12-google-sub') })
+      .send({ noticeVersion:'pilot-1', idToken: devToken('p12-google@gmail.com', 'P12 Google User', 'p12-google-sub') })
       .expect(200);
     expect(gSignUp.body.user.emailVerified).toBe(true);
 
@@ -5906,6 +5923,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
 
   it('distinguishes missing Expo tickets, acceptance and receipt outcomes without re-sending', async () => {
     const customer = await registerCustomer('expo-receipts');
+    await request(app.getHttpServer()).patch(prefix+'/auth/me').set('Authorization','Bearer '+customer.token)
+      .send({notificationsEnabled:true}).expect(200);
     const obs = new ObservabilityService();
     const push = new NotificationsService(db, {
       ...config, NODE_ENV: 'staging', PUSH_DELIVERY_ENABLED: true,
@@ -6548,5 +6567,247 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     await db.execute("UPDATE notifications SET created_at=NOW(3)-INTERVAL 5 MINUTE WHERE user_id=? AND type='PICKUP_REMINDER'", [row!.customer_id]);
     await run();
     expect(await db.query("SELECT id FROM notifications WHERE user_id=? AND type='PICKUP_REMINDER'", [row!.customer_id])).toHaveLength(1);
+  });
+  describe('Phase 9', () => {
+    const http = () => request(app.getHttpServer());
+    const admin = () => 'Bearer ' + adminToken;
+    async function fixture(tag: string) {
+      const { owner, customer, staff } = await shopTeam(tag);
+      const listing = await publishListing(owner.token, owner.locationId, { totalQty: 12 });
+      const merchant = 'Bearer ' + owner.token;
+      const auth = 'Bearer ' + customer.token;
+      const hold = (token = auth, id = listing.id) => http().post(prefix+'/reservations')
+        .set('Authorization',token).send({ locationId: owner.locationId, items: [{ listingId:id, quantity:1 }] });
+      async function pay(id = listing.id) {
+        const {body: order} = await hold(auth,id).expect(201);
+        const {body: ticket} = await http().post(prefix+'/orders/'+order.id+'/payment/simulate')
+          .set('Authorization',auth).send({outcome:'success'}).expect(200);
+        return {...ticket, id:order.id, total:order.totalPayablePaise};
+      }
+      const qr = (action:string, credential:object, token=merchant) => http().post(prefix+'/merchant/qr/'+action)
+        .set('Authorization',token).send({...credential,foodHandedOverConfirmed:true});
+      const block = () => http().post(prefix+'/admin/listings/'+listing.id+'/moderate')
+        .set('Authorization',admin()).send({action:'BLOCK',reason:'Safety stop'});
+      return {owner, customer, staff, listing, merchant, auth, hold, pay, qr, block};
+    }
+
+    it('recalls sibling tickets and unpaid holds, preserving unrelated sales and refund identity', async () => {
+      const f = await fixture('recall');
+      const other = await publishListing(f.owner.token,f.owner.locationId,{title:'Different fresh roll'});
+      const untouched = await f.pay(other.id);
+      const a = await f.pay(), b = await f.pay();
+      const {body: unpaid} = await f.hold().expect(201);
+      await http().post(prefix+'/merchant/orders/'+a.id+'/cancel').set('Authorization',f.merchant)
+        .send({unsafeFood:true,reason:'Unsafe tray'}).expect(201);
+      for (const key of ['qrToken','pickupCode']) {
+        await f.qr('inspect',{[key]:b[key]}).expect(409);
+        await f.qr('collect',{[key]:b[key]}).expect(409);
+      }
+      await Promise.all([f.block().expect(201),f.block().expect(201)]);
+      for (const ticket of [a,b]) {
+        const rows = await db.query<any[]>('SELECT id,amount_paise FROM refunds WHERE order_id=?',[ticket.id]);
+        expect(rows).toEqual([{id:expect.any(String),amount_paise:ticket.total}]);
+        await refundsService.processRefund(rows[0].id);
+        await refundsService.processRefund(rows[0].id);
+        expect(await db.query('SELECT status,refunded_paise FROM orders WHERE id=?',[ticket.id]))
+          .toEqual([{status:'REFUNDED',refunded_paise:ticket.total}]);
+      }
+      expect(await db.query('SELECT status FROM orders WHERE id=?',[unpaid.id])).toEqual([{status:'FOOD_SAFETY_BLOCKED'}]);
+      expect(await db.query('SELECT reserved_qty FROM food_listings WHERE id=?',[f.listing.id])).toEqual([{reserved_qty:0}]);
+      await f.qr('collect',{pickupCode:untouched.pickupCode}).expect(200);
+    });
+
+    it.each(['qrToken','pickupCode'])('serializes real MySQL safety stop and simultaneous %s handover', async key => {
+      const f = await fixture('race9'+key.toLowerCase());
+      const sale = await f.pay();
+      const sibling = await f.pay();
+      const [stop,scan] = await Promise.all([f.block(), f.qr('collect',{[key]:sale[key]})]);
+      expect(stop.status).toBe(201);
+      expect([200,409]).toContain(scan.status);
+      for (const ticket of [sale,sibling]) {
+        const won = ticket === sale && scan.status === 200;
+        const [state] = await db.query<any[]>(`SELECT status,
+          (SELECT COUNT(*) FROM refunds WHERE order_id=o.id) refunds,
+          (SELECT COUNT(*) FROM merchant_payables WHERE order_id=o.id) payables
+          FROM orders o WHERE id=?`, [ticket.id]);
+        expect(state).toEqual(won ? {status:'COLLECTED',refunds:0,payables:1}
+          : {status:'REFUND_REQUIRED',refunds:1,payables:0});
+        await f.qr('verify',{[key]:ticket[key]}).expect(409);
+      }
+    });
+
+    it('refunds a capture after a recall once and completes a pending partial to the last paise',async()=>{
+      const f=await fixture('late9');
+      const sale=await f.pay();
+      const partial=await db.withTransaction(conn=>refundsService.requestRefundInTx(conn,
+        {orderId:sale.id,kind:'FOOD_ONLY',reason:'Partial preceding recall'}));
+      const {body:hold}=await f.hold().expect(201);
+      const {body:attempt}=await http().post(prefix+'/orders/'+hold.id+'/payment/initiate')
+        .set('Authorization',f.auth).send({}).expect(201);
+      await f.block().expect(201);
+      const payment={event:'payment.captured',payload:{payment:{entity:{id:'pay_late9',order_id:attempt.gatewayOrderId,
+        amount:attempt.amountPaise,currency:'INR'}}}};
+      const raw=JSON.stringify(payment);
+      for(const event of ['evt_late9','evt_late9','evt_repeat9']) await http().post(prefix+'/payments/webhooks/razorpay')
+        .set('Content-Type','application/json').set('X-Razorpay-Event-Id',event)
+        .set('X-Razorpay-Signature',hmacSha256Hex(config.RAZORPAY_WEBHOOK_SECRET,raw)).send(raw).expect(200);
+      await refundsService.processRefund(partial.refundId);
+      for(const ticket of [hold,sale]) {
+        const rows=await db.query<any[]>("SELECT id FROM refunds WHERE order_id=? AND kind='FULL'",[ticket.id]);
+        expect(rows).toHaveLength(1);
+        await refundsService.processRefund(rows[0].id);
+        expect(await db.query('SELECT status,refunded_paise FROM orders WHERE id=?',[ticket.id]))
+          .toEqual([{status:'REFUNDED',refunded_paise:attempt.amountPaise}]);
+      }
+    });
+
+    it('recovers older blocked tickets before serving and forbids stale food through grace',async()=>{
+      const f=await fixture('legacy9');
+      const sale=await f.pay();
+      await db.execute("UPDATE food_listings SET best_before=NOW(3)-INTERVAL 1 SECOND WHERE id=?",[f.listing.id]);
+      await f.qr('collect',{pickupCode:sale.pickupCode}).expect(409);
+      await db.execute("UPDATE food_listings SET status='MODERATED_BLOCKED', safety_blocked_at=NOW(3) WHERE id=?",[f.listing.id]);
+      await app.get(ReservationsService).onModuleInit();
+      await app.get(ReservationsService).onModuleInit();
+      expect(await db.query("SELECT amount_paise FROM refunds WHERE order_id=?",[sale.id])).toEqual([{amount_paise:sale.total}]);
+    });
+
+    it('keeps pickup credentials customer-only and audits guesses across shop accounts', async () => {
+      const f=await fixture('secret9');
+      const sale=await f.pay();
+      const [record]=await db.query<any[]>('SELECT qr_nonce,qr_token_hash FROM orders WHERE id=?',[sale.id]);
+      const staff='Bearer '+f.staff.accessToken;
+      const safe=(data:unknown)=>{
+        for(const secret of [sale.pickupCode,sale.qrToken,record.qr_nonce,record.qr_token_hash]){
+          expect(JSON.stringify(data).includes(secret)).toBe(false);
+        }
+      };
+      for (const token of [f.merchant,staff,admin()]) {
+        for(const path of token===admin()?['notifications','admin/orders','admin/jobs','admin/audit-logs','admin/finance/summary']:['notifications','merchant/orders','merchant/me','merchant/settlements']) {
+          safe((await http().get(prefix+'/'+path).set('Authorization',token).expect(200)).body);
+        }
+        await http().get(prefix+'/orders/'+sale.id).set('Authorization',token).expect(403);
+      }
+      safe(await db.query('SELECT payload_json FROM background_jobs WHERE payload_json->>"$.orderId"=? OR payload_json->>"$.metadata.orderId"=?',[sale.id,sale.id]));
+      safe(await db.query('SELECT body,metadata_json FROM notifications WHERE metadata_json->>"$.orderId"=?',[sale.id]));
+      const inspect=await f.qr('inspect',{qrToken:sale.qrToken}).expect(200);
+      safe(inspect.body);
+      expect(inspect.body.customerPhone).toBeUndefined();
+      expect(inspect.body.customerName).toBe('Customer');
+      expect((await http().get(prefix+'/merchant/orders').query({q:sale.pickupCode}).set('Authorization',staff)).body).toEqual([]);
+      const guesses=await Promise.all(Array.from({length:12},(_,i)=>f.qr(i%2?'inspect':'verify',{pickupCode:'000000'},i%2?staff:f.merchant)));
+      expect(guesses.filter(r=>r.status===429)).toHaveLength(2);
+      const audit=await db.query<any[]>("SELECT after_json FROM audit_logs WHERE action='PICKUP_REJECTED' AND entity_id=?",[f.owner.merchantId]);
+      expect(audit).toHaveLength(12);
+      expect(JSON.stringify(audit)).not.toContain('000000');
+      safe((await f.qr('collect',{qrToken:sale.qrToken}).expect(200)).body);
+    });
+
+    it('enforces all-in price, concurrent IST quota, shop ceiling and emergency stop',async()=>{
+      const f=await fixture('pilot9');
+      const settings=(fields:object)=>http().patch(prefix+'/admin/settings').set('Authorization',admin()).send(fields);
+      const [used]=await db.query<any[]>("SELECT COUNT(*) n FROM orders WHERE DATE(created_at + INTERVAL 330 MINUTE)=DATE(UTC_TIMESTAMP()+INTERVAL 330 MINUTE)");
+      const [shops]=await db.query<any[]>("SELECT COUNT(*) n FROM merchant_locations l JOIN merchants m ON m.id=l.merchant_id WHERE l.is_active=1 AND m.verification_status='VERIFIED'");
+      try{
+        await settings({maxOrderValuePaise:15000,maxDailyOrders:used.n+1,maxActiveShops:shops.n}).expect(200);
+        expect((await f.hold().expect(409)).body.code).toBe('ORDER_VALUE_LIMIT');
+        await settings({maxOrderValuePaise:30000}).expect(200);
+        const buyers=await Promise.all(['a','b','c','d'].map(t=>registerCustomer('day9'+t)));
+        const results=await Promise.all(buyers.map(c=>f.hold('Bearer '+c.token)));
+        expect(results.filter(r=>r.status===201)).toHaveLength(1);
+        expect(results.filter(r=>r.body.code==='DAILY_ORDER_LIMIT')).toHaveLength(3);
+        if (shops.n>1) await settings({maxActiveShops:shops.n-1}).expect(409);
+        await settings({reservationsPaused:true}).expect(200);
+        expect((await f.hold().expect(409)).body.code).toBe('RESERVATIONS_PAUSED');
+      }finally{await settings({maxOrderValuePaise:2147483647,maxDailyOrders:10000,maxActiveShops:1000,reservationsPaused:false});}
+    });
+
+    it('admits one concurrent outlet, enforces invitations and denies cross-branch changes',async()=>{
+      const f=await fixture('branch9');
+      const [shops]=await db.query<any[]>("SELECT COUNT(*) n FROM merchant_locations l JOIN merchants m ON m.id=l.merchant_id WHERE l.is_active=1 AND m.verification_status='VERIFIED'");
+      const settings=(fields:object)=>http().patch(prefix+'/admin/settings').set('Authorization',admin()).send(fields);
+      try {
+        await settings({maxActiveShops:shops.n+1,inviteOnly:true}).expect(200);
+        const locations=await Promise.all(['East','West'].map(name=>http().post(prefix+'/merchant/locations')
+          .set('Authorization',f.merchant).send({name,addressLine1:'Main Road',neighborhood:'Market',
+            city:'Lakhimpur',postalCode:'262701',lat:27.94,lng:80.76,pickupInstructions:'Front counter'})));
+        expect(locations.map(x=>x.status).sort()).toEqual([201,409]);
+        expect(locations.find(x=>x.status===409)!.body.code).toBe('ACTIVE_SHOP_LIMIT');
+        await settings({maxActiveShops:shops.n}).expect(409);
+        const listing=await publishListing(f.owner.token,locations.find(x=>x.status===201)!.body.id);
+        const scoped=await http().get(prefix+'/merchant/listings').set('Authorization','Bearer '+f.staff.accessToken).expect(200);
+        expect(scoped.body.map((row:{id:string})=>row.id)).not.toContain(listing.id);
+        await http().post(prefix+'/merchant/listings/'+listing.id+'/pause').set('Authorization','Bearer '+f.staff.accessToken).expect(403);
+        expect((await f.hold().expect(403)).body.code).toBe('PILOT_INVITE_REQUIRED');
+        await http().patch(prefix+'/admin/users/'+f.customer.userId+'/status').set('Authorization',admin()).send({pilotInvited:true}).expect(200);
+        await f.hold().expect(201);
+      }finally{await settings({maxActiveShops:1000,inviteOnly:false}).expect(200);}
+    });
+
+    it('requires a versioned notice on account creation and suppresses placeholder contacts',async()=>{
+      expect((await http().get(prefix+'/config/public').expect(200)).body.grievanceOfficer).toBeNull();
+      const data={email:'notice@test.local',password:'NoticePass123!',fullName:'Notice Example'};
+      for (const noticeVersion of [undefined,'old']) {
+        await http().post(prefix+'/auth/register/customer').send({...data,noticeVersion}).expect(400);
+      }
+      const {body}=await http().post(prefix+'/auth/register/customer').send({...data,noticeVersion:'pilot-1'}).expect(201);
+      expect(await db.query("SELECT version,granted FROM consent_events WHERE user_id=? AND purpose='PRIVACY_NOTICE'",[body.user.id]))
+        .toEqual([{version:'pilot-1',granted:1}]);
+    });
+
+    it('limits record references and redacts staff KYC metadata',async()=>{
+      const f=await fixture('records9');
+      const sale=await f.pay();
+      const another=await shopTeam('other9');
+      const {body}=await http().get(prefix+'/merchant/me').set('Authorization','Bearer '+f.staff.accessToken).expect(200);
+      await http().get(prefix+'/merchant/documents/'+f.owner.docId+'/file').set('Authorization','Bearer '+f.staff.accessToken).expect(403);
+      expect(body.documents).toEqual([]);
+      expect(body.staff).toEqual([]);
+      await http().post(prefix+'/incidents').set('Authorization',f.auth).send({orderId:sale.id,listingId:f.listing.id,
+        merchantId:another.owner.merchantId,summary:'Mismatched shop report'}).expect(403);
+      await http().post(prefix+'/support/tickets').set('Authorization','Bearer '+another.owner.token)
+        .send({orderId:sale.id,category:'ORDER_ISSUE',subject:'Order issue',description:'Investigate this order'}).expect(403);
+    });
+
+    it('requires affirmative optional alerts, records consent and scrubs deleted personal data',async()=>{
+      const c=await registerCustomer('privacy9');
+      const token='Bearer '+c.token;
+      const [row]=await db.query<any[]>('SELECT notifications_enabled FROM users WHERE id=?',[c.userId]);
+      expect(row.notifications_enabled).toBe(0);
+      const device=()=>http().post(prefix+'/notifications/push-tokens').set('Authorization',token)
+        .send({expoPushToken:'ExponentPushToken[consent-test-1234567]',platform:'ios'});
+      await device().expect(403);
+      for(const notificationsEnabled of [true,false]){
+        await http().patch(prefix+'/auth/me').set('Authorization',token).send({notificationsEnabled}).expect(200);
+        await device().expect(notificationsEnabled?201:403);
+      }
+      expect(await db.query('SELECT id FROM push_tokens WHERE user_id=?',[c.userId])).toEqual([]);
+      expect(await db.query("SELECT granted FROM consent_events WHERE user_id=? AND purpose='ALERTS' ORDER BY id",[c.userId]))
+        .toEqual([{granted:1},{granted:0}]);
+      await http().delete(prefix+'/auth/me').set('Authorization',token).expect(200);
+      await http().patch(prefix+'/admin/users/'+c.userId+'/status').set('Authorization',admin()).send({status:'ACTIVE'}).expect(404);
+      const audit=await db.query('SELECT before_json,after_json,ip_address FROM audit_logs WHERE actor_user_id=?',[c.userId]);
+      expect(JSON.stringify(audit)).not.toContain('privacy9');
+      expect(JSON.stringify(audit)).not.toContain(c.phone);
+      expect(await db.query('SELECT id FROM notifications WHERE user_id=?',[c.userId])).toEqual([]);
+    });
+
+    it('serializes migrations and stops before repeating partial DDL',async()=>{
+      const dir=await fs.mkdtemp(path.join(os.tmpdir(),'dz-ddl-'));
+      try {
+        await fs.writeFile(path.join(dir,'999_test.sql'),'DO SLEEP(0.1); CREATE TABLE migration_probe (id INT)');
+        const runs=await Promise.all([runMigrations(config,dir),runMigrations(config,dir)]);
+        expect(runs.flat()).toEqual(['999_test.sql']);
+        await fs.writeFile(path.join(dir,'999_z.sql'),'CREATE TABLE partial_probe (id INT); SELECT missing_column FROM partial_probe');
+        await expect(runMigrations(config,dir)).rejects.toThrow();
+        await expect(runMigrations(config,dir)).rejects.toThrow(/incomplete migration/i);
+        // Reconcile this fixture explicitly, then verify a clean restart.
+        await db.execute('DROP TABLE partial_probe');
+        await db.execute("DELETE FROM migration_in_progress WHERE filename='999_z.sql'");
+        await fs.writeFile(path.join(dir,'999_z.sql'),'CREATE TABLE partial_probe (id INT)');
+        expect(await runMigrations(config,dir)).toEqual(['999_z.sql']);
+        expect(await runMigrations(config,dir)).toEqual([]);
+      } finally { await fs.rm(dir,{recursive:true,force:true}); }
+    });
   });
 });
