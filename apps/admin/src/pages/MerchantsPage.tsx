@@ -272,7 +272,10 @@ export function MerchantsPage({
     try {
       const blob = await fetchProtectedBlob(`/admin/documents/${docId}/file`);
       const url = URL.createObjectURL(blob);
-      window.open(url, '_blank', 'noopener,noreferrer');
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'verification-document';
+      link.click();
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (e) {
       onError(e instanceof ApiError ? e.message : 'Unable to view KYC document');
@@ -614,7 +617,7 @@ export function MerchantsPage({
                                   onClick={() => void viewKycDocument(d.id)}
                                   className="rounded-lg bg-white px-2 py-0.5 text-[11px] font-bold text-[#0B5D3B] hover:underline"
                                 >
-                                  View File
+                                  Download file for isolated review
                                 </AsyncButton>
                               )}
                             </div>

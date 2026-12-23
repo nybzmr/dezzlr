@@ -32,7 +32,7 @@ export function AuthMerchantPage({
   const [lat, setLat] = useState(27.9462);
   const [lng, setLng] = useState(80.7787);
   const [pickupInstructions, setPickupInstructions] = useState(
-    'Show QR or 6-digit pickup code at main counter (already prepaid online)',
+    'Show QR or pickup code at main counter (already prepaid online)',
   );
 
   const [error, setError] = useState('');

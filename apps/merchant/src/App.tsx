@@ -157,10 +157,10 @@ function MerchantShellInner() {
   }, [mobileDrawerOpen]);
 
   const currentStaffRole: string | null =
-    session && profile?.staff
+    profile?.staffRole ?? (session && profile?.staff
       ? (profile.staff.find((s: any) => s.userId === session.user.id)
           ?.staffRole ?? null)
-      : null;
+      : null);
 
   const canManageFinance = Boolean(
     session &&
@@ -224,6 +224,9 @@ function MerchantShellInner() {
     void pollConfirmedOrders();
     const timer = setInterval(() => {
       void pollConfirmedOrders();
+      void apiFetch<{pilot:unknown}>('/merchant/me').then(({pilot})=>{
+        if (active) setProfile((old:typeof profile)=>old && {...old,pilot});
+      }).catch(()=>undefined);
     }, 20_000);
 
     return () => {
@@ -582,6 +585,11 @@ function MerchantShellInner() {
             </div>
           )}
 
+          {profile?.pilot && <div role="status" className="rounded-xl bg-amber-50 p-3 text-xs text-amber-950">
+            {profile.pilot.paused ? 'New reservations paused. ' : profile.pilot.used >= profile.pilot.daily ?
+              'Daily limit reached. Orders reopen at midnight IST. ' : ''}
+            Pilot limits · ₹{(profile.pilot.maxPaise/100).toFixed(2)} per order including fees · {profile.pilot.used}/{profile.pilot.daily} reservations today · {profile.pilot.shops} active shops maximum
+          </div>}
           {verificationStatus !== 'VERIFIED' && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
               <div className="flex items-center gap-3">

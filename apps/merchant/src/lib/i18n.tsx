@@ -49,12 +49,12 @@ const MERCHANT_TRANSLATIONS = {
     // Scanner & Handover
     scannerTitle: 'Prepaid Pickup Verification & Handover',
     scannerSubtitle:
-      'Step 1: Inspect customer QR or 6-digit pickup code. Step 2: Check items & allergens and confirm handover (already paid online).',
+      'Step 1: Inspect customer QR or pickup code. Step 2: Check items & allergens and confirm handover (already paid online).',
     startWebcam: 'Start Webcam Scan',
     stopCamera: 'Stop Camera',
     uploadQrImage: 'Upload QR Image',
     qrPlaceholder:
-      'Paste signed QR token (DZ1....) or 6-character pickup code (e.g. A7K9M2)',
+      'Paste signed QR token (DZ1....) or pickup code (e.g. A7K9M2)',
     inspectQr: 'Inspect QR',
     prepaidHandoverBadge: 'Prepaid online — do not collect money',
     customerFirstNameLabel: 'Customer',

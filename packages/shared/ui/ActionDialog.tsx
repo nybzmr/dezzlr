@@ -4,7 +4,7 @@ import { useEffect, useId, useState } from 'react';
 export interface ActionDialogProps {
   open: boolean;
   title: string;
-  message?: string;
+  message?: React.ReactNode;
   error?: string;
   inputLabel: string;
   inputPlaceholder?: string;

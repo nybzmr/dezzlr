@@ -31,7 +31,6 @@ interface MerchantOrder {
   id: string;
   orderNumber: string;
   customerName: string;
-  customerPhone: string | null;
   locationName: string;
   status: string;
   originStatus?: string | null;
@@ -51,7 +50,7 @@ interface MerchantOrder {
   confirmedAt: string | null;
   collectedAt: string | null;
   createdAt: string;
-  items: Array<{ id: string; title: string; quantity: number }>;
+  items: Array<{ id: string; listingId: string; title: string; quantity: number }>;
 }
 
 interface QrInspectResult {
@@ -60,7 +59,6 @@ interface QrInspectResult {
   status: string;
   locationName: string;
   customerName: string;
-  customerPhone: string | null;
   prepaid?: boolean;
   paymentStatusLabel?: string;
   foodSubtotalPaise: number;
@@ -68,7 +66,6 @@ interface QrInspectResult {
   amountChargedPaise?: number;
   reservationFeePaidPaise: number;
   dezzlrReceiptNumber: string | null;
-  pickupCode: string;
   pickupSlotStart?: string | null;
   pickupSlotEnd?: string | null;
   items: Array<{
@@ -155,6 +152,7 @@ export function ScannerOrdersPage({
   const [cancelDialogTarget, setCancelDialogTarget] = useState<{
     order: MerchantOrder;
     unsafeFood: boolean;
+    listingId?: string;
   } | null>(null);
   const [cancellingOrder, setCancellingOrder] = useState(false);
   const [cancelDialogErr, setCancelDialogErr] = useState('');
@@ -203,6 +201,8 @@ export function ScannerOrdersPage({
     const trimmed = rawValue.trim();
     if (!trimmed || inspecting) return;
     setInspecting(true);
+    setTokenOrCode('');
+    setActiveLookupPayload(null);
     setScanError('');
     setCollectResult(null);
     setInspected(null);
@@ -269,7 +269,7 @@ export function ScannerOrdersPage({
         refundQueued: boolean;
       }>(`/merchant/orders/${order.id}/cancel`, {
         method: 'POST',
-        body: JSON.stringify({ reason: reason.trim(), unsafeFood }),
+        body: JSON.stringify({ reason: reason.trim(), unsafeFood, listingId:cancelDialogTarget.listingId }),
       });
       const msgText = unsafeFood
         ? `Order ${order.orderNumber} stopped for food safety & cancelled. Full customer refund initiated automatically.`
@@ -333,7 +333,7 @@ export function ScannerOrdersPage({
         rafId = requestAnimationFrame(scanFrame);
       })
       .catch(() => {
-        setScanError('Camera access unavailable; enter the 6-character pickup code or upload a QR image below.');
+        setScanError('Camera access unavailable; enter the pickup code or upload a QR image below.');
         setCameraOn(false);
       });
 
@@ -383,7 +383,7 @@ export function ScannerOrdersPage({
           Orders & Pickup Handover
         </h1>
         <p className="text-xs text-stone-600">
-          Verify customer QR tickets or 6-character pickup codes and manage store reservations.
+          Verify customer QR tickets or pickup codes and manage store reservations.
         </p>
       </div>
 
@@ -444,6 +444,7 @@ export function ScannerOrdersPage({
             >
               <input
                 disabled={inspecting}
+                type="password" autoComplete="off" spellCheck={false}
                 value={tokenOrCode}
                 onChange={(e) => setTokenOrCode(e.target.value)}
                 placeholder={t('qrPlaceholder')}
@@ -649,8 +650,8 @@ export function ScannerOrdersPage({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search customer name, order ID, or code..."
-                  aria-label="Search customer name, order ID, or pickup code"
+                  placeholder="Search first name or order ID..."
+                  aria-label="Search first name or order ID"
                   className="w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] py-1.5 pr-3 pl-8 text-xs text-[#18221D] placeholder:text-stone-400 focus:border-[#0B5D3B] focus:bg-white focus:outline-none"
                 />
               </div>
@@ -890,7 +891,14 @@ export function ScannerOrdersPage({
         }
         message={
           cancelDialogTarget?.unsafeFood
-            ? `Order ${cancelDialogTarget.order.orderNumber} will be cancelled, the listing blocked, and a full refund queued for the customer.`
+            ? <>This blocks the listing and cancels every uncollected order containing it. Paid orders get a full refund.
+              {cancelDialogTarget.order.items.length>1 && <label className="mt-2 block">Unsafe item
+                <select required className="block w-full rounded border p-2" value={cancelDialogTarget.listingId ?? ''}
+                  onChange={e=>setCancelDialogTarget({...cancelDialogTarget,listingId:e.target.value})}>
+                  <option value="">Select item</option>
+                  {cancelDialogTarget.order.items.map(i=><option key={i.listingId} value={i.listingId}>{i.title}</option>)}
+                </select>
+              </label>}</>
             : `Order ${cancelDialogTarget?.order.orderNumber ?? ''} will be cancelled and a full refund queued for the customer.`
         }
         inputLabel="Reason for customer & audit log"
@@ -903,7 +911,7 @@ export function ScannerOrdersPage({
         minLength={5}
         maxLength={250}
         required
-        confirmLabel={cancelDialogTarget?.unsafeFood ? 'Stop & Refund Customer' : 'Cancel & Refund'}
+        confirmLabel={cancelDialogTarget?.unsafeFood ? 'Block batch & refund orders' : 'Cancel & Refund'}
         tone="danger"
         busy={cancellingOrder}
         error={cancelDialogErr || undefined}

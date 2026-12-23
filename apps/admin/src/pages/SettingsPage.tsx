@@ -14,6 +14,11 @@ export interface PlatformSettingsFormState {
   taxMode: TaxMode | string;
   taxRateBps: number | string;
   payoutHoldHours: number | string;
+  maxOrderValuePaise: number | string;
+  maxDailyOrders: number | string;
+  maxActiveShops: number | string;
+  reservationsPaused: boolean;
+  inviteOnly: boolean;
   maxOpenHoldsPerUser: number | string;
   grievanceOfficerName: string;
   grievanceOfficerEmail: string;
@@ -226,6 +231,21 @@ export function SettingsPage({
                 Maximum unpaid reservation holds allowed per customer (1–20).
               </p>
             </div>
+            <fieldset className="col-span-full grid gap-3 rounded-xl border p-4 sm:grid-cols-3" disabled={saving}>
+              <legend className="font-bold">Pilot limits</legend>
+              {([['maxOrderValuePaise','Maximum including tax and fee (paise, ₹300 = 30000)'],
+                ['maxDailyOrders','Reservations per IST day including cancellations'],
+                ['maxActiveShops','Active verified locations']] as const).map(([key,label]) =>
+                <label key={key}>{label}
+                  <input required type="number" min={1} value={settingsForm[key]}
+                    className="mt-1 w-full rounded-xl border p-2"
+                    onChange={e=>setSettingsForm({...settingsForm,[key]:e.target.value})}/>
+                </label>)}
+              {(['inviteOnly','reservationsPaused'] as const).map(key =>
+                <label key={key}><input type="checkbox" checked={settingsForm[key]}
+                  onChange={e=>setSettingsForm({...settingsForm,[key]:e.target.checked})}/>
+                  {key==='inviteOnly'?' Invited customers only':' Pause new reservations'}</label>)}
+            </fieldset>
           </div>
         </CollapsibleSection>
 
