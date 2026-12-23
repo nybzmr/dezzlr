@@ -2,6 +2,8 @@
 
 **NO-GO for money or real customer data.** The [current findings](review/FINDINGS.md#phase-9-open-register) separate local fixes from owner decisions and staging evidence. Only the owner can clear the release after those checks. No deployment, purchase, application or live lookup took place during this review.
 
+See the [individual product decisions](#product-decisions-for-approval) before approving the operating limits.
+
 ## Owner checklist
 
 The owner makes the decisions and holds credentials. Operators can perform technical steps under authorization. Lead times are rough scheduling allowances in working days or elapsed weeks after prerequisites are ready, not verified provider SLAs, statutory deadlines or quotes. Start independent applications early. Do not set a public date from these ranges. Current rules and domain availability could not be checked offline.
@@ -29,7 +31,7 @@ Ask Razorpay underwriting in writing whether this entity may accept the whole ba
 
 ### Policy review
 
-**LAWYER REVIEW REQUIRED for every item below. No final legal text.** [Code and screen comparison](review/PHASE9.md#claims-checked-against-implementation). Recheck English, Hindi, web and signed mobile screens, receipts, Help, emails and messages after each change.
+**LAWYER REVIEW REQUIRED for every item below. No final legal text.** [Original code and screen comparison](review/PHASE9.md#claims-checked-against-implementation) and [current changes](review/FINDINGS.md#phase-9-open-register). Recheck English, Hindi, web and signed mobile screens, receipts, Help, emails and messages after each change.
 
 - **Terms** — identify contracting parties, seller, operator and grievance details. Review eligibility, fee and tax presentation, slot guarantees versus shop failure, food claims, allergy disclosures and customer remedies. Validate the FSSAI claim shop by shop.
 - **Privacy and consent** — inventory signup, phone, location, dietary preferences, KYC, payouts, audit data, telemetry, messages, external map services, provider payloads and backups. Document purposes, recipients, processing grounds, retention and deletion exceptions. Check first-name display, optional alerts off at signup and the remaining linked records in the [API guide](API.md#pilot-controls). Review age handling and children's data, optional permissions, clear notices in supported languages, consent evidence and withdrawal, access, correction, erasure, grievance and escalation, processor terms, transfers and breach response. Test refusal, withdrawal and deletion end to end. OTP verifies a phone only. Record the applicable notice version and decision where needed.
@@ -56,6 +58,68 @@ The following expansion schedule needs owner approval. Start with **three shops*
 | Global pause | Blocks new reservations on every surface. Open payments, collection, support and callbacks continue. Trace every open attempt during a stop. |
 
 Plan five orders per outlet for staffing. This is a planning allocation within the shared total. There is no individual shop quota. Leave the daily limit at 15 until the owner signs a change. Changes apply to new admissions. A previously admitted hold keeps its booked amount and day. The gross column bounds initial orders booked that day. Late and duplicate charges need separate refund liquidity. Monitoring and two-person reconciliation continue through every outstanding charge.
+
+## Product decisions for approval
+
+Each ID can be approved or changed separately. **Implemented** means observable in the candidate. **Proposed** means a human operating decision, with no automatic change on a given day. The requested safety, credential and capacity guarantees must survive any change. The existing unpaid release, paid no-cancellation, pickup grace, dispute, payment deduplication and fee rules remain in force.
+
+### Implemented · Recall and refunds
+
+| ID | Rule and consequence |
+|---|---|
+| S1 | Every Admin Block is a permanent safety recall. Use Pause for a temporary stop. Restore cannot reopen recalled food. A safe replacement needs a new listing. Migration 024 treats previous moderation blocks conservatively and startup reconciles outstanding tickets. |
+| S2 | Owners and active staff in the assigned scope can stop a listing from an order. Ordinary merchant cancellation affects that order alone. A report alone starts a case. An admin must explicitly block the matching listing to trigger recall from the case. |
+| S3 | One listing is the recall boundary. A single line identifies it automatically. A multi-line order requires selection of the affected listing. Repeat for each listing sharing the physical batch. |
+| S4 | Cancel the whole uncollected basket containing the affected item. Release reserved quantities once, keep affected stock off sale and return eligible unaffected lines. Other orders containing only safe items remain valid. |
+| S5 | Inspection never guarantees later handover. A collection committed first stands and requires direct buyer follow-up. A recall committed first bars all further handovers and no-show forfeitures. Best-before time overrides pickup grace. Expiry of freshness alone denies collection and needs safety follow-up. |
+| S6 | Mark uncollected orders for safety even after expiry, cancellation or no-show. Notify affected buyers to avoid collection. No refund is due on an uncharged hold. Refund any later capture in full. |
+| S7 | Refund through the entire original charge including fee and applicable tax. Deduct amounts already refunded. An outstanding or failed refund retains its claim. Complete it before requesting the balance. Separate provider entries can therefore add up to one full refund. Repeated blocks or callbacks must not pay twice. |
+| S8 | On recall remove a prior no-show from the buyer's 30-day count and retain its event history. Zero the merchant share and immediately void the unbatched pending, eligible or dispute-held payable. |
+| S9 | Preserve a batched or paid entry. The refund path creates a single negative adjustment on processing. Freeze outgoing transfers and reconcile the bank separately. A database adjustment cannot recall a bank payment. |
+
+### Implemented · Ticket and access
+
+| ID | Rule and consequence |
+|---|---|
+| T1 | Only the authenticated buyer receives the ticket from the product. Customer messages direct them to Orders. Staff must receive the QR or manual code from the buyer at handover. Only the ticket verification flow accepts the code. Order search and notification copy exclude it. Support and administrators cannot override handover. |
+| T2 | Keep the existing six-character random manual format and collision fallback. Rotate existing confirmed manual codes to twelve hexadecimal characters during upgrade. Reload the buyer ticket. Existing signed QR tickets survive rotation unless the order becomes ineligible. |
+| T3 | Keep online inspection separate from final confirmation. Mask and clear manual input. The scanner temporarily holds the presentation to confirm collection. A copied bearer ticket can win first use. Keep counter devices trusted. |
+| T4 | Ten failed or outstanding manual requests per merchant per fixed UTC hour, shared across branches, staff, inspect, collect and verify. Successful requests release their slots. A failed credit can leave the limit stricter until rollover. UTC hour boundaries fall at half past the hour in IST. |
+| T5 | Reject excess manual requests with HTTP 429. Signed QR remains available. Record rejected handler attempts including lockouts with actor, merchant, route, method and request ID. Omit submitted credentials. |
+| T6 | Merchant order and inspection views use the first name token and omit the buyer's phone. Staff profile, listings and status changes respect assignment. Active staff without a branch assignment have merchant-wide scope. Staff profiles omit the roster, private verification details and pending profile requests. |
+| T7 | Private documents download as attachments for authorized owners and administrators. Review in isolation. A support order must be in scope. Incident merchant, listing and order references must agree when supplied. Reporting a listing without an order remains possible. |
+
+### Implemented · Admission
+
+| ID | Rule and consequence |
+|---|---|
+| L1 | ₹300 is inclusive of fee and tax. Amounts exactly at the cap pass. Admin enters positive integer paise. The API accepts up to 2,147,483,647 paise. |
+| L2 | Count one committed reservation per basket, irrespective of quantity or payment. Use the creation date in IST, resetting at midnight. Failed transactions cost zero slots. Payment retries cost no extra slot. Expiry, cancellation, refund and safety recall never replenish capacity. Historical orders count on upgrade. |
+| L3 | Default 15 across the marketplace, configurable from 1 to 1,000,000 per day. Lowering the ceiling to or below existing use stops new admissions. Earlier bookings and late captures keep their amount and original day. The daily cap cannot bound cash arriving that day. |
+| L4 | Default five active locations, configurable from 1 to 10,000. Count active outlets of verified merchants, including multiple branches. Inactive or unverified locations do not count. Reject excess verification or activation and refuse to lower the limit below current use. Existing over-cap data blocks new reservations until corrected. |
+| L5 | Invite-only and pause start **off**. Invitations start ungranted and are per customer, independent of suspension. A revocation stops their next reservation when invite-only is enabled. Browsing, registration and existing bookings continue. Adult eligibility is a manual check. |
+| L6 | Pause blocks new reservations globally. Existing payments, callbacks, ticket checks, support and refunds continue. Use a safety block to stop collection. Merchants see the shared count, caps and pause state. The server makes the final admission decision. |
+
+### Implemented · Privacy and communications
+
+| ID | Rule and consequence |
+|---|---|
+| D1 | Require acknowledgement of draft notice `pilot-1` for new email and Google accounts and before customer reservations. Existing users can acknowledge in Account. A new notice version requires fresh acknowledgement. OTP and notice acknowledgement do not authorize optional alerts. |
+| D2 | Optional customer alerts start off, including on upgrade. Record opt-in and withdrawal separately from the notice. Require opt-in before customer device registration. Withdrawal deletes push registrations. Transactional inbox messages continue. Delivery already in progress may finish. |
+| D3 | Active holds, confirmed pickups and open disputes block customer deletion. Deletion revokes sessions, suspends the internal identity permanently, clears contact and preference data and removes the invitation, referral links, tokens, inbox and queued personal notifications. |
+| D4 | Scrub reviews' comment text, closed ticket content, dispute descriptions, linked audit payloads and linked gateway bodies as detailed in the [API guide](API.md#pilot-controls). Keep ratings, IDs, consent history, financial references and case history. Open reports, free text, processors and backups can retain identifiable data. No automatic expiry period was chosen. |
+| D5 | Hide incomplete or placeholder grievance details and direct customers to tickets. A valid-looking number cannot prove the officer is reachable. Expo links to customer web policies. No-cancellation remains part of terms and refunds. All policy wording needs lawyer review. |
+| D6 | Alert on any recent failed payment attempt or signed, processed decline, including a retryable decline followed by success. Five-minute polls examine ten minutes. Count signals separately from unique charges and reconcile repeated alerts. |
+
+### Proposed · Human operating decisions
+
+| ID | Owner choice |
+|---|---|
+| O1 | Invited adults only, three verified outlets initially, one supervised 60-minute evening slot, no promotion. Plan five orders per outlet for staffing. The shared cap governs. |
+| O2 | Approve or hold each [expansion wave](#proposed-limits) separately. Require three clean closes per step and the first reconciled payout before shop five. Review day 14 before any wider launch. |
+| O3 | Approve [coverage, response times, SMS thresholds and two-person payout checks](#daily-operation-and-disputes). Set named leads, backups and delegated stop authority. A ticket alone does not freeze funds. |
+| O4 | Approve the [pause thresholds and restart procedure](#pause-and-rollback). A safety, money, privacy, backup or admission incident overrides expansion. Restart with one outlet after reconciliation and two approvals. |
+| O5 | Approve retention, external heartbeat and [recovery targets](STAGING_TESTS.md#off-server-restore-and-operations). The local archive alarm checks a full copy within 90 minutes and a subsequent log copy within 15 minutes, plus identity and sequence. These alarm thresholds do not establish actual recovery time or data loss. |
 
 ## First five shops
 
