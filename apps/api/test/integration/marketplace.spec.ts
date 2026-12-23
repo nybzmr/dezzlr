@@ -6661,6 +6661,40 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       }
     });
 
+    it('recalls a mixed basket by incident, returns only safe stock and protects the unrelated listing',async()=>{
+      const f=await fixture('basket9');
+      const other=await publishListing(f.owner.token,f.owner.locationId,{title:'Other loaf'});
+      const {body:order}=await http().post(prefix+'/reservations').set('Authorization',f.auth)
+        .send({locationId:f.owner.locationId,items:[f.listing,other].map(l=>({listingId:l.id,quantity:1}))}).expect(201);
+      await http().post(prefix+'/orders/'+order.id+'/payment/simulate').set('Authorization',f.auth)
+        .send({outcome:'success'}).expect(200);
+      await http().post(prefix+'/merchant/orders/'+order.id+'/cancel').set('Authorization',f.merchant)
+        .send({unsafeFood:true,reason:'Ambiguous item'}).expect(400);
+      const {body:incident}=await http().post(prefix+'/incidents').set('Authorization',f.auth)
+        .send({orderId:order.id,merchantId:f.owner.merchantId,listingId:f.listing.id,summary:'Reported unsafe batch'}).expect(201);
+      await http().patch(prefix+'/admin/incidents/'+incident.id).set('Authorization',admin())
+        .send({status:'ACTION_TAKEN',actionTaken:'Listing recalled',blockListing:true}).expect(200);
+      expect(await db.query('SELECT amount_paise FROM refunds WHERE order_id=?',[order.id])).toEqual([{amount_paise:order.totalPayablePaise}]);
+      expect(await db.query('SELECT status,reserved_qty,available_qty FROM food_listings WHERE id=?',[other.id]))
+        .toEqual([{status:'ACTIVE',reserved_qty:0,available_qty:5}]);
+    });
+
+    it('reverses a prior missed pickup without a second stock release or a lingering penalty',async()=>{
+      const f=await fixture('missed9');
+      const sale=await f.pay();
+      await db.execute("UPDATE orders SET pickup_slot_end=NOW(3)-INTERVAL 2 HOUR WHERE id=?",[sale.id]);
+      await noShowService.detectAndMarkNoShows(100);
+      expect(await db.query("SELECT status FROM orders WHERE id=?",[sale.id])).toEqual([{status:'NO_SHOW_FORFEITED'}]);
+      await f.block().expect(201);
+      expect(await db.query("SELECT status FROM merchant_payables WHERE order_id=?",[sale.id])).toEqual([{status:'VOID'}]);
+      await noShowService.recomputeUsersNoShowCount30d();
+      expect(await db.query("SELECT no_show_count_30d n FROM users WHERE id=?",[f.customer.userId])).toEqual([{n:0}]);
+      const [refund]=await db.query<any[]>("SELECT id FROM refunds WHERE order_id=?",[sale.id]);
+      await refundsService.processRefund(refund.id);
+      expect(await db.query("SELECT refunded_paise FROM orders WHERE id=?",[sale.id])).toEqual([{refunded_paise:sale.total}]);
+      expect(await db.query("SELECT reserved_qty FROM food_listings WHERE id=?",[f.listing.id])).toEqual([{reserved_qty:0}]);
+    });
+
     it('recovers older blocked tickets before serving and forbids stale food through grace',async()=>{
       const f=await fixture('legacy9');
       const sale=await f.pay();

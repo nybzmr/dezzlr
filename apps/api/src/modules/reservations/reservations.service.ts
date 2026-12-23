@@ -22,6 +22,7 @@ import { AuthUser } from '../auth/auth.types';
 import { MerchantsService } from '../merchants/merchants.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ObservabilityService } from '../observability/observability.service';
+import { PayoutsService } from '../payouts/payouts.service';
 import { RefundsService } from '../payments/refunds.service';
 import { PlatformSettingsService } from '../platform/platform-settings.service';
 import { signQrToken } from '../qr-collection/qr-token.util';
@@ -34,6 +35,7 @@ function formatOrderNumber(): string {
 
 @Injectable()
 export class ReservationsService {
+  @Inject(PayoutsService) private readonly payouts!: PayoutsService;
   constructor(
     @Inject(DatabaseService) private readonly db: DatabaseService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -683,6 +685,17 @@ export class ReservationsService {
        WHERE i.listing_id=? AND o.collected_at IS NULL AND o.status <> 'COLLECTED'
        ORDER BY o.id FOR UPDATE OF o`, [listingId],
     );
+    for (const order of orders) {
+      if (!order.no_show_at || order.safety_cancelled_at) continue;
+      // A no-show may have won the lock just before the recall. Its original
+      // timestamp remains in order_events, but it must no longer penalize the buyer.
+      await conn.query('SELECT id FROM users WHERE id=? FOR UPDATE',[order.customer_id]);
+      await conn.execute('UPDATE orders SET no_show_at=NULL,merchant_payout_paise=0 WHERE id=?',[order.id]);
+      await conn.execute(`UPDATE users SET no_show_count_30d=(SELECT COUNT(*) FROM orders
+        WHERE customer_id=? AND no_show_at>=NOW(3)-INTERVAL 30 DAY) WHERE id=?`,
+        [order.customer_id,order.customer_id]);
+      await this.payouts.releaseAfterDispute(order.id,'RESOLVED_CUSTOMER',conn);
+    }
     await conn.execute(
       `UPDATE food_listings SET status='MODERATED_BLOCKED', moderation_reason=?,
        safety_blocked_at=COALESCE(safety_blocked_at,NOW(3)), version=version+1 WHERE id=?`,
