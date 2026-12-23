@@ -11,7 +11,7 @@ All currency amounts use **integer paise**. The [API modules](../apps/api/src/mo
 
 | Method & Path | Auth | Purpose |
 | --- | --- | --- |
-| `POST /auth/register/customer` | Public | Register a customer account (returns access token, user profile, and refresh token/cookie) |
+| `POST /auth/register/customer` | Public | Register with current noticeVersion (returns access token, user profile, and refresh token/cookie) |
 | `POST /auth/register/merchant` | Public | Register a shop manager account, initial business record, and store location |
 | `POST /auth/login` | Public | Email/password login; sets `X-Client-Surface`-scoped `HttpOnly` refresh cookie on web and returns `refreshToken` for native mobile |
 | `POST /auth/google` | Public | Verify Google OIDC ID token via JWKS (or `dev-google:` tokens in non-production simulated mode) and sign in or provision a `CUSTOMER` account |
@@ -23,7 +23,7 @@ All currency amounts use **integer paise**. The [API modules](../apps/api/src/mo
 | `POST /auth/referral/redeem` | `CUSTOMER` | Redeem an invite code prior to placing an active or paid order |
 | `POST /auth/phone/request-otp` | Any auth | Issue a 6-digit phone verification OTP (`console` in dev/test; MSG91 in production) |
 | `POST /auth/phone/verify-otp` | Any auth | Verify phone OTP and set `verified_phone` and `phone_verified_at` |
-| `DELETE /auth/me` | `CUSTOMER` | Clear selected customer profile fields, revoke sessions and suspend the account. [Linked records remain](review/PHASE9.md#claims-checked-against-implementation) (returns `409` while active holds, confirmed pickups, or open disputes exist) |
+| `DELETE /auth/me` | `CUSTOMER` | Remove profile contacts and revoke access. [Linked records remain](#pilot-controls) (returns `409` while active holds, confirmed pickups, or open disputes exist) |
 
 ---
 
@@ -110,3 +110,13 @@ See [settlement rules](PRICING_AND_SETTLEMENT.md).
 ## Limitations
 
 The endpoint list summarizes common workflows. The server validates each request against current credentials, scope and order state.
+
+## Pilot controls
+
+Admin can change `maxOrderValuePaise`, `maxDailyOrders`, `maxActiveShops`, `inviteOnly` and `reservationsPaused` via PATCH /admin/settings. PATCH /admin/users/:id/status accepts a customer `pilotInvited` boolean independently of account status. The [pilot plan](PILOT.md#proposed-limits) defines counting and deployment choices. Role checks apply on the API across origins. A support ticket or incident with an order must refer to an order in scope. The listing on a report must match its merchant and any supplied order.
+
+A merchant cancelling for unsafe food supplies `unsafeFood: true` and the affected `listingId` for a basket with multiple listings. Admin BLOCK permanently recalls the entire listing, including uncollected siblings. An incident needs an explicit block and a matching listing. Check the original safety event and subsequent refund status separately. Processor confirmation can be delayed. Merchant lists and inspection omit ticket credentials. The signed webhook response also omits them. Load the buyer ticket from the authenticated customer order.
+
+The current draft notice version is `pilot-1`. POST /auth/register/customer and new account creation through /auth/google require `noticeVersion`. Existing customers can acknowledge via PATCH /auth/me before reserving. Acknowledgement records notice receipt. Optional alerts start off. Send a separate explicit `notificationsEnabled` boolean to record a choice. Withdrawal removes device tokens and suppresses future optional push delivery. Transactional inbox notices still apply. Bump the shared version and update translated notices and fixtures together after review.
+
+Deletion removes profile contacts, referral links, device registrations, inbox, queued personal notifications, verification challenges and linked audit payloads. It scrubs review comments, closed support and dispute descriptions, linked payment webhook bodies and live gateway attempt payloads. It revokes refresh access and prevents reactivation. Normalized financial references, a suspended internal identity, consent and audit events, open cases, safety reports and potentially identifying free text, external copies and backups can remain. Keep unresolved cases restricted. A retention schedule, erasure requests for those copies, post-restore deletion reconciliation and processor obligations require owner and counsel decisions.

@@ -15,7 +15,7 @@ Lead / phone ______  Backup ______  Support ______  Finance reviewer ______
 ### T−30 min · Shop leads
 
 - [ ] Call three counters. Confirm verified staff, stock, batch, storage, safe times, fees, no extra payment and emergency stop. Close any unready shop.
-- [ ] Verify invite gate, ₹300 total per order, five orders per shop and 15 overall. Open one counter first. Observe the first paid confirmation before admitting the next shop.
+- [ ] Check invite-only, 30,000 paise including fees, three active locations and 15 reservations across all shops. Open one counter first. Observe the first paid confirmation before admitting the next shop.
 
 ### During service · Every 15 minutes
 
@@ -24,7 +24,7 @@ Lead / phone ______  Backup ______  Support ______  Finance reviewer ______
 
 ### Stop or close · Lead owns the decision
 
-- [ ] Halt affected handovers. Fence new orders everywhere, preserve safe callbacks, freeze transfers and record time and IDs. Trace affected buyers, contact shops, support customers and track refunds individually.
+- [ ] Halt affected handovers. Save Pause new reservations, verify denial everywhere, block unsafe listings, preserve safe callbacks, freeze transfers and record time and IDs. Trace affected buyers, contact shops, support customers and track refunds individually.
 - [ ] For regression use [rollback](OPERATIONS.md#release-and-rollback) with compatible schema only. Otherwise fence writes and recover separately. Never erase volumes.
 - [ ] After grace reconcile stock, gateway, ledger, disputes and bank references. Carry pending items forward. Require two signatures before reopening.
 

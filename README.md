@@ -6,7 +6,7 @@ Dezzlr is a pickup-only marketplace for surplus food in Lakhimpur. A verified sh
 
 Customers can release an unpaid hold. **No cancellation after payment.** If the shop cannot fulfil a paid order, the full charge is refundable. A missed pickup after grace earns the merchant the food price, subject to the payout hold and disputes. See [settlement policy](docs/PRICING_AND_SETTLEMENT.md).
 
-**Paid pilot on hold.** See the [Phase 9 decision](docs/review/PHASE9.md), [owner checklist](docs/PILOT.md), [staging tests](docs/STAGING_TESTS.md) and [launch-day sheet](docs/LAUNCH_DAY.md).
+**Paid pilot on hold.** See the [Phase 9 decision](docs/review/STATUS.md), [owner checklist](docs/PILOT.md), [staging tests](docs/STAGING_TESTS.md) and [launch-day sheet](docs/LAUNCH_DAY.md).
 
 ## Run locally
 

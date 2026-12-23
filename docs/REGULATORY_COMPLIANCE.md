@@ -6,7 +6,7 @@ Developers and operations staff use this guide to identify food safety, billing 
 
 Require a documented outlet and validity check before approval. A verified flag alone cannot establish that check. Review portions, dietary tags, allergens, handling instructions and pickup times manually. Portion labels are optional in the schema.
 
-**Launch blocker.** A merchant safety cancellation blocks the listing and requests a refund for the selected paid order. Other confirmed tickets can still be collected. An incident and a listing block do not establish a batch recall. See the [two-order failure](review/PHASE9.md#additional-failure-outside-the-shipped-suite) and [required controls](PILOT.md#pause-and-rollback).
+A food safety block stops uncollected tickets on the selected listing and queues full refunds for paid orders. A report alone does not block a listing. The operator must trace other listings in the same physical batch, reach prior buyers and verify processed refunds. See the [recall procedure](PILOT.md#pause-and-rollback).
 
 ## Payments and taxes
 

@@ -65,11 +65,14 @@ bash deploy/recovery.sh check
 
 ### Schedule and data loss
 
+The verification job runs at minutes 12, 27, 42 and 57. For this Compose project it checks a full snapshot within 90 minutes, a subsequent binlog snapshot within 15 minutes, matching source UUIDs and continuous filenames from the dump coordinate through the latest included log. A fresh rotation during a slow upload or more than 16 required logs may page the operator even if older archives can fill the gap. Investigate the complete chain. This metadata check cannot verify every byte or detect a stopped host. Require independent schedule, freshness and alert-delivery checks and timed replacement restores.
+
 After staging rehearsal, merge [production.crontab](../deploy/production.crontab) into the production root crontab. Verify paths, environment, logging and notifications. The template is inactive until installed. The operator verifies both archive tags after a trial run.
 
 ```sh
 bash deploy/recovery.sh hourly
 bash deploy/recovery.sh binlog
+bash deploy/recovery.sh verify
 bash deploy/recovery.sh snapshots
 ```
 
@@ -158,7 +161,7 @@ docker compose up --build --wait
 
 The five-minute monitor checks readiness, gateway state, SQL counts and ten minutes of structured logs. Overlapping windows can repeat alerts. The receiver groups them by environment and category. Exit status 1 indicates an incident. Status 2 indicates notification failure.
 
-Provision external checks for cron and all four public configuration URLs. Configure local log rotation to retain the observation window. The bundled monitor counts FAILED attempts. A retryable decline can leave an attempt CREATED with a failure code. Compare gateway declines separately and check [alert coverage](review/FINDINGS.md#phase-9-open-register). The following commands inspect counts and restricted logs without sending alerts.
+Provision external checks for cron and all four public configuration URLs. Configure local log rotation to retain the observation window. The payment signal adds recently FAILED attempts and signed, processed payment.failed receipts, even when attempts stay CREATED or later succeed. Counts are signals, not unique charges. Compare gateway declines separately and check [alert coverage](review/FINDINGS.md#phase-9-open-register). The following commands inspect counts and restricted logs without sending alerts.
 
 ```sh
 node deploy/watch.mjs check

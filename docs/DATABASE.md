@@ -14,11 +14,17 @@ MySQL 8.4 uses InnoDB transactions and UTC connections. The [schema diagram](../
 
 ## Migrations
 
-The [migrator](../apps/api/src/database/migrator.ts) sorts [SQL files](../apps/api/migrations/) by filename and records completed files in `schema_migrations`. Applied files are immutable. Operators must serialize migrators per database. The code does not acquire a migration lock. The local command uses the configured target.
+The [migrator](../apps/api/src/database/migrator.ts) sorts [SQL files](../apps/api/migrations/) by filename and records completed files in `schema_migrations`. Applied files are immutable. Each runner takes a database-specific MySQL session lock before reading history. A 90-second timeout stops startup. The runner commits a migration_in_progress marker before executing each file, then commits its removal and the completed ID together. The local command uses the configured target.
 
 ```sh
 npm run db:migrate
 ```
+
+### If a migration stops
+
+1. Stop writers, workers and deployment retries. Preserve a protected snapshot and the exact migration files. Inspect `schema_migrations`, `migration_in_progress`, table definitions and affected rows. Never clear a marker just because the process exited.
+2. Restore the pre-change snapshot to an isolated database or have a reviewer reconcile **every** statement against actual DDL and data. If reverted to the exact prior state, clear only the corresponding marker under maintenance isolation and rerun once. If fully applied, atomically record that file and clear its marker after independent verification. Prefer restoration when uncertain. Preserve and reconcile any intervening financial writes.
+3. Compare history to the release, rerun for zero changes and verify readiness, backups, balances and pending jobs. A clean startup rechecks pre-upgrade blocked listings before serving. Migration 024 rotates manual codes on open tickets, clears old code-bearing notices, resets optional alerts and backfills the daily counts. Require customers to reload tickets and acknowledge the notice. Never run old API replicas alongside this upgrade.
 
 ## Integrity
 
