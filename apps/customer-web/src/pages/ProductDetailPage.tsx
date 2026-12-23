@@ -15,7 +15,7 @@ import {
 import {
   calculateOrderTotals,
   DEFAULT_RESERVATION_FEE_CONFIG,
-  DietaryType,
+  includedFees,
   formatAllergenLabel,
   formatDietaryTagLabel,
   formatInr,
@@ -24,7 +24,7 @@ import {
   formatListingCategoryLabel,
   LISTING_TYPE_LABELS,
   ListingType,
-  ReservationFeeConfig,
+  ProductDetailPayload,
 } from '@dezzlr/shared';
 import { CollapsibleSection, ConfirmDialog, useToast } from '@dezzlr/shared-ui';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -33,69 +33,13 @@ import { PickupSlotBanner } from '../components/PickupSlotBanner';
 import { useAuthCart } from '../context/AuthCartContext';
 import { ApiError, apiFetch } from '../lib/api';
 
-interface ProductDetailPayload {
-  id: string;
-  merchantId: string;
-  locationId: string;
-  title: string;
-  description: string;
-  category: string;
-  listingType: string;
-  dietaryType: DietaryType;
-  portionLabel: string | null;
-  imageUrl: string;
-  originalPricePaise: number;
-  discountedPricePaise: number;
-  discountPercent: number;
-  estimatedTotalPayablePaise: number;
-  feeRule?: ReservationFeeConfig;
-  availableQty: number;
-  soldTonightCount: number;
-  maxPerOrder: number;
-  pickupStart: string;
-  pickupEnd: string;
-  preparedAt: string;
-  bestBefore: string;
-  allergens: string[];
-  dietaryTags: string[];
-  storageInstructions: string;
-  collectionInstructions: string;
-  batchCode: string | null;
-  status: string;
-  merchant: {
-    businessName: string;
-    businessType: string;
-    fssaiLicenseNo: string;
-    contactPhone: string | null;
-  };
-  location: {
-    id: string;
-    name: string;
-    addressLine1: string;
-    neighborhood: string;
-    city: string;
-    lat: number;
-    lng: number;
-    pickupInstructions: string;
-    avgRating: number;
-    reviewCount: number;
-    distanceMeters: number;
-  };
-  reviews: Array<{
-    id: string;
-    rating: number;
-    comment: string;
-    customerName: string;
-    createdAt: string;
-  }>;
-}
-
 export function ProductDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const toast = useToast();
   const { coords, locale, publicConfig, addToCart, replaceCart } = useAuthCart();
 
+  const hi = locale === 'hi';
   const [detail, setDetail] = useState<ProductDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -132,7 +76,9 @@ export function ProductDetailPage() {
   if (loading) {
     return (
       <div className="space-y-4 px-4 pt-4 md:px-0 md:pt-0">
-        <div className="h-96 animate-pulse rounded-3xl bg-white" />
+        <div role="status" className="h-96 animate-pulse rounded-3xl bg-white">
+          <span className="sr-only">{hi ? 'जानकारी लोड हो रही है…' : 'Loading item…'}</span>
+        </div>
       </div>
     );
   }
@@ -142,7 +88,7 @@ export function ProductDetailPage() {
       <div className="mx-4 mt-4 rounded-3xl border border-[#E6DFD1] bg-white p-8 text-center md:mx-0 md:mt-0">
         <Store className="mx-auto h-9 w-9 text-stone-400" />
         <h1 className="mt-2 text-base font-extrabold text-[#18221D]">
-          {error || 'Item unavailable'}
+          {hi ? 'आइटम की जानकारी नहीं मिली' : error || 'Item unavailable'}
         </h1>
         <div className="mt-4 flex flex-wrap justify-center gap-2">
           <button
@@ -150,13 +96,13 @@ export function ProductDetailPage() {
             onClick={() => void loadProduct()}
             className="rounded-full border border-[#D8D0C2] bg-[#FAF7F2] px-5 py-2.5 text-xs font-bold text-[#18221D]"
           >
-            Retry
+            {hi ? 'फिर कोशिश करें' : 'Retry'}
           </button>
           <Link
             to="/"
             className="inline-flex items-center gap-1.5 rounded-full bg-[#0B5D3B] px-5 py-2.5 text-xs font-bold text-white"
           >
-            <ArrowLeft className="h-4 w-4" /> Browse Nearby Stores
+            <ArrowLeft className="h-4 w-4" /> {hi ? 'आसपास की दुकानें देखें' : 'Browse Nearby Stores'}
           </Link>
         </div>
       </div>
@@ -169,16 +115,22 @@ export function ProductDetailPage() {
   const unitAllInclusivePaise =
     detail.estimatedTotalPayablePaise ??
     calculateOrderTotals(detail.discountedPricePaise, feeRule).totalPayablePaise;
-  const lineAllInclusivePaise = calculateOrderTotals(
+  const lineTotals = calculateOrderTotals(
     detail.discountedPricePaise * qty,
     feeRule,
-  ).totalPayablePaise;
+  );
 
   const isOrderable =
     detail.status === 'ACTIVE' &&
     detail.availableQty > 0 &&
     new Date(detail.pickupEnd).getTime() > Date.now() &&
     new Date(detail.bestBefore).getTime() > Date.now();
+
+  const availability = isOrderable
+    ? (hi ? `${detail.availableQty} उपलब्ध` : `${detail.availableQty} available`)
+    : detail.availableQty <= 0
+      ? (hi ? 'बिक गया' : 'Sold out')
+      : (hi ? 'अभी उपलब्ध नहीं है' : 'Currently unavailable');
 
   const buildCartArgs = () => ({
     store: {
@@ -188,6 +140,7 @@ export function ProductDetailPage() {
     },
     item: {
       listingId: detail.id,
+      feeRule,
       title: detail.title,
       imageUrl: detail.imageUrl,
       dietaryType: detail.dietaryType,
@@ -242,13 +195,13 @@ export function ProductDetailPage() {
           to={`/stores/${detail.locationId}`}
           className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0B5D3B] hover:underline"
         >
-          <ArrowLeft className="h-3.5 w-3.5" /> Back to {detail.merchant.businessName}
+          <ArrowLeft className="h-3.5 w-3.5" /> {hi ? `${detail.merchant.businessName} पर वापस जाएँ` : `Back to ${detail.merchant.businessName}`}
         </Link>
         <Link
           to="/"
           className="text-xs font-semibold text-stone-600 hover:text-[#0B5D3B] hover:underline"
         >
-          All stores
+          {hi ? 'सभी दुकानें' : 'All stores'}
         </Link>
       </div>
 
@@ -256,25 +209,25 @@ export function ProductDetailPage() {
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-950">
           <span className="inline-flex items-center gap-2">
             <CheckCircle2 className="h-4 w-4 text-[#0B5D3B]" />
-            Added {addedCount} × {detail.title} to your basket.
+            {hi ? `${addedCount} × ${detail.title} टोकरी में डाला गया।` : `Added ${addedCount} × ${detail.title} to your basket.`}
           </span>
           <div className="flex items-center gap-2">
             <Link
               to={`/stores/${detail.locationId}`}
               className="rounded-full border border-[#0B5D3B]/30 bg-white px-3 py-1.5 text-[#0B5D3B]"
             >
-              Add More
+              {hi ? 'और जोड़ें' : 'Add More'}
             </Link>
             <Link
               to="/checkout"
               className="rounded-full bg-[#0B5D3B] px-3.5 py-1.5 text-white"
             >
-              Checkout
+              {hi ? 'चेकआउट' : 'Checkout'}
             </Link>
             <button
               type="button"
               onClick={() => setAddedCount(null)}
-              aria-label="Dismiss notification"
+              aria-label={hi ? 'सूचना हटाएँ' : 'Dismiss notification'}
               className="rounded-full p-1 text-emerald-800 hover:bg-emerald-100"
             >
               <X className="h-3.5 w-3.5" />
@@ -297,7 +250,7 @@ export function ProductDetailPage() {
             />
             <div className="absolute top-3 left-3 flex items-center gap-2">
               <span className="rounded-full bg-[#E3F2EA] px-3 py-1 text-xs font-extrabold text-[#0B5D3B]">
-                {detail.availableQty > 0 ? `${detail.availableQty} available` : 'Sold out'}
+                {availability}
               </span>
               {detail.discountPercent > 0 && (
                 <span className="rounded-full bg-[#0B5D3B] px-2.5 py-1 text-xs font-extrabold text-white">
@@ -457,18 +410,21 @@ export function ProductDetailPage() {
               <div className="flex items-center gap-2 rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs font-bold text-amber-950">
                 <AlertTriangle className="h-4 w-4 shrink-0" />
                 <span>
-                  This item’s pickup window has closed or current stock is exhausted.
+                  {hi ? 'इस समय यह आइटम बुक नहीं कर सकते।' : 'This item cannot be reserved right now.'}{' '}
+                  <Link to={`/stores/${detail.locationId}`} className="underline">
+                    {hi ? 'दूसरे आइटम देखें' : 'Browse other items'}
+                  </Link>
                 </span>
               </div>
             ) : (
               <div className="space-y-3 border-t border-[#EFEAE0] pt-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-[#18221D]">Quantity:</span>
+                    <span className="text-xs font-bold text-[#18221D]">{hi ? 'मात्रा' : 'Quantity'}</span>
                     <div className="inline-flex items-center rounded-full border border-[#D8D0C2] bg-[#FAF7F0] p-1">
                       <button
                         type="button"
-                        aria-label="Decrease quantity"
+                        aria-label={hi ? 'मात्रा घटाएँ' : 'Decrease quantity'}
                         disabled={qty <= 1}
                         onClick={() => setQty((q) => Math.max(1, q - 1))}
                         className="rounded-full p-1.5 text-[#18221D] disabled:opacity-40"
@@ -480,7 +436,7 @@ export function ProductDetailPage() {
                       </span>
                       <button
                         type="button"
-                        aria-label="Increase quantity"
+                        aria-label={hi ? 'मात्रा बढ़ाएँ' : 'Increase quantity'}
                         disabled={qty >= maxSelectable}
                         onClick={() => setQty((q) => Math.min(maxSelectable, q + 1))}
                         className="rounded-full p-1.5 text-[#18221D] disabled:opacity-40"
@@ -494,27 +450,31 @@ export function ProductDetailPage() {
                   </div>
 
                   <div className="text-right">
-                    <div className="text-[11px] text-stone-500">Item total</div>
+                    <div className="text-[11px] text-stone-500">{locale === 'hi' ? 'इस आइटम का कुल' : 'Total if ordered alone'}</div>
                     <div className="text-base font-extrabold text-[#0B5D3B]">
-                      {formatInr(lineAllInclusivePaise)}
+                      {formatInr(lineTotals.totalPayablePaise)}
                     </div>
                   </div>
                 </div>
 
+                <p aria-live="polite" className="text-xs font-semibold text-[#0B5D3B]">
+                  {includedFees(locale, lineTotals.platformFeePaise, lineTotals.platformFeeTaxPaise)}
+                  {' · '}{locale === 'hi' ? 'पूरी टोकरी पर एक बार' : 'Charged once per basket'}
+                </p>
                 <div className="flex flex-col gap-2.5 sm:flex-row">
                   <button
                     type="button"
                     onClick={() => handleAddToBasket(false)}
                     className="inline-flex min-h-12 flex-1 items-center justify-center gap-2 rounded-2xl border border-[#0B5D3B] bg-white py-3 text-xs font-extrabold text-[#0B5D3B] hover:bg-emerald-50"
                   >
-                    <ShoppingBag className="h-4 w-4" /> Add to Basket
+                    <ShoppingBag className="h-4 w-4" /> {locale === 'hi' ? 'टोकरी में डालें' : 'Add to Basket'}
                   </button>
                   <button
                     type="button"
                     onClick={() => handleAddToBasket(true)}
                     className="inline-flex min-h-12 flex-1 items-center justify-center gap-2 rounded-2xl bg-[#0B5D3B] py-3 text-xs font-extrabold text-white hover:bg-[#08452B]"
                   >
-                    Reserve & Checkout
+                    {locale === 'hi' ? 'टोकरी देखें' : 'Review basket'}
                   </button>
                 </div>
               </div>
@@ -563,14 +523,16 @@ export function ProductDetailPage() {
 
       <ConfirmDialog
         open={Boolean(conflictState)}
-        title="Start a fresh basket?"
+        title={hi ? 'नई टोकरी शुरू करें?' : 'Start a fresh basket?'}
         message={
           conflictState
-            ? `Your basket currently holds items from ${conflictState.storeName}. Orders can only be collected from one store counter at a time. Replace your basket with this item?`
+            ? hi
+              ? `एक ऑर्डर में एक ही दुकान से पिकअप कर सकते हैं। ${conflictState.storeName} का सामान हटाकर यह आइटम जोड़ें?`
+              : `Your basket currently holds items from ${conflictState.storeName}. Orders can only be collected from one store counter at a time. Replace your basket with this item?`
             : ''
         }
-        confirmLabel="Replace Basket"
-        cancelLabel="Keep Existing Basket"
+        confirmLabel={hi ? 'टोकरी बदलें' : 'Replace Basket'}
+        cancelLabel={hi ? 'पुरानी टोकरी रखें' : 'Keep Existing Basket'}
         tone="primary"
         onConfirm={confirmReplaceBasket}
         onCancel={() => setConflictState(null)}

@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { Response } from 'express';
 import { ObservabilityService } from './observability.service';
-import { RequestWithContext } from './request-context.middleware';
+import { requestRoute, RequestWithContext } from './request-context.middleware';
 
 @Catch()
 export class GlobalExceptionFilter implements ExceptionFilter {
@@ -47,11 +47,13 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     } else if (exception instanceof Error) {
       this.obs.log('error', 'unhandled_exception', {
         requestId,
-        path: req.originalUrl,
-        errorName: exception.name,
-        errorMessage: exception.message,
-        stack: process.env.NODE_ENV === 'production' ? undefined : exception.stack,
+        path: requestRoute(req),
       });
+    }
+
+    // Nest's default 404 includes the full URL in its message.
+    if (status === HttpStatus.NOT_FOUND && message.startsWith(`Cannot ${req.method} `)) {
+      message = 'Route not found';
     }
 
     res.status(status).json({
@@ -60,7 +62,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       message,
       details,
       requestId,
-      path: req.originalUrl,
+      path: requestRoute(req),
       timestamp: new Date().toISOString(),
     });
   }

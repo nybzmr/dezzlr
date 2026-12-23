@@ -1,0 +1,46 @@
+(api) {
+	handle /api/* {
+		reverse_proxy api:3001
+	}
+	handle /assets/food-*.svg {
+		reverse_proxy api:3001
+	}
+}
+
+(portal) {
+	import api
+	root * /srv/{args[0]}
+	encode zstd gzip
+	handle /assets/* {
+		file_server
+	}
+	handle {
+		# Keep API and hosted checkout headers under Nest's control.
+		header {
+			Content-Security-Policy "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; {args[1]}"
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+		}
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+{$CUSTOMER_DOMAIN} {
+	import portal customer "script-src 'self' https://checkout.razorpay.com; frame-src https://api.razorpay.com; connect-src 'self' https://api.razorpay.com https://lumberjack.razorpay.com"
+}
+
+{$MERCHANT_DOMAIN} {
+	import portal merchant "script-src 'self'; connect-src 'self' https://nominatim.openstreetmap.org https://api.bigdatacloud.net"
+}
+
+{$ADMIN_DOMAIN} {
+	import portal admin "script-src 'self'"
+}
+
+{$API_DOMAIN} {
+	import api
+	handle {
+		respond 404
+	}
+}

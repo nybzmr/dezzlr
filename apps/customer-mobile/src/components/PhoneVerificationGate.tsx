@@ -33,6 +33,7 @@ export function PhoneVerificationGate({
   const [sentPhone, setSentPhone] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [verifying, setVerifying] = useState(false);
+  const [lastRequestedPhone, setLastRequestedPhone] = useState('');
   const [resendCooldownSec, setResendCooldownSec] = useState(0);
   const [error, setError] = useState('');
 
@@ -44,8 +45,9 @@ export function PhoneVerificationGate({
     return () => clearInterval(id);
   }, [resendCooldownSec]);
 
+  const coolingDown = resendCooldownSec > 0 && phone.trim() === lastRequestedPhone;
   const handleRequestOtp = async () => {
-    if (sending || resendCooldownSec > 0) return;
+    if (sending || verifying || coolingDown) return;
     setSending(true);
     setError('');
     try {
@@ -53,6 +55,7 @@ export function PhoneVerificationGate({
         method: 'POST',
         body: JSON.stringify({ phone }),
       });
+      setLastRequestedPhone(res.phone);
       setSentPhone(res.phone);
       setPhone(res.phone);
       setResendCooldownSec(30);
@@ -92,6 +95,7 @@ export function PhoneVerificationGate({
           <TextInput
             value={phone}
             onChangeText={setPhone}
+            accessibilityLabel={t(locale, 'phonePlaceholder')}
             placeholder={t(locale, 'phonePlaceholder')}
             keyboardType="phone-pad"
             style={styles.input}
@@ -103,12 +107,13 @@ export function PhoneVerificationGate({
               </Pressable>
             ) : null}
             <Pressable
-              disabled={sending}
+              disabled={sending || coolingDown}
               onPress={() => void handleRequestOtp()}
               style={[styles.primaryBtn, { flex: 1 }]}
             >
               <Text style={styles.primaryText}>
-                {sending ? t(locale, 'sendingOtp') : t(locale, 'sendOtp')}
+                {sending ? t(locale, 'sendingOtp') : coolingDown
+                  ? `${t(locale, 'sendOtp')} (${resendCooldownSec})` : t(locale, 'sendOtp')}
               </Text>
             </Pressable>
           </View>
@@ -120,6 +125,7 @@ export function PhoneVerificationGate({
               {t(locale, 'otpSentTo')} {sentPhone}
             </Text>
             <Pressable
+              disabled={verifying || sending}
               onPress={() => {
                 setSentPhone(null);
                 setOtp('');
@@ -132,6 +138,7 @@ export function PhoneVerificationGate({
           <TextInput
             value={otp}
             onChangeText={(txt) => setOtp(txt.replace(/\D/g, '').slice(0, 6))}
+            accessibilityLabel={t(locale, 'otpPlaceholder')}
             placeholder={t(locale, 'otpPlaceholder')}
             keyboardType="number-pad"
             maxLength={6}
@@ -139,11 +146,11 @@ export function PhoneVerificationGate({
           />
           <View style={styles.row}>
             <Pressable
-              disabled={sending || resendCooldownSec > 0}
+              disabled={sending || verifying || resendCooldownSec > 0}
               onPress={() => void handleRequestOtp()}
               style={[
                 styles.secondaryBtn,
-                (sending || resendCooldownSec > 0) && styles.disabledBtn,
+                (sending || verifying || resendCooldownSec > 0) && styles.disabledBtn,
               ]}
             >
               <Text style={styles.secondaryText}>
@@ -155,12 +162,12 @@ export function PhoneVerificationGate({
               </Text>
             </Pressable>
             <Pressable
-              disabled={verifying || otp.length !== 6}
+              disabled={sending || verifying || otp.length !== 6}
               onPress={() => void handleVerifyOtp()}
               style={[
                 styles.primaryBtn,
                 { flex: 1 },
-                (verifying || otp.length !== 6) && styles.disabledBtn,
+                (sending || verifying || otp.length !== 6) && styles.disabledBtn,
               ]}
             >
               <Text style={styles.primaryText}>
@@ -170,6 +177,11 @@ export function PhoneVerificationGate({
               </Text>
             </Pressable>
           </View>
+          {onCancel && (
+            <Pressable accessibilityRole="button" onPress={onCancel} disabled={sending || verifying} style={styles.secondaryBtn}>
+              <Text style={styles.secondaryText}>{t(locale, 'cancel')}</Text>
+            </Pressable>
+          )}
         </>
       )}
     </View>

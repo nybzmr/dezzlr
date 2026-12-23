@@ -120,20 +120,15 @@ export const ORDER_STATUSES = [
   'CANCELLED',
   'MERCHANT_CANCELLED',
   'FOOD_SAFETY_BLOCKED',
-  'NO_SHOW',
   'NO_SHOW_FORFEITED',
   'REFUND_REQUIRED',
   'REFUNDED',
 ] as const;
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
-export const SELLER_DECISIONS = [
-  'PENDING',
-  'RESOLD',
-  'UNSOLD',
-  'DEFAULT_REFUND',
-] as const;
-export type SellerDecision = (typeof SELLER_DECISIONS)[number];
+export const CANCELLATION_POLICY = 'No cancellation after payment. You can release an unpaid hold. If the store cancels or cannot fulfil your order, we refund the full amount, including the platform fee.';
+export const PAYMENT_EXCEPTIONS = 'We refund duplicate charges in full. After an unpaid hold expires, we can confirm a late payment only if all items are still available and valid for your pickup slot. Otherwise, we refund the full charge.';
+export const MISSED_PICKUP_POLICY = 'Missed pickups are not refunded. The store receives the food price. Report a closed store, wrong or unsafe food within 24 hours. Disputes decided in your favour are refunded in full, including the platform fee.';
 
 export const SETTLEMENT_OUTCOMES = [
   'COLLECTED',
@@ -143,11 +138,6 @@ export const SETTLEMENT_OUTCOMES = [
 ] as const;
 export type SettlementOutcome = (typeof SETTLEMENT_OUTCOMES)[number];
 
-export const NO_SHOW_DEFAULT_OUTCOMES = [
-  'REFUND_CUSTOMER',
-  'KEEP_FOR_MERCHANT',
-] as const;
-export type NoShowDefaultOutcome = (typeof NO_SHOW_DEFAULT_OUTCOMES)[number];
 
 export const DISPUTE_STATUSES = [
   'NONE',
@@ -161,13 +151,13 @@ export const DISPUTE_KINDS = [
   'I_WAS_THERE',
   'STORE_CLOSED',
   'WRONG_FOOD',
+  'UNSAFE_FOOD',
   'OTHER',
 ] as const;
 export type DisputeKind = (typeof DISPUTE_KINDS)[number];
 
 export const DISPUTE_RESOLUTIONS = [
   'REFUND_FULL',
-  'REFUND_FOOD_ONLY',
   'UPHELD',
 ] as const;
 export type DisputeResolution = (typeof DISPUTE_RESOLUTIONS)[number];
@@ -192,9 +182,6 @@ export const MERCHANT_PAYMENT_STATUSES = [
   'DISPUTED',
 ] as const;
 export type MerchantPaymentStatus = (typeof MERCHANT_PAYMENT_STATUSES)[number];
-
-export const OFFLINE_PAYMENT_METHODS = ['UPI', 'CASH', 'CARD_OTHER'] as const;
-export type OfflinePaymentMethod = (typeof OFFLINE_PAYMENT_METHODS)[number];
 
 export const TAX_MODES = [
   'UNCONFIGURED_PENDING_CA_REVIEW',
@@ -256,10 +243,9 @@ export const JOB_TYPES = [
   'RECONCILE_PAYMENT',
   'PICKUP_REMINDER',
   'DETECT_NO_SHOWS',
-  'SELLER_DECISION_REMINDER',
-  'SELLER_DECISION_TIMEOUT',
   'RECONCILE_GATEWAY',
   'PAYOUT_ELIGIBILITY',
+  'CHECK_PUSH_RECEIPTS',
 ] as const;
 export type JobType = (typeof JOB_TYPES)[number];
 

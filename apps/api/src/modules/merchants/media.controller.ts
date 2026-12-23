@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { insertId } from '../../database/identifiers';
 import {
   BadRequestException,
   Body,
@@ -128,10 +128,7 @@ export class MerchantMediaController {
       };
     }
 
-    const mediaId = crypto.randomUUID();
-    const publicUrl = `/api/v1/media/${mediaId}`;
-
-    await this.db.execute(
+    const mediaId = await insertId('media_assets', mediaId => this.db.execute(
       `INSERT INTO media_assets
         (id, merchant_id, purpose, original_filename, mime_type, file_size_bytes, sha256_hex, storage_key, public_url)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -144,10 +141,11 @@ export class MerchantMediaController {
         saved.fileSizeBytes,
         saved.sha256Hex,
         saved.storageKey,
-        publicUrl,
+        `/api/v1/media/${mediaId}`,
       ],
-    );
+    ));
 
+    const publicUrl = `/api/v1/media/${mediaId}`;
     await this.audit.record({
       actorUserId: user.id,
       actorRole: user.role,

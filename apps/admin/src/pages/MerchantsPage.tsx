@@ -1,3 +1,4 @@
+import { TaskPage } from '@dezzlr/shared-ui';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -60,12 +61,7 @@ export interface AdminMerchantItem {
 }
 
 interface WindowNoShowStats {
-  decisionsCount: number;
-  unsoldCount: number;
-  resoldCount: number;
-  defaultRefundCount: number;
-  unsoldRate: number;
-  unsoldRatePercent: number;
+  missedPickups: number;
   disputesOpened: number;
   disputesLost: number;
 }
@@ -276,7 +272,10 @@ export function MerchantsPage({
     try {
       const blob = await fetchProtectedBlob(`/admin/documents/${docId}/file`);
       const url = URL.createObjectURL(blob);
-      window.open(url, '_blank', 'noopener,noreferrer');
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'verification-document';
+      link.click();
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (e) {
       onError(e instanceof ApiError ? e.message : 'Unable to view KYC document');
@@ -288,6 +287,94 @@ export function MerchantsPage({
       });
     }
   };
+
+  if (verifyDialog) {
+    return (
+      <TaskPage>
+        <form
+          noValidate
+          onSubmit={submitVerifyApprove}
+          className="space-y-4"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h1 className="text-base font-extrabold text-[#18221D]">
+                Verify Partner & FSSAI Licence
+              </h1>
+              <p className="text-xs text-stone-600">
+                Approve <strong>{verifyDialog.merchant.businessName}</strong> to publish surplus offers.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => setVerifyDialog(null)}
+              aria-label="Go back"
+              className="rounded-full p-1 text-stone-500 hover:bg-stone-100 disabled:opacity-40"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {verifyErr && (
+            <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800">
+              {verifyErr}
+            </div>
+          )}
+
+          <label className="block text-xs font-bold text-[#18221D]">
+            FSSAI Expiry Date
+            <input
+              type="date"
+              disabled={submitting}
+              value={verifyDialog.fssaiValidUntil}
+              onChange={(e) =>
+                setVerifyDialog({
+                  ...verifyDialog,
+                  fssaiValidUntil: e.target.value,
+                })
+              }
+              className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-xs disabled:opacity-60"
+            />
+          </label>
+
+          <label className="block text-xs font-bold text-[#18221D]">
+            Verification Notes
+            <textarea
+              rows={3}
+              required
+              minLength={3}
+              disabled={submitting}
+              value={verifyDialog.notes}
+              onChange={(e) =>
+                setVerifyDialog({ ...verifyDialog, notes: e.target.value })
+              }
+              className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-xs disabled:opacity-60"
+            />
+          </label>
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => setVerifyDialog(null)}
+              className="rounded-xl border border-[#D8D0C2] px-4 py-2 text-xs font-bold text-stone-700 disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <AsyncButton
+              type="submit"
+              busy={submitting}
+              busyLabel="Verifying..."
+              className="rounded-xl bg-[#0B5D3B] px-5 py-2 text-xs font-bold text-white hover:bg-[#08452B]"
+            >
+              Approve Partner
+            </AsyncButton>
+          </div>
+        </form>
+      </TaskPage>
+    );
+  }
 
   return (
     <div className="space-y-4">
@@ -530,7 +617,7 @@ export function MerchantsPage({
                                   onClick={() => void viewKycDocument(d.id)}
                                   className="rounded-lg bg-white px-2 py-0.5 text-[11px] font-bold text-[#0B5D3B] hover:underline"
                                 >
-                                  View File
+                                  Download file for isolated review
                                 </AsyncButton>
                               )}
                             </div>
@@ -636,22 +723,7 @@ export function MerchantsPage({
                               <div className="font-bold text-stone-700">Last 30 Days</div>
                               <div className="mt-1 space-y-0.5 text-[11px] text-stone-600">
                                 <div>
-                                  Decisions: <strong>{stats.last30Days.decisionsCount}</strong>{' '}
-                                  (Unsold {stats.last30Days.unsoldCount} / Resold{' '}
-                                  {stats.last30Days.resoldCount} / Timeout{' '}
-                                  {stats.last30Days.defaultRefundCount})
-                                </div>
-                                <div>
-                                  Unsold Rate:{' '}
-                                  <strong
-                                    className={
-                                      stats.last30Days.unsoldRatePercent > 70
-                                        ? 'text-red-700'
-                                        : 'text-[#18221D]'
-                                    }
-                                  >
-                                    {stats.last30Days.unsoldRatePercent}%
-                                  </strong>
+                                  Missed pickups · <strong>{stats.last30Days.missedPickups}</strong>
                                 </div>
                                 <div>
                                   Disputes: {stats.last30Days.disputesOpened} opened ·{' '}
@@ -672,14 +744,7 @@ export function MerchantsPage({
                               <div className="font-bold text-stone-700">Last 90 Days</div>
                               <div className="mt-1 space-y-0.5 text-[11px] text-stone-600">
                                 <div>
-                                  Decisions: <strong>{stats.last90Days.decisionsCount}</strong>{' '}
-                                  (Unsold {stats.last90Days.unsoldCount} / Resold{' '}
-                                  {stats.last90Days.resoldCount} / Timeout{' '}
-                                  {stats.last90Days.defaultRefundCount})
-                                </div>
-                                <div>
-                                  Unsold Rate:{' '}
-                                  <strong>{stats.last90Days.unsoldRatePercent}%</strong>
+                                  Missed pickups · <strong>{stats.last90Days.missedPickups}</strong>
                                 </div>
                                 <div>
                                   Disputes: {stats.last90Days.disputesOpened} opened ·{' '}
@@ -699,100 +764,6 @@ export function MerchantsPage({
         </div>
       )}
 
-      {/* Structured Verify Modal with inline error */}
-      {verifyDialog && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          role="dialog"
-          aria-modal="true"
-          onClick={() => {
-            if (!submitting) setVerifyDialog(null);
-          }}
-        >
-          <form
-            noValidate
-            onSubmit={submitVerifyApprove}
-            onClick={(e) => e.stopPropagation()}
-            className="max-h-[90vh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl border border-[#E4DDD0] bg-white p-6 shadow-xl"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2 className="text-base font-extrabold text-[#18221D]">
-                  Verify Partner & FSSAI Licence
-                </h2>
-                <p className="text-xs text-stone-600">
-                  Approve <strong>{verifyDialog.merchant.businessName}</strong> to publish surplus offers.
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={() => setVerifyDialog(null)}
-                aria-label="Close modal"
-                className="rounded-full p-1 text-stone-500 hover:bg-stone-100 disabled:opacity-40"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {verifyErr && (
-              <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800">
-                {verifyErr}
-              </div>
-            )}
-
-            <label className="block text-xs font-bold text-[#18221D]">
-              FSSAI Expiry Date
-              <input
-                type="date"
-                disabled={submitting}
-                value={verifyDialog.fssaiValidUntil}
-                onChange={(e) =>
-                  setVerifyDialog({
-                    ...verifyDialog,
-                    fssaiValidUntil: e.target.value,
-                  })
-                }
-                className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-xs disabled:opacity-60"
-              />
-            </label>
-
-            <label className="block text-xs font-bold text-[#18221D]">
-              Verification Notes
-              <textarea
-                rows={3}
-                required
-                minLength={3}
-                disabled={submitting}
-                value={verifyDialog.notes}
-                onChange={(e) =>
-                  setVerifyDialog({ ...verifyDialog, notes: e.target.value })
-                }
-                className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-xs disabled:opacity-60"
-              />
-            </label>
-
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={() => setVerifyDialog(null)}
-                className="rounded-xl border border-[#D8D0C2] px-4 py-2 text-xs font-bold text-stone-700 disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <AsyncButton
-                type="submit"
-                busy={submitting}
-                busyLabel="Verifying..."
-                className="rounded-xl bg-[#0B5D3B] px-5 py-2 text-xs font-bold text-white hover:bg-[#08452B]"
-              >
-                Approve Partner
-              </AsyncButton>
-            </div>
-          </form>
-        </div>
-      )}
 
       <ActionDialog
         open={Boolean(statusDialog)}

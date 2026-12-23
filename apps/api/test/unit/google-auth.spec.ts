@@ -137,7 +137,7 @@ describe('GoogleTokenVerifier & env Google OAuth config', () => {
         RAZORPAY_KEY_ID: 'rzp_live_1234567890abcdef',
         RAZORPAY_KEY_SECRET: 'live_razorpay_secret_key_value_999',
         RAZORPAY_WEBHOOK_SECRET: 'live_webhook_secret_key_value_999',
-        CORS_ORIGINS: 'https://app.dezzlr.in',
+        CORS_ORIGINS: 'https://dezzlr.com',
         SMS_PROVIDER: 'msg91',
         SMS_AUTH_KEY: 'live_msg91_auth_key_value_1234',
         SMS_TEMPLATE_ID: 'live_msg91_tpl_5678',

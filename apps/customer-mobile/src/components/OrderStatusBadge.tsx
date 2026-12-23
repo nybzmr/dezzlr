@@ -12,7 +12,6 @@ const STATUS_COLORS: Record<string, { bg: string; fg: string }> = {
   CANCELLED: { bg: '#e7e5e4', fg: '#44403c' },
   MERCHANT_CANCELLED: { bg: '#fee2e2', fg: '#991b1b' },
   FOOD_SAFETY_BLOCKED: { bg: '#fee2e2', fg: '#991b1b' },
-  NO_SHOW: { bg: '#ffedd5', fg: '#9a3412' },
   NO_SHOW_FORFEITED: { bg: '#ffe4e6', fg: '#9f1239' },
   REFUND_REQUIRED: { bg: '#e0f2fe', fg: '#075985' },
   REFUNDED: { bg: '#e0f2fe', fg: '#075985' },
@@ -28,13 +27,12 @@ const KNOWN_STATUSES = new Set([
   'CANCELLED',
   'MERCHANT_CANCELLED',
   'FOOD_SAFETY_BLOCKED',
-  'NO_SHOW',
   'NO_SHOW_FORFEITED',
   'REFUND_REQUIRED',
   'REFUNDED',
 ]);
 
-export function getMobileStatusMeta(status: string, locale: SupportedLocale) {
+function getMobileStatusMeta(status: string, locale: SupportedLocale) {
   const label = KNOWN_STATUSES.has(status) ? t(locale, `status_${status}`) : status;
   const palette = STATUS_COLORS[status] ?? { bg: '#f5f5f4', fg: '#292524' };
   return { label, ...palette };

@@ -1,3 +1,4 @@
+import { TaskPage } from '@dezzlr/shared-ui';
 import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
@@ -174,6 +175,128 @@ export function StaffManagementPage({
       });
     }
   };
+
+  if (addModalOpen) {
+    return (
+      <TaskPage>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h1 id="add-staff-modal-title" className="text-base font-extrabold text-[#18221D]">
+              Add Team Member
+            </h1>
+            <p className="mt-0.5 text-xs text-stone-500">
+              Create login access scoped to one counter or all locations.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={adding}
+            onClick={() => setAddModalOpen(false)}
+            aria-label="Go back"
+            className="rounded-lg p-2 text-stone-600 hover:bg-stone-100 hover:text-stone-700 disabled:opacity-40"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {addErr && (
+          <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800">
+            {addErr}
+          </div>
+        )}
+
+        <form onSubmit={handleAddStaff} className="mt-4 space-y-3 text-xs">
+          <label className="block font-bold text-[#18221D]">
+            Full Name
+            <input
+              required
+              disabled={adding}
+              value={staffName}
+              onChange={(e) => setStaffName(e.target.value)}
+              placeholder="e.g. Karthik Verma"
+              className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-sm disabled:opacity-60 sm:text-xs"
+            />
+          </label>
+          <label className="block font-bold text-[#18221D]">
+            Email Address
+            <input
+              type="email"
+              required
+              disabled={adding}
+              value={staffEmail}
+              onChange={(e) => setStaffEmail(e.target.value)}
+              placeholder="staff@bakery.in"
+              className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-sm disabled:opacity-60 sm:text-xs"
+            />
+          </label>
+          <label className="block font-bold text-[#18221D]">
+            Temporary Password
+            <input
+              type="password"
+              required
+              minLength={8}
+              disabled={adding}
+              value={staffPassword}
+              onChange={(e) => setStaffPassword(e.target.value)}
+              placeholder="At least 8 characters"
+              className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-sm disabled:opacity-60 sm:text-xs"
+            />
+          </label>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="block font-bold text-[#18221D]">
+              Role
+              <select
+                disabled={adding}
+                value={staffRole}
+                onChange={(e) =>
+                  setStaffRole(e.target.value as 'COUNTER_STAFF' | 'MANAGER')
+                }
+                className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 font-semibold disabled:opacity-60"
+              >
+                <option value="COUNTER_STAFF">Counter Staff</option>
+                <option value="MANAGER">Manager</option>
+              </select>
+            </label>
+            <label className="block font-bold text-[#18221D]">
+              Assigned Location
+              <select
+                disabled={adding}
+                value={staffLocId}
+                onChange={(e) => setStaffLocId(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 font-semibold disabled:opacity-60"
+              >
+                <option value="">All Store Locations</option>
+                {profile.locations.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              disabled={adding}
+              onClick={() => setAddModalOpen(false)}
+              className="rounded-xl border border-[#D8D0C2] bg-white px-4 py-2 font-bold text-stone-700 hover:bg-stone-50 disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <AsyncButton
+              type="submit"
+              busy={adding}
+              busyLabel="Adding Staff..."
+              className="rounded-xl bg-[#0B5D3B] px-4 py-2 font-bold text-white hover:bg-[#08452B]"
+            >
+              Add Team Member
+            </AsyncButton>
+          </div>
+        </form>
+      </TaskPage>
+    );
+  }
 
   return (
     <div className="space-y-5">
@@ -464,139 +587,6 @@ export function StaffManagementPage({
         )}
       </div>
 
-      {/* Add Staff Modal */}
-      {addModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="add-staff-modal-title"
-          onClick={() => {
-            if (!adding) setAddModalOpen(false);
-          }}
-        >
-          <div
-            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-[#E4DDD0] bg-white p-5 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2 id="add-staff-modal-title" className="text-base font-extrabold text-[#18221D]">
-                  Add Team Member
-                </h2>
-                <p className="mt-0.5 text-xs text-stone-500">
-                  Create login access scoped to one counter or all locations.
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={adding}
-                onClick={() => setAddModalOpen(false)}
-                aria-label="Close modal"
-                className="rounded-lg p-1 text-stone-400 hover:bg-stone-100 hover:text-stone-700 disabled:opacity-40"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {addErr && (
-              <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800">
-                {addErr}
-              </div>
-            )}
-
-            <form onSubmit={handleAddStaff} className="mt-4 space-y-3 text-xs">
-              <label className="block font-bold text-[#18221D]">
-                Full Name
-                <input
-                  required
-                  disabled={adding}
-                  value={staffName}
-                  onChange={(e) => setStaffName(e.target.value)}
-                  placeholder="e.g. Karthik Verma"
-                  className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-sm disabled:opacity-60 sm:text-xs"
-                />
-              </label>
-              <label className="block font-bold text-[#18221D]">
-                Email Address
-                <input
-                  type="email"
-                  required
-                  disabled={adding}
-                  value={staffEmail}
-                  onChange={(e) => setStaffEmail(e.target.value)}
-                  placeholder="staff@bakery.in"
-                  className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-sm disabled:opacity-60 sm:text-xs"
-                />
-              </label>
-              <label className="block font-bold text-[#18221D]">
-                Temporary Password
-                <input
-                  type="password"
-                  required
-                  minLength={8}
-                  disabled={adding}
-                  value={staffPassword}
-                  onChange={(e) => setStaffPassword(e.target.value)}
-                  placeholder="At least 8 characters"
-                  className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-sm disabled:opacity-60 sm:text-xs"
-                />
-              </label>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label className="block font-bold text-[#18221D]">
-                  Role
-                  <select
-                    disabled={adding}
-                    value={staffRole}
-                    onChange={(e) =>
-                      setStaffRole(e.target.value as 'COUNTER_STAFF' | 'MANAGER')
-                    }
-                    className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 font-semibold disabled:opacity-60"
-                  >
-                    <option value="COUNTER_STAFF">Counter Staff</option>
-                    <option value="MANAGER">Manager</option>
-                  </select>
-                </label>
-                <label className="block font-bold text-[#18221D]">
-                  Assigned Location
-                  <select
-                    disabled={adding}
-                    value={staffLocId}
-                    onChange={(e) => setStaffLocId(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 font-semibold disabled:opacity-60"
-                  >
-                    <option value="">All Store Locations</option>
-                    {profile.locations.map((l) => (
-                      <option key={l.id} value={l.id}>
-                        {l.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  disabled={adding}
-                  onClick={() => setAddModalOpen(false)}
-                  className="rounded-xl border border-[#D8D0C2] bg-white px-4 py-2 font-bold text-stone-700 hover:bg-stone-50 disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-                <AsyncButton
-                  type="submit"
-                  busy={adding}
-                  busyLabel="Adding Staff..."
-                  className="rounded-xl bg-[#0B5D3B] px-4 py-2 font-bold text-white hover:bg-[#08452B]"
-                >
-                  Add Team Member
-                </AsyncButton>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
 
       <ConfirmDialog
         open={Boolean(confirmToggle)}

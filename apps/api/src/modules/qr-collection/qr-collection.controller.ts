@@ -1,4 +1,5 @@
-import { Body, Controller, HttpCode, Inject, Post, Req } from '@nestjs/common';
+import { PickupAttempts } from './pickup-attempts';
+import { UseInterceptors, Body, Controller, HttpCode, Inject, Post, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import {
@@ -14,6 +15,7 @@ import { QrCollectionService } from './qr-collection.service';
 @ApiTags('qr-collection')
 @ApiBearerAuth()
 @Roles('MERCHANT_OWNER', 'MERCHANT_STAFF')
+@UseInterceptors(PickupAttempts)
 @Controller('merchant/qr')
 export class QrCollectionController {
   constructor(

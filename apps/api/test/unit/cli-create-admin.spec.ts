@@ -30,13 +30,13 @@ describe('cli-create-admin', () => {
       createMockConnection([]);
 
     const result = await createAdminUser(conn, {
-      email: '  OpsAdmin@Dezzlr.IN ',
+      email: '  OpsAdmin@Dezzlr.COM ',
       password: 'VeryStrongPassword!2026',
       fullName: 'Ops Admin',
       phone: '+919800000099',
     });
 
-    expect(result.email).toBe('opsadmin@dezzlr.in');
+    expect(result.email).toBe('opsadmin@dezzlr.com');
     expect(result.fullName).toBe('Ops Admin');
     expect(result.phone).toBe('+919800000099');
     expect(result.userId).toMatch(
@@ -46,7 +46,7 @@ describe('cli-create-admin', () => {
     expect(beginTransaction).toHaveBeenCalledTimes(1);
     expect(query).toHaveBeenCalledWith(
       'SELECT id FROM users WHERE email = ? LIMIT 1',
-      ['opsadmin@dezzlr.in'],
+      ['opsadmin@dezzlr.com'],
     );
     expect(execute).toHaveBeenCalledTimes(2);
 
@@ -54,7 +54,7 @@ describe('cli-create-admin', () => {
     expect(userSql).toContain('INSERT INTO users');
     expect(userSql).toContain("'ADMIN'");
     expect(userParams[0]).toBe(result.userId);
-    expect(userParams[1]).toBe('opsadmin@dezzlr.in');
+    expect(userParams[1]).toBe('opsadmin@dezzlr.com');
     expect(userParams[2]).toBe('+919800000099');
     expect(userParams[3]).toBeInstanceOf(Date);
     expect(typeof userParams[4]).toBe('string');
@@ -70,7 +70,7 @@ describe('cli-create-admin', () => {
     expect(auditSql).toContain("'ADMIN_BOOTSTRAPPED'");
     expect(auditParams[1]).toBe(result.userId);
     expect(JSON.parse(auditParams[2] as string)).toEqual({
-      email: 'opsadmin@dezzlr.in',
+      email: 'opsadmin@dezzlr.com',
       fullName: 'Ops Admin',
       phone: '+919800000099',
       role: 'ADMIN',
@@ -87,7 +87,7 @@ describe('cli-create-admin', () => {
 
     await expect(
       createAdminUser(conn, {
-        email: 'admin@dezzlr.in',
+        email: 'admin@dezzlr.com',
         password: 'VeryStrongPassword!2026',
         fullName: 'Duplicate Admin',
         phone: '+919800000001',
@@ -104,7 +104,7 @@ describe('cli-create-admin', () => {
 
     await expect(
       createAdminUser(conn, {
-        email: 'admin@dezzlr.in',
+        email: 'admin@dezzlr.com',
         password: 'short-pass',
         fullName: 'Admin',
         phone: '+919800000001',
@@ -118,14 +118,14 @@ describe('cli-create-admin', () => {
   test('parseAdminInputFromEnv reads ADMIN_* variables and works with NODE_ENV=production', () => {
     const parsed = parseAdminInputFromEnv({
       NODE_ENV: 'production',
-      ADMIN_EMAIL: 'prod-admin@dezzlr.in',
+      ADMIN_EMAIL: 'prod-admin@dezzlr.com',
       ADMIN_PASSWORD: 'ProdPassword1234',
       ADMIN_FULL_NAME: 'Production Admin',
       ADMIN_PHONE: '+919811112222',
     });
 
     expect(parsed).toEqual({
-      email: 'prod-admin@dezzlr.in',
+      email: 'prod-admin@dezzlr.com',
       password: 'ProdPassword1234',
       fullName: 'Production Admin',
       phone: '+919811112222',
@@ -133,7 +133,7 @@ describe('cli-create-admin', () => {
 
     const parsedWithoutPhone = parseAdminInputFromEnv({
       NODE_ENV: 'production',
-      ADMIN_EMAIL: 'prod-admin2@dezzlr.in',
+      ADMIN_EMAIL: 'prod-admin2@dezzlr.com',
       ADMIN_PASSWORD: 'ProdPassword1234',
       ADMIN_FULL_NAME: 'Production Admin 2',
     });

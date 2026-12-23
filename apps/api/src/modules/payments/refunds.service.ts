@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { insertId, insertOnce } from '../../database/identifiers';
 import { forwardRef, Inject, Injectable } from '@nestjs/common';
 import { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { OrderStatus, RefundKind, SettlementOutcome } from '@dezzlr/shared';
@@ -12,7 +12,7 @@ import { PayoutsService } from '../payouts/payouts.service';
 import { ReservationsService } from '../reservations/reservations.service';
 import { PAYMENT_GATEWAY, PaymentGateway } from './payment-gateway.interface';
 
-export interface RequestRefundInput {
+interface RequestRefundInput {
   orderId: string;
   kind: RefundKind;
   amountPaise?: number;
@@ -24,7 +24,7 @@ export interface RequestRefundInput {
   keepOrderStatus?: boolean;
 }
 
-export interface RequestedRefundResult {
+interface RequestedRefundResult {
   refundId: string;
   orderId: string;
   paymentAttemptId: string;
@@ -113,6 +113,15 @@ export class RefundsService {
       };
     }
 
+    // FAILED requests can still be retried by AUTO_REFUND. They retain their claim.
+    const [outstanding] = await conn.query<RowDataPacket[]>(
+      "SELECT id FROM refunds WHERE order_id = ? AND status IN ('PENDING', 'FAILED') LIMIT 1 FOR UPDATE",
+      [input.orderId],
+    );
+    if (outstanding.length) {
+      throw Errors.conflict('REFUND_IN_PROGRESS', 'Resolve the outstanding refund before requesting another');
+    }
+
     const attemptAmount = Number(attempt.amount_paise);
     const attemptRefunded = Number(attempt.refunded_paise ?? 0);
     const remainingRefundable = attemptAmount - attemptRefunded;
@@ -158,8 +167,7 @@ export class RefundsService {
       );
     }
 
-    const refundId = crypto.randomUUID();
-    await conn.execute(
+    const refundId = await insertId('refunds', refundId => conn.execute(
       `INSERT INTO refunds
         (id, order_id, payment_attempt_id, amount_paise, kind, reason, idempotency_key, initiated_by_user_id, status)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
@@ -173,7 +181,7 @@ export class RefundsService {
         idempotencyKey,
         input.actor?.id ?? null,
       ],
-    );
+    ));
 
     if (!input.keepOrderStatus) {
       await conn.execute(
@@ -185,11 +193,11 @@ export class RefundsService {
       );
     }
 
-    await conn.execute(
-      `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
+    await insertOnce('background_jobs', 'dedupe_key', rowId => conn.execute(
+      `INSERT INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
        VALUES (?, 'AUTO_REFUND', ?, ?, 'PENDING', NOW(3))`,
       [
-        crypto.randomUUID(),
+        rowId,
         `autorefund:${refundId}`,
         JSON.stringify({
           refundId,
@@ -198,7 +206,7 @@ export class RefundsService {
           reason: input.reason,
         }),
       ],
-    );
+    ));
 
     return {
       refundId,
@@ -210,6 +218,54 @@ export class RefundsService {
       idempotencyKey,
       deduplicated: false,
     };
+  }
+
+  private async submitOrFindRefund(refund: RowDataPacket, gatewayPaymentId: string, refundId: string) {
+    let gatewayRefundId: string;
+    let pending: boolean;
+    const existingGwRefunds = await this.gateway.fetchRefunds(gatewayPaymentId);
+    const reused = existingGwRefunds.find(
+      (r) => r.notes?.ref === refundId && r.status !== 'failed',
+    );
+    if (reused) {
+      if (
+        !reused.id || reused.paymentId !== gatewayPaymentId ||
+        reused.amountPaise !== Number(refund.amount_paise) ||
+        !['pending', 'processed'].includes(reused.status)
+      ) {
+        throw new Error('Gateway refund does not match the requested refund');
+      }
+      gatewayRefundId = reused.id;
+      pending = reused.status === 'pending';
+    } else {
+      if (refund.status === 'PENDING' && refund.gateway_refund_id) {
+        throw new Error('Pending refund not found at gateway');
+      }
+      const gwRefund = await this.gateway.refundPayment({
+        gatewayPaymentId,
+        amountPaise: Number(refund.amount_paise),
+        reason: String(refund.reason),
+        ref: refundId,
+      });
+      gatewayRefundId = gwRefund.gatewayRefundId;
+      pending = gwRefund.status === 'PENDING';
+    }
+    return { gatewayRefundId, pending };
+  }
+
+  async processDuplicateRefund(id: string) {
+    const [row] = await this.db.query<RowDataPacket[]>(
+      "SELECT *, 'Duplicate payment' AS reason FROM duplicate_payment_refunds WHERE id = ?", [id],
+    );
+    if (!row) throw Errors.notFound('REFUND_NOT_FOUND', 'Duplicate payment refund not found');
+    if (row.status === 'PROCESSED') return { status: 'PROCESSED' };
+    const { gatewayRefundId, pending } = await this.submitOrFindRefund(row, String(row.gateway_payment_id), id);
+    const status = pending ? 'PENDING' : 'PROCESSED';
+    await this.db.execute(
+      `UPDATE duplicate_payment_refunds SET gateway_refund_id = ?, status = ?
+       WHERE id = ? AND status <> 'PROCESSED'`, [gatewayRefundId, status, id],
+    );
+    return { status };
   }
 
   async processRefund(refundId: string) {
@@ -250,21 +306,16 @@ export class RefundsService {
     }
 
     let gatewayRefundId: string;
+    let pending: boolean;
     try {
-      const existingGwRefunds = await this.gateway.fetchRefunds(gatewayPaymentId);
-      const reused = existingGwRefunds.find(
-        (r) => r.notes?.ref === refundId && r.status !== 'failed',
-      );
-      if (reused) {
-        gatewayRefundId = reused.id;
-      } else {
-        const gwRefund = await this.gateway.refundPayment({
-          gatewayPaymentId,
-          amountPaise: Number(refund.amount_paise),
-          reason: String(refund.reason),
-          ref: refundId,
-        });
-        gatewayRefundId = gwRefund.gatewayRefundId;
+      ({ gatewayRefundId, pending } = await this.submitOrFindRefund(refund, gatewayPaymentId, refundId));
+      if (pending) {
+        await this.db.execute(
+          `UPDATE refunds SET gateway_refund_id = ?, status = 'PENDING'
+           WHERE id = ? AND status <> 'PROCESSED'`,
+          [gatewayRefundId, refundId],
+        );
+        return { refundId, orderId: String(refund.order_id), status: 'PENDING', gatewayRefundId };
       }
     } catch (err) {
       const message = (err instanceof Error ? err.message : String(err)).slice(
@@ -445,11 +496,11 @@ export class RefundsService {
         ? 'ADMIN'
         : 'SYSTEM';
 
-    await conn.execute(
+    await insertId('order_events', rowId => conn.execute(
       `INSERT INTO order_events (id, order_id, from_status, to_status, actor_type, actor_id, reason, metadata_json)
        VALUES (?, ?, ?, 'REFUNDED', ?, ?, ?, ?)`,
       [
-        crypto.randomUUID(),
+        rowId,
         orderId,
         previousOrderStatus,
         eventActorRole,
@@ -466,7 +517,11 @@ export class RefundsService {
           settlementOutcome,
         }),
       ],
-    );
+    ));
+
+    if (order.safety_cancelled_at && newOrderRefunded < amountCharged) {
+      await this.requestRefundInTx(conn,{orderId,kind:'FULL',reason:'Food safety recall balance'});
+    }
 
     const amountDisplay = formatRupees(refundAmount);
     const orderNumber = String(order.order_number);
@@ -633,11 +688,11 @@ export class RefundsService {
          WHERE dedupe_key = ? AND status NOT IN ('PENDING', 'PROCESSING')`,
         [`autorefund:${refundId}`],
       );
-      await conn.execute(
-        `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
+      await insertOnce('background_jobs', 'dedupe_key', rowId => conn.execute(
+        `INSERT INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
          VALUES (?, 'AUTO_REFUND', ?, ?, 'PENDING', DATE_ADD(NOW(3), INTERVAL 1 MINUTE))`,
         [
-          crypto.randomUUID(),
+          rowId,
           `autorefund:${refundId}`,
           JSON.stringify({
             refundId,
@@ -646,7 +701,7 @@ export class RefundsService {
             reason: String(lockedRefund.reason),
           }),
         ],
-      );
+      ));
     }
   }
 
@@ -657,7 +712,7 @@ export class RefundsService {
   ) {
     const req = await this.db.withTransaction(async (conn) => {
       const [orderRows] = await conn.query<RowDataPacket[]>(
-        'SELECT status FROM orders WHERE id = ? FOR UPDATE',
+        'SELECT status, dispute_status, no_show_at FROM orders WHERE id = ? FOR UPDATE',
         [orderId],
       );
       const order = orderRows[0];
@@ -666,6 +721,13 @@ export class RefundsService {
       }
 
       const status = String(order.status);
+      if (order.dispute_status === 'OPEN' || order.dispute_status === 'RESOLVED_MERCHANT' ||
+          (order.no_show_at && order.dispute_status !== 'RESOLVED_CUSTOMER')) {
+        throw Errors.conflict('DISPUTE_REQUIRED', 'Use dispute review to resolve contested pickups');
+      }
+      if (order.dispute_status === 'RESOLVED_CUSTOMER' && input.kind !== 'FULL') {
+        throw Errors.conflict('FULL_REFUND_REQUIRED', 'Customer resolutions include the platform fee');
+      }
       if (
         status === 'FEE_PENDING' ||
         status === 'RESERVED' ||

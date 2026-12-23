@@ -19,8 +19,9 @@ import {
   StoredUserProfile,
 } from '../lib/api';
 
-export interface CartItem {
+interface CartItem {
   listingId: string;
+  feeRule: PublicConfigResponse['feeRule'];
   title: string;
   imageUrl: string;
   dietaryType?: DietaryType | string;
@@ -35,14 +36,15 @@ export interface CartItem {
   quantity: number;
 }
 
-export interface CartState {
+interface CartState {
   locationId: string;
   locationName: string;
   businessName: string;
   items: CartItem[];
+  feeRule: PublicConfigResponse['feeRule'];
 }
 
-export interface ActiveLocation {
+interface ActiveLocation {
   id: string;
   labelEn: string;
   labelHi: string;
@@ -68,6 +70,7 @@ interface AuthCartContextValue {
     preferredLat?: number | null;
     preferredLng?: number | null;
     notificationsEnabled?: boolean;
+    noticeVersion?: string;
   }) => Promise<StoredUserProfile | null>;
   locale: SupportedLocale;
   setLocale: (l: SupportedLocale) => void;
@@ -308,6 +311,7 @@ export function AuthCartProvider({ children }: { children: React.ReactNode }) {
     preferredLat?: number | null;
     preferredLng?: number | null;
     notificationsEnabled?: boolean;
+    noticeVersion?: string;
   }): Promise<StoredUserProfile | null> => {
     const updated = await apiFetch<StoredUserProfile>('/auth/me', {
       method: 'PATCH',
@@ -372,6 +376,7 @@ export function AuthCartProvider({ children }: { children: React.ReactNode }) {
   ) => {
     setCart({
       ...store,
+      feeRule: item.feeRule,
       items: [{ ...item, quantity: Math.min(qty, item.maxPerOrder, item.availableQty) }],
     });
   };
@@ -394,13 +399,15 @@ export function AuthCartProvider({ children }: { children: React.ReactNode }) {
       const nextQty = Math.min(maxCap, existing.quantity + qty);
       setCart({
         ...cart,
+        feeRule: item.feeRule,
         items: cart.items.map((i) =>
-          i.listingId === item.listingId ? { ...i, quantity: nextQty } : i,
+          i.listingId === item.listingId ? { ...item, quantity: nextQty } : i,
         ),
       });
     } else {
       setCart({
         ...cart,
+        feeRule: item.feeRule,
         items: [...cart.items, { ...item, quantity: Math.min(maxCap, qty) }],
       });
     }

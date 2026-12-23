@@ -2,9 +2,7 @@ import { useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Image,
   Linking,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -18,52 +16,22 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import {
   calculateOrderTotals,
-  DEFAULT_RESERVATION_FEE_CONFIG,
-  DietaryType,
+  ProductDetailPayload,
   formatAllergenLabel,
   formatInr,
   formatIstDateTime,
   LISTING_TYPE_LABELS,
   ListingType,
 } from '@dezzlr/shared';
+import { ShopImage } from '../../src/components/ShopImage';
+import { PricingBreakdownCard } from '../../src/components/PricingBreakdownCard';
 import { DietaryBadge } from '../../src/components/DietaryBadge';
 import { PhoneVerificationGate } from '../../src/components/PhoneVerificationGate';
 import { PickupSlotBanner } from '../../src/components/PickupSlotBanner';
 import { PolicyNotice } from '../../src/components/PolicyNotice';
 import { useMobile } from '../../src/context/MobileContext';
 import { t } from '../../src/i18n/translations';
-import { ASSET_BASE_URL, MobileApiError, mobileFetch } from '../../src/lib/api';
-
-interface ListingDetail {
-  id: string;
-  locationId: string;
-  businessName: string;
-  locationName: string;
-  addressLine1: string;
-  neighborhood: string;
-  city: string;
-  lat: number;
-  lng: number;
-  fssaiLicenseNo: string | null;
-  title: string;
-  description: string;
-  listingType: ListingType;
-  dietaryType?: DietaryType;
-  portionLabel?: string | null;
-  imageUrl: string;
-  originalPricePaise: number;
-  discountedPricePaise: number;
-  availableQty: number;
-  maxPerOrder: number;
-  pickupStart: string;
-  pickupEnd: string;
-  preparedAt: string;
-  bestBefore: string;
-  allergens: string[];
-  dietaryTags: string[];
-  storageInstructions: string;
-  collectionInstructions: string;
-}
+import { MobileApiError, mobileFetch } from '../../src/lib/api';
 
 export default function ListingDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -82,10 +50,10 @@ export default function ListingDetailScreen() {
   const [qty, setQty] = useState(1);
   const [phoneGateOpen, setPhoneGateOpen] = useState(false);
 
-  const { data: item, isLoading } = useQuery({
-    queryKey: ['listing-detail', id],
+  const { data: item, isLoading, refetch } = useQuery({
+    queryKey: ['listing-detail', id, locality.lat, locality.lng],
     queryFn: () =>
-      mobileFetch<ListingDetail>(
+      mobileFetch<ProductDetailPayload>(
         `/discovery/listings/${id}?lat=${locality.lat}&lng=${locality.lng}`,
         { auth: false },
       ),
@@ -105,37 +73,68 @@ export default function ListingDetailScreen() {
       router.replace(`/orders/${created.id}`);
     },
     onError: (err) => {
-      if (err instanceof MobileApiError && err.code === 'PHONE_VERIFICATION_REQUIRED') {
+      if (err instanceof MobileApiError && err.code === 'PHONE_NOT_VERIFIED') {
         setPhoneGateOpen(true);
         return;
       }
+      void refetch();
       Alert.alert(
-        'Cannot Reserve',
+        locale === 'hi' ? 'आरक्षण नहीं हो पाया' : 'Cannot reserve',
         err instanceof MobileApiError ? err.message : 'Unable to lock reservation hold.',
       );
     },
   });
 
-  if (isLoading || !item) {
+  const hi = locale === 'hi';
+  if (!item) {
     return (
       <SafeAreaView style={styles.safe}>
-        <Stack.Screen options={{ title: 'Listing' }} />
-        <ActivityIndicator color="#0B5D3B" style={{ marginTop: 40 }} />
+        <Stack.Screen options={{ title: hi ? 'आइटम' : 'Listing' }} />
+        {isLoading ? <ActivityIndicator color="#0B5D3B" style={{ marginTop: 40 }} /> : (
+          <View style={styles.card}>
+            <Text>{hi ? 'आइटम नहीं मिला या कनेक्शन टूट गया।' : 'Item unavailable or connection lost.'}</Text>
+            <Pressable accessibilityRole="button" onPress={() => void refetch()} style={styles.ctaBtn}>
+              <Text style={styles.ctaBtnText}>{t(locale, 'retry')}</Text>
+            </Pressable>
+            <Pressable onPress={() => router.replace('/(tabs)')}>
+              <Text style={styles.storeName}>{hi ? 'दुकानें देखें' : 'Browse shops'}</Text>
+            </Pressable>
+          </View>
+        )}
       </SafeAreaView>
     );
   }
 
-  const feeRule = publicConfig?.feeRule ?? DEFAULT_RESERVATION_FEE_CONFIG;
+  const feeRule = item.feeRule;
   const foodSubtotalPaise = item.discountedPricePaise * qty;
   const totals = calculateOrderTotals(foodSubtotalPaise, feeRule);
-  const imgSrc = item.imageUrl.startsWith('/assets/')
-    ? `${ASSET_BASE_URL}${item.imageUrl}`
-    : item.imageUrl;
+  const available = item.status === 'ACTIVE' && item.availableQty > 0 &&
+    Date.parse(item.pickupEnd) > Date.now() && Date.parse(item.bestBefore) > Date.now();
   const maxSelectable = Math.max(1, Math.min(item.maxPerOrder, item.availableQty));
   const bellActive = isFavorited(item.locationId);
 
+  if (phoneGateOpen) {
+    return (
+      <SafeAreaView style={styles.safe} edges={['bottom']}>
+        <Stack.Screen options={{ title: hi ? 'मोबाइल सत्यापन' : 'Verify mobile' }} />
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16 }}>
+          <PhoneVerificationGate
+            initialPhone={session?.user.phone}
+            locale={locale}
+            onCancel={() => setPhoneGateOpen(false)}
+            onVerified={async () => {
+              await refreshProfile();
+              setPhoneGateOpen(false);
+              reserveMutation.mutate();
+            }}
+          />
+        </ScrollView>
+      </SafeAreaView>
+    );
+  }
+
   const openDirections = () => {
-    const url = `https://www.google.com/maps/search/?api=1&query=${item.lat},${item.lng}`;
+    const url = `https://www.google.com/maps/search/?api=1&query=${item.location.lat},${item.location.lng}`;
     void Linking.openURL(url);
   };
 
@@ -143,7 +142,7 @@ export default function ListingDetailScreen() {
     <SafeAreaView style={styles.safe} edges={['bottom']}>
       <Stack.Screen
         options={{
-          title: item.businessName,
+          title: item.merchant.businessName,
           headerStyle: { backgroundColor: '#F6F1E7' },
           headerTintColor: '#18221D',
           headerRight: () => (
@@ -177,12 +176,12 @@ export default function ListingDetailScreen() {
           alignSelf: 'center',
         }}
       >
-        <Image source={{ uri: imgSrc }} style={styles.heroImg} />
+        <ShopImage path={item.imageUrl} style={styles.heroImg} />
 
         {/* Store Header + Dietary Identity */}
         <View style={styles.card}>
           <View style={styles.topMetaRow}>
-            <Text style={styles.storeName}>{item.businessName}</Text>
+            <Text style={styles.storeName}>{item.merchant.businessName}</Text>
             <DietaryBadge
               dietaryType={item.dietaryType}
               allergens={item.allergens}
@@ -191,11 +190,11 @@ export default function ListingDetailScreen() {
             />
           </View>
           <Text style={styles.addressLine}>
-            {item.locationName} · {item.neighborhood}, {item.city}
+            {item.location.name} · {item.location.neighborhood}, {item.location.city}
           </Text>
-          {item.fssaiLicenseNo ? (
+          {item.merchant.fssaiLicenseNo ? (
             <Text style={styles.fssaiText}>
-              FSSAI Lic. No. {item.fssaiLicenseNo}
+              FSSAI Lic. No. {item.merchant.fssaiLicenseNo}
             </Text>
           ) : null}
         </View>
@@ -204,7 +203,7 @@ export default function ListingDetailScreen() {
         <View style={styles.greenHighlight}>
           <View style={{ flex: 1 }}>
             <Text style={styles.highlightType}>
-              {LISTING_TYPE_LABELS[item.listingType] ?? item.listingType}
+              {LISTING_TYPE_LABELS[item.listingType as ListingType] ?? item.listingType}
             </Text>
             <Text style={styles.highlightTitle}>{item.title}</Text>
             {item.portionLabel ? (
@@ -212,11 +211,13 @@ export default function ListingDetailScreen() {
             ) : null}
           </View>
           <View style={{ alignItems: 'flex-end', gap: 4 }}>
-            <View style={styles.leftPill}>
-              <Text style={styles.leftPillText}>
-                {item.availableQty} {t(locale, 'leftLabel')}
-              </Text>
-            </View>
+            {available && (
+              <View style={styles.leftPill}>
+                <Text style={styles.leftPillText}>
+                  {item.availableQty} {t(locale, 'leftLabel')}
+                </Text>
+              </View>
+            )}
             <Text style={styles.bigPrice}>
               {formatInr(
                 calculateOrderTotals(item.discountedPricePaise, feeRule)
@@ -240,11 +241,11 @@ export default function ListingDetailScreen() {
         {/* Location & Directions */}
         <View style={styles.cardRow}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.sectionLabel}>Pickup counter</Text>
-            <Text style={styles.bodyText}>{item.addressLine1}</Text>
+            <Text style={styles.sectionLabel}>{hi ? 'पिकअप काउंटर' : 'Pickup counter'}</Text>
+            <Text style={styles.bodyText}>{item.location.addressLine1}</Text>
           </View>
           <Pressable onPress={openDirections} style={styles.directionsBtn}>
-            <Text style={styles.directionsBtnText}>Directions</Text>
+            <Text style={styles.directionsBtnText}>{hi ? 'रास्ता देखें' : 'Directions'}</Text>
           </Pressable>
         </View>
 
@@ -280,9 +281,12 @@ export default function ListingDetailScreen() {
         {/* Quantity + Pricing */}
         <View style={styles.card}>
           <View style={styles.qtyRow}>
-            <Text style={styles.sectionLabel}>Quantity</Text>
+            <Text style={styles.sectionLabel}>{hi ? 'मात्रा' : 'Quantity'}</Text>
             <View style={styles.stepper}>
               <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={hi ? "मात्रा घटाएँ" : "Decrease quantity"}
+                disabled={reserveMutation.isPending || qty <= 1}
                 onPress={() => setQty((q) => Math.max(1, q - 1))}
                 style={styles.stepBtn}
               >
@@ -290,6 +294,9 @@ export default function ListingDetailScreen() {
               </Pressable>
               <Text style={styles.qtyVal}>{qty}</Text>
               <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={hi ? "मात्रा बढ़ाएँ" : "Increase quantity"}
+                disabled={reserveMutation.isPending || qty >= maxSelectable}
                 onPress={() => setQty((q) => Math.min(maxSelectable, q + 1))}
                 style={styles.stepBtn}
               >
@@ -298,6 +305,7 @@ export default function ListingDetailScreen() {
             </View>
           </View>
 
+          <PricingBreakdownCard {...totals} locale={locale} />
           <Text style={styles.bodyText}>{t(locale, 'prepaidOnlineSummary')}</Text>
 
           <PolicyNotice locale={locale} publicConfig={publicConfig} />
@@ -315,41 +323,22 @@ export default function ListingDetailScreen() {
               }
               reserveMutation.mutate();
             }}
-            disabled={reserveMutation.isPending || item.availableQty < 1}
+            disabled={reserveMutation.isPending || !available || qty > maxSelectable}
             style={styles.ctaBtn}
           >
             <Text style={styles.ctaBtnText}>
-              {reserveMutation.isPending
+              {!available ? (hi ? 'अभी उपलब्ध नहीं है' : 'Currently unavailable')
+                : qty > maxSelectable ? (hi ? 'मात्रा कम करें' : 'Reduce quantity')
+                : reserveMutation.isPending
                 ? t(locale, 'lockingInventory')
                 : session
                   ? `${t(locale, 'reserveNow')} · ${formatInr(totals.totalPayablePaise)}`
-                  : 'Sign In to Reserve'}
+                  : hi ? 'आरक्षण के लिए साइन इन करें' : 'Sign In to Reserve'}
             </Text>
           </Pressable>
         </View>
       </View>
 
-      <Modal
-        visible={phoneGateOpen}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setPhoneGateOpen(false)}
-      >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalSheet}>
-            <PhoneVerificationGate
-              initialPhone={session?.user.phone}
-              locale={locale}
-              onCancel={() => setPhoneGateOpen(false)}
-              onVerified={async () => {
-                await refreshProfile();
-                setPhoneGateOpen(false);
-                reserveMutation.mutate();
-              }}
-            />
-          </View>
-        </View>
-      </Modal>
     </SafeAreaView>
   );
 }
@@ -439,6 +428,4 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   ctaBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '900' },
-  modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 16 },
-  modalSheet: { backgroundColor: '#FFFFFF', borderRadius: 20, padding: 16 },
 });

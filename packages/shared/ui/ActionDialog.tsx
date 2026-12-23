@@ -1,9 +1,10 @@
+import { useDialogFocus } from './useDialogFocus';
 import { useEffect, useId, useState } from 'react';
 
 export interface ActionDialogProps {
   open: boolean;
   title: string;
-  message?: string;
+  message?: React.ReactNode;
   error?: string;
   inputLabel: string;
   inputPlaceholder?: string;
@@ -44,6 +45,7 @@ export function ActionDialog({
   onCancel,
 }: ActionDialogProps) {
   const titleId = useId();
+  const dialog = useDialogFocus<HTMLFormElement>(open);
   const inputId = useId();
   const [value, setValue] = useState(initialValue);
   const [validationError, setValidationError] = useState('');
@@ -93,11 +95,13 @@ export function ActionDialog({
       }}
     >
       <form
+        ref={dialog}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         onSubmit={handleSubmit}
-        className="w-full max-w-md rounded-2xl border border-[#E6DFD1] bg-[#FCF9F3] p-5 shadow-xl"
+        className="max-h-[90dvh] w-full overflow-y-auto max-w-md rounded-2xl border border-[#E6DFD1] bg-[#FCF9F3] p-5 shadow-xl"
         onClick={(event) => event.stopPropagation()}
       >
         <h2 id={titleId} className="text-base font-extrabold text-[#18231D]">

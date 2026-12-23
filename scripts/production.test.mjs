@@ -1,0 +1,178 @@
+import { query as watchQuery, summarize } from '../deploy/watch.mjs';
+import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import test from 'node:test';
+import { validateEnvObject } from '../apps/api/dist/config/env.js';
+
+const project = 'dezzlr-test-' + randomBytes(8).toString('hex');
+const env = { PATH: process.env.PATH, HOME: process.env.HOME,
+  SMS_ALERT_WEBHOOK_URL: 'https://alerts.example.invalid/sms',
+  CUSTOMER_DOMAIN: 'shop.localhost', MERCHANT_DOMAIN: 'merchant.localhost',
+  ADMIN_DOMAIN: 'admin.localhost', API_DOMAIN: 'api.localhost',
+  CORS_ORIGINS: 'https://shop.localhost,https://merchant.localhost,https://admin.localhost',
+  PAYOUT_DATA_KEY: randomBytes(32).toString('base64'),
+};
+for (const key of [
+  'MYSQL_ROOT_PASSWORD', 'DB_PASSWORD', 'JWT_ACCESS_SECRET', 'JWT_REFRESH_SECRET',
+  'QR_SIGNING_SECRET', 'DOCUMENT_SIGNING_SECRET', 'CHECKOUT_TOKEN_SECRET',
+  'RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET',
+  'SMS_AUTH_KEY', 'SMS_TEMPLATE_ID', 'SMS_SENDER_ID', 'OTP_HMAC_SECRET', 'METRICS_TOKEN',
+]) env[key] = randomBytes(32).toString('hex');
+
+function compose(...args) {
+  const result = spawnSync('docker', ['compose', '--env-file', '/dev/null',
+    '-p', project, '-f', 'docker-compose.yml',
+    ...(args[0] === 'config' ? [] : ['-f', 'deploy/test-compose.yml']), ...args], { env, encoding: 'utf8' });
+  if (result.error) throw result.error;
+  assert.equal(result.status, 0, result.stderr.slice(-1500));
+  return result.stdout;
+}
+const { services } = JSON.parse(compose('config', '--format', 'json'));
+
+test('API runner installs only production dependencies', () => {
+  const dockerfile = readFileSync('apps/api/Dockerfile', 'utf8');
+  const runner = dockerfile.split(' AS runner')[1];
+  assert.match(runner, /RUN npm ci --omit=dev --omit=optional/);
+  assert.doesNotMatch(runner, /COPY .*--from=builder .*node_modules/);
+});
+
+test('Compose passes production validation and forwards optional keys', () => {
+  const config = validateEnvObject(services.api.environment);
+  assert.equal(config.EMAIL_PROVIDER, "disabled");
+  assert.equal(config.SMS_PROVIDER, "msg91");
+  for (const key of ['OTP_HMAC_SECRET', 'METRICS_TOKEN', 'SMS_ALERT_WEBHOOK_URL']) assert.equal(config[key], env[key]);
+});
+
+test('local defaults and explicit managed connection settings reach the API', () => {
+  assert.equal(services.api.environment.DB_HOST, 'mysql');
+  const override = { DB_HOST: 'managed.example.invalid', DB_PORT: '3308', DB_SSL_MODE: 'required' };
+  Object.assign(env, override);
+  try {
+    const remote = JSON.parse(compose('config', '--format', 'json')).services.api.environment;
+    for (const [key, value] of Object.entries(override)) assert.equal(remote[key], value);
+  } finally {
+    for (const key of Object.keys(override)) delete env[key];
+  }
+});
+
+test('missing production credentials prevent startup', () => {
+  for (const key of ['CHECKOUT_TOKEN_SECRET', 'PAYOUT_DATA_KEY', 'SMS_AUTH_KEY',
+    'SMS_TEMPLATE_ID', 'SMS_SENDER_ID']) {
+    const value = env[key];
+    env[key] = '';
+    assert.throws(() => compose('config', '--quiet'), new RegExp(key));
+    env[key] = value;
+  }
+});
+
+test('separate named volumes cover both storage paths', () => {
+  const mounts = services.api.volumes.filter(v => v.type === 'volume');
+  const paths = ['/var/dezzlr/private-uploads', '/var/dezzlr/public-media'];
+  assert.equal(services.api.environment.PRIVATE_UPLOAD_DIR, paths[0]);
+  assert.deepEqual(paths.map(p => mounts.find(v => v.target === p)?.source),
+    ['dezzlr_private_uploads', 'dezzlr_public_media']);
+});
+
+test('HTTPS gateway is the only published service', () => {
+  assert.deepEqual(Object.keys(services).filter(k => services[k].ports), ['web']);
+  for (const key of ['CUSTOMER_DOMAIN', 'MERCHANT_DOMAIN', 'ADMIN_DOMAIN', 'API_DOMAIN'])
+    assert.equal(services.web.environment[key], env[key]);
+});
+
+if (process.argv.includes('--boot')) {
+  test('clean boot, storage persistence and HTTPS routes after API replacement', () => {
+    const exec = (...args) => compose('exec', '-T', 'api', ...args);
+    assert.ok(Object.values(services).every(s => !s.container_name));
+    try {
+      compose('up', '--build', '--wait', '--wait-timeout', '120');
+      assert.equal(exec('id', '-un').trim(), 'node');
+      exec('node', '-e', `
+        const assert = require('node:assert/strict');
+        const fromApi = require('node:module').createRequire('/app/apps/api/package.json');
+        for (const name of ['jest', 'typescript', '@nestjs/cli', 'tsx']) {
+          assert.throws(() => fromApi.resolve(name), { code: 'MODULE_NOT_FOUND' }, name + ' leaked into the runner');
+        }
+        fetch('http://localhost:3001/health').then(async response => {
+          assert.equal(response.status, 200);
+          assert.equal((await response.json()).status, 'ok');
+        });
+      `);
+      exec('sh', '-ec', 'echo private > "$PRIVATE_UPLOAD_DIR/probe"; echo public > "$PRIVATE_UPLOAD_DIR/../public-media/probe"');
+      compose('up', '--wait', '--wait-timeout', '90', '--force-recreate', '--no-deps', 'api');
+      assert.equal(exec('sh', '-ec', 'cat "$PRIVATE_UPLOAD_DIR/probe" "$PRIVATE_UPLOAD_DIR/../public-media/probe"'), 'private\npublic\n');
+      exec('node', '-e', `fetch("http://localhost:3001/ready", {
+        headers: {"X-Metrics-Token": process.env.METRICS_TOKEN}
+      }).then(async r => {if ((await r.json()).database !== 'connected') process.exit(1)})`);
+      exec('sh', '-ec', `ADMIN_EMAIL=bootstrap@example.invalid ADMIN_FULL_NAME=Test ADMIN_PASSWORD=$(node -p "require('crypto').randomBytes(32).toString('hex')") node apps/api/dist/database/cli-create-admin.js`);
+      const ca = compose('exec', '-T', 'web', 'cat', '/data/caddy/pki/authorities/local/root.crt');
+      exec('node', '-e', readFileSync('deploy/check-https.cjs', 'utf8'), '--', ca);
+
+      const recovery = (...args) => {
+        const result = spawnSync('bash', ['deploy/recovery.sh', ...args], {
+          env: { ...env, COMPOSE_PROJECT_NAME: project, COMPOSE_ENV_FILES: '/dev/null',
+            COMPOSE_FILE: 'docker-compose.yml:deploy/test-compose.yml',
+            RESTIC_PASSWORD: env.METRICS_TOKEN, RESTIC_REPOSITORY: '/repo' },
+          timeout: 120000, maxBuffer: 16 * 1024 * 1024,
+        });
+        assert.equal(result.status, 0, result.stderr.toString().slice(-1000));
+        return result.stdout;
+      };
+      const probe = spawnSync(process.execPath, ['deploy/watch.mjs', 'check'], {
+        env: { ...env, COMPOSE_PROJECT_NAME: project, COMPOSE_ENV_FILES: '/dev/null',
+          COMPOSE_FILE: 'docker-compose.yml:deploy/test-compose.yml' }, encoding: 'utf8',
+      });
+      assert.equal(probe.status, 0, probe.stdout + probe.stderr);
+      recovery('init');
+      recovery('backup');
+      const started = exec('cat', '/proc/1/stat').split(' ')[21];
+      const apiId = compose('ps', '-q', 'api');
+      recovery('hourly');
+      assert.equal(compose('ps', '-q', 'api'), apiId);
+      assert.equal(exec('cat', '/proc/1/stat').split(' ')[21], started);
+      const sql = command => compose('exec', '-T', 'mysql', 'sh', '-ec',
+        'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" "$MYSQL_DATABASE" -Nse "$1"', 'sh', command);
+      // Run the actual monitor query on MySQL, including a retryable signed
+      // decline, a failed signature and a replay. Only one should count.
+      sql(`INSERT INTO payment_webhook_events
+          (id,provider,provider_event_id,event_type,signature_valid,processing_status,payload_json)
+        VALUES (UUID(),'RAZORPAY','decline','payment.failed',1,'PROCESSED',JSON_OBJECT()),
+               (UUID(),'RAZORPAY','invalid','payment.failed',0,'FAILED',JSON_OBJECT()),
+               (UUID(),'RAZORPAY','duplicate','payment.failed',1,'DUPLICATE_IGNORED',JSON_OBJECT())`);
+      assert.equal(summarize(sql('SET @since=UTC_TIMESTAMP()-INTERVAL 10 MINUTE; '+watchQuery).toString(),'').payments,1);
+      sql('CREATE TABLE replay_probe (id INT PRIMARY KEY); INSERT INTO replay_probe VALUES (42)');
+      recovery('binlog');
+      recovery('verify');
+      const source = recovery('extract', 'latest', 'source').toString();
+      const server = recovery('extract', 'latest', 'server').toString().split('\t')[0];
+      assert.match(server, /^[0-9a-f-]{36}$/);
+      assert.ok(source.includes(server));
+      const [, file, position] = source.match(/SOURCE_LOG_FILE='(binlog\.\d+)', SOURCE_LOG_POS=(\d+)/);
+      const bytes = recovery('extract', 'latest', file);
+      assert.equal(bytes.subarray(0, 4).toString('hex'), 'fe62696e');
+      compose('down', '--volumes');
+      compose('up', '--wait', 'mysql');
+      recovery('restore', 'latest');
+      assert.equal(sql("SHOW TABLES LIKE 'replay_probe'"), '');
+      if (process.argv.includes('--replay')) {
+        const decoded = spawnSync('mysqlbinlog', ['--no-defaults', '--start-position=' + position, '-'], { input: bytes });
+        assert.equal(decoded.status, 0, decoded.stderr.toString());
+        const replay = spawnSync('docker', ['compose', '--env-file', '/dev/null', '-p', project,
+          '-f', 'docker-compose.yml', '-f', 'deploy/test-compose.yml', 'exec', '-T', 'mysql',
+          'sh', '-ec', 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root --binary-mode'], { env, input: decoded.stdout });
+        assert.equal(replay.status, 0, replay.stderr.toString());
+        assert.equal(sql('SELECT id FROM replay_probe').trim(), '42');
+        console.log('Replayed post-dump row 42 from encrypted binary log');
+      }
+      compose('up', '--wait', 'api');
+      assert.equal(exec('sh', '-ec', 'cat "$PRIVATE_UPLOAD_DIR/probe" "$PRIVATE_UPLOAD_DIR/../public-media/probe"'), 'private\npublic\n');
+      assert.equal(compose('exec', '-T', 'mysql', 'sh', '-ec',
+        'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" "$MYSQL_DATABASE" -Nse "SELECT COUNT(*) FROM users"').trim(), '2');
+      console.log('Restored both users and both upload probes into fresh volumes');
+    } finally {
+      spawnSync('docker', ['volume', 'rm', project + '-repo'], { env });
+      compose('down', '--volumes', '--rmi', 'local');
+    }
+  });
+}

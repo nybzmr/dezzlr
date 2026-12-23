@@ -1,14 +1,27 @@
+import { ReservationsService } from '../../src/modules/reservations/reservations.service';
+import { PaymentsService } from '../../src/modules/payments/payments.service';
+import { METHOD_METADATA } from '@nestjs/common/constants';
+import { ModulesContainer, Reflector } from '@nestjs/core';
+import { ExecutionContextHost } from '@nestjs/core/helpers/execution-context-host';
+import { JwtAuthGuard } from '../../src/modules/auth/auth.guard';
+import { PUBLIC_KEY, ROLES_KEY } from '../../src/modules/auth/auth.decorators';
+import { NotificationsService } from '../../src/modules/notifications/notifications.service';
+import { Msg91Provider } from '../../src/common/sms/msg91-sms.provider';
+import { ObservabilityService } from '../../src/modules/observability/observability.service';
+import { QrCollectionService } from '../../src/modules/qr-collection/qr-collection.service';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { INestApplication } from '@nestjs/common';
+import { INestApplication, Type } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import mysql from 'mysql2/promise';
 import request from 'supertest';
 import { configureApp } from '../../src/app.bootstrap';
 import { AppModule } from '../../src/app.module';
 import {
+  decryptField,
+  encryptField,
   hashPassword,
   hashPhoneOtp,
   hmacSha256Hex,
@@ -16,7 +29,7 @@ import {
 } from '../../src/common/crypto';
 import { SMS_PROVIDER, SmsProvider } from '../../src/common/sms/sms-provider.interface';
 import { getAppConfig } from '../../src/config/env';
-import { DatabaseService } from '../../src/database/database.service';
+import { APP_CONFIG, DatabaseService } from '../../src/database/database.service';
 import { runMigrations } from '../../src/database/migrator';
 import { JobsWorkerService } from '../../src/modules/jobs/jobs-worker.service';
 import { NoShowService } from '../../src/modules/no-show/no-show.service';
@@ -68,6 +81,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     try {
       await conn.query('SET FOREIGN_KEY_CHECKS = 0');
       const tables = [
+        'pilot_daily_usage', 'pickup_attempt_budget', 'consent_events',
         'audit_logs',
         'background_jobs',
         'food_listings',
@@ -86,6 +100,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
         'order_events',
         'order_items',
         'orders',
+        'duplicate_payment_refunds',
         'payment_attempts',
         'payment_webhook_events',
         'products',
@@ -95,6 +110,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
         'payout_batch_items',
         'payout_batches',
         'phone_verification_otps',
+        'sms_daily_usage',
         'push_tokens',
         'refresh_tokens',
         'refunds',
@@ -106,6 +122,11 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       for (const t of tables) {
         await conn.query(`TRUNCATE TABLE ${t}`);
       }
+      // This suite creates hundreds of unrelated shops and reservations in one schema.
+      // Assert the production defaults first, then exercise the same gates at fixture scale.
+      const [limits] = await conn.query<mysql.RowDataPacket[]>("SELECT max_order_value_paise,max_daily_orders,max_active_shops FROM platform_settings WHERE id='default'");
+      expect(limits[0]).toMatchObject({max_order_value_paise:30000,max_daily_orders:15,max_active_shops:5});
+      await conn.execute("UPDATE platform_settings SET max_order_value_paise=2147483647,max_daily_orders=10000,max_active_shops=1000 WHERE id='default'");
       // Restore default Lakhimpur / 5% [₹5..₹15] fee config cleanly
       await conn.execute(
         `UPDATE platform_settings
@@ -114,10 +135,6 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
              fee_max_paise = 1500,
              tax_mode = 'UNCONFIGURED_PENDING_CA_REVIEW',
              tax_rate_bps = 0,
-             cancellation_refund_cutoff_minutes = 30,
-             refund_fee_on_early_cancel = 1,
-             seller_decision_hours = 12,
-             no_show_default_outcome = 'REFUND_CUSTOMER',
              payout_hold_hours = 24,
              max_open_holds_per_user = 1,
              last_hold_reset_at = NOW(3),
@@ -164,6 +181,51 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     if (uploadTmpDir) {
       await fs.rm(uploadTmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('keeps unmatched request identifiers and query values out of HTTP diagnostics', async () => {
+    const logs = jest.spyOn(app.get(ObservabilityService), 'log');
+    try {
+      const response = await request(app.getHttpServer()).get(`${prefix}/unknown-private-id?token=private-value`)
+        .set('x-request-id', 'private-header').expect(404);
+      expect(response.body).toMatchObject({ path: 'unmatched', requestId: response.headers['x-request-id'] });
+      expect(logs).toHaveBeenCalledWith('info', 'http_request', expect.objectContaining({
+        requestId: response.headers['x-request-id'], statusCode: 404, path: 'unmatched',
+      }));
+      expect(JSON.stringify([response.body, logs.mock.calls])).not.toContain('private-');
+    } finally {
+      logs.mockRestore();
+    }
+  });
+
+  it('uses the configured browser origins for CORS and auth writes, preserving native JSON', async () => {
+    const origin = config.CORS_ORIGINS.split(',')[0]!.trim();
+    const route = `${prefix}/auth/logout`;
+    await request(app.getHttpServer()).options(route)
+      .set('Origin', origin).set('Access-Control-Request-Method', 'POST')
+      .expect('access-control-allow-origin', origin)
+      .expect('access-control-allow-credentials', 'true').expect(204);
+    await request(app.getHttpServer()).post(route)
+      .set('Origin', origin).send({}).expect(200);
+    await request(app.getHttpServer()).post(route)
+      .set('X-Client-Platform', 'mobile').send({}).expect(200);
+    for (const source of ['null', 'https://unlisted.example']) {
+      const result = await request(app.getHttpServer()).post(route)
+        .set('Origin', source).send({}).expect(403);
+      expect(result.headers['access-control-allow-origin']).toBeUndefined();
+      expect(result.headers['set-cookie']).toBeUndefined();
+    }
+    await request(app.getHttpServer()).post(route).type('form').send({}).expect(403);
+  });
+
+  it('validates partial refund paise as safe integers before order lookup', async () => {
+    const response = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${crypto.randomUUID()}/refund`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ reason: 'Rounding check', kind: 'PARTIAL', amountPaise: Number.MAX_SAFE_INTEGER + 1 })
+      .expect(400);
+    expect(response.body.code).toBe('VALIDATION_ERROR');
+    expect(response.body.details.fieldErrors.amountPaise).toBeDefined();
   });
 
   async function registerVerifiedMerchant(
@@ -231,6 +293,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       merchantId,
       locationId,
       docId: uploadRes.body.id as string,
+      owner: { ...regRes.body.user, merchantId },
     };
   }
 
@@ -245,6 +308,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     const res = await request(app.getHttpServer())
       .post(`${prefix}/auth/register/customer`)
       .send({
+        noticeVersion:'pilot-1',
         email: `cust-${tag}@test.local`,
         password: 'CustomerPass123!',
         fullName: `Customer ${tag}`,
@@ -273,6 +337,25 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       phone,
     };
   }
+
+  function futurePickupWindow() {
+    const now = Date.now();
+    return {
+      pickupStart: new Date(now + 2 * 3600_000).toISOString(),
+      pickupEnd: new Date(now + 3 * 3600_000).toISOString(),
+    };
+  }
+
+  it('keeps the one-hour fixture exact across a clock tick', () => {
+    const now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValueOnce(now).mockReturnValue(now + 1);
+    try {
+      const slot = futurePickupWindow();
+      expect(Date.parse(slot.pickupEnd) - Date.parse(slot.pickupStart)).toBe(3600_000);
+    } finally {
+      clock.mockRestore();
+    }
+  });
 
   async function publishListing(
     merchantToken: string,
@@ -310,7 +393,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     return res.body;
   }
 
-  test('1. E2E reservation-fee workflow: KYC gate -> Lakhimpur discover -> FEE_PENDING -> pay fee ONLY -> 2-step QR inspect & offline collect -> review -> no settlements', async () => {
+  test('1. KYC gate, Lakhimpur discovery, full prepayment, two-step QR pickup and review', async () => {
     const unverifiedReg = await request(app.getHttpServer())
       .post(`${prefix}/auth/register/merchant`)
       .send({
@@ -519,7 +602,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     );
     const custNotif = notifs.find((n) => n.user_id === cust.userId);
     expect(custNotif?.body).toContain('Paid Rs 158.');
-    expect(custNotif?.body).toContain('platform fee is not refunded.');
+    expect(custNotif?.body).toContain('No cancellation after payment. Missed pickups are not refunded.');
     expect(custNotif?.body).not.toContain('pay ₹');
 
     // Step 1: Merchant inspects QR -> sees prepaid handover details (no counter food payable)
@@ -603,6 +686,28 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(Number(settlementCountRow.cnt)).toBe(0);
   });
 
+  test('order number collision retries without consuming a second unit', async () => {
+    const shop = await registerVerifiedMerchant('number-retry');
+    const listing = await publishListing(shop.token, shop.locationId, { totalQty: 3 });
+    const reserve = (token: string) => request(app.getHttpServer())
+      .post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ locationId: shop.locationId, items: [{ listingId: listing.id, quantity: 1 }] });
+    const first = await reserve((await registerCustomer('number-a')).token).expect(201);
+    const second = await registerCustomer('number-b');
+    const suffix = Buffer.from(first.body.orderNumber.split('-').pop(), 'hex');
+    const random = jest.spyOn(crypto, 'randomBytes').mockImplementationOnce(() => suffix);
+    try {
+      const result = await reserve(second.token).expect(201);
+      expect(result.body.orderNumber).not.toBe(first.body.orderNumber);
+      expect(random).toHaveBeenCalledWith(3);
+      expect(await db.query('SELECT reserved_qty FROM food_listings WHERE id = ?', [listing.id]))
+        .toEqual([{ reserved_qty: 2 }]);
+    } finally {
+      random.mockRestore();
+    }
+  });
+
   test('2. High concurrency reservations: 80 concurrent buyers vs 5 units yields 0 oversell', async () => {
     const merchant = await registerVerifiedMerchant('conc-res');
     const listing = await publishListing(merchant.token, merchant.locationId, {
@@ -681,6 +786,10 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
 
     expect(scanResponses.filter((r) => r.status === 200).length).toBe(1);
     expect(scanResponses.filter((r) => r.status === 409).length).toBe(34);
+    expect(await db.query('SELECT available_qty, reserved_qty, collected_qty FROM food_listings WHERE id = ?', [listing.id]))
+      .toEqual([{ available_qty: 2, reserved_qty: 0, collected_qty: 1 }]);
+    expect(await db.query('SELECT amount_paise FROM merchant_payables WHERE order_id = ?', [res.body.id]))
+      .toEqual([{ amount_paise: 20000 }]);
   });
 
   test('4. Cross-merchant, location-scoped staff, and private KYC document isolation', async () => {
@@ -700,10 +809,16 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(200);
     expect(ownDoc.headers['content-type']).toContain('application/pdf');
 
-    await request(app.getHttpServer())
+    const adminDoc = await request(app.getHttpServer())
       .get(`${prefix}/admin/documents/${m1.docId}/file`)
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
+    for (const doc of [ownDoc, adminDoc]) {
+      expect(doc.headers['content-disposition']).toMatch(/^attachment/);
+      expect(doc.headers['cache-control']).toBe('private, no-store');
+      expect(doc.headers['x-content-type-options']).toBe('nosniff');
+      expect(doc.headers['cross-origin-resource-policy']).toBe('same-origin');
+    }
 
     // Add second Lakhimpur location to m1 and staff scoped strictly to location 1
     const loc2Res = await request(app.getHttpServer())
@@ -816,8 +931,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       originalPricePaise: 60000,
       discountedPricePaise: 30000, // ₹300 -> capped at ₹15 fee (1500 paise)
       totalQty: 4,
-      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
+      ...futurePickupWindow(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
     const cust = await registerCustomer('cancel-c');
@@ -900,7 +1014,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     );
     expect(expOrderRow.status).toBe('EXPIRED');
 
-    // 5c: Customer cancels before 30-min cutoff -> fee refund queued & processed
+    // A paid order stays confirmed. Only the merchant can cancel and refund it.
     const custCancelOrder = await request(app.getHttpServer())
       .post(`${prefix}/reservations`)
       .set('Authorization', `Bearer ${cust.token}`)
@@ -919,17 +1033,22 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     const cancelRes = await request(app.getHttpServer())
       .post(`${prefix}/orders/${custCancelOrder.body.id}/cancel`)
       .set('Authorization', `Bearer ${cust.token}`)
-      .expect(201);
-    expect(cancelRes.body.refundEligible).toBe(true);
+      .expect(409);
+    expect(cancelRes.body.code).toBe('PAID_ORDER_CANNOT_CANCEL');
+    expect(await db.query('SELECT status FROM orders WHERE id = ?', [custCancelOrder.body.id]))
+      .toEqual([{ status: 'CONFIRMED' }]);
+    expect(await db.query('SELECT id FROM refunds WHERE order_id = ?', [custCancelOrder.body.id])).toHaveLength(0);
+    await request(app.getHttpServer()).post(`${prefix}/merchant/orders/${custCancelOrder.body.id}/cancel`)
+      .set('Authorization', `Bearer ${merchant.token}`).send({ reason: 'Cannot fulfil order' }).expect(201);
 
     await jobsWorker.runOnce();
     const [cancelledRefunded] = await db.query<any[]>(
-      'SELECT status, reservation_fee_payment_status FROM orders WHERE id = ?',
+      'SELECT status, reservation_fee_payment_status, amount_charged_paise, refunded_paise FROM orders WHERE id = ?',
       [custCancelOrder.body.id],
     );
     expect(cancelledRefunded.status).toBe('REFUNDED');
     expect(cancelledRefunded.reservation_fee_payment_status).toBe('REFUNDED');
-
+    expect(cancelledRefunded.refunded_paise).toBe(cancelledRefunded.amount_charged_paise);
     // 5d: Merchant stops collection for unsafeFood -> refunds fee, blocks listing, logs incident
     const unsafeOrder = await request(app.getHttpServer())
       .post(`${prefix}/reservations`)
@@ -1034,8 +1153,19 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       ),
     );
     expect(whResponses.every((r) => r.status === 200)).toBe(true);
+    for (const response of whResponses) {
+      expect(response.body).not.toHaveProperty('pickupCode');
+      expect(response.body).not.toHaveProperty('qrToken');
+    }
     expect(whResponses.filter((r) => r.body.deduplicated === false).length).toBe(1);
     expect(whResponses.filter((r) => r.body.deduplicated === true).length).toBe(9);
+
+    expect(await db.query('SELECT processing_status FROM payment_webhook_events WHERE provider_event_id = ?', [webhookBody.id]))
+      .toEqual([{ processing_status: 'PROCESSED' }]);
+    expect(await db.query('SELECT status, gateway_payment_id FROM payment_attempts WHERE order_id = ?', [res1.body.id]))
+      .toEqual([{ status: 'CAPTURED', gateway_payment_id: webhookBody.payload.payment.entity.id }]);
+    expect(await db.query('SELECT id FROM duplicate_payment_refunds WHERE order_id = ?', [res1.body.id]))
+      .toEqual([]);
 
     // Delayed capture arriving AFTER reservation already expired:
     // (a) When stock is still available -> re-claims stock and confirms order (minimising refunds & commission loss)
@@ -1689,18 +1819,14 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       originalPricePaise: 30000,
       discountedPricePaise: 15000, // ₹150 food + ₹8 fee = ₹158 (15800 paise)
       totalQty: 10,
-      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
+      ...futurePickupWindow(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
     const cust = await registerCustomer('p4-cust');
 
-    // (a) FOOD_ONLY early cancel refund when refundFeeOnEarlyCancel = false
-    await request(app.getHttpServer())
-      .patch(`${prefix}/admin/settings`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ refundFeeOnEarlyCancel: false })
-      .expect(200);
+    // Explicit admin refund operations are independent of customer hold release.
+    await request(app.getHttpServer()).patch(`${prefix}/admin/settings`)
+      .set('Authorization', `Bearer ${adminToken}`).send({ refundFeeOnEarlyCancel: false }).expect(400);
 
     const resFoodOnly = await request(app.getHttpServer())
       .post(`${prefix}/reservations`)
@@ -1718,8 +1844,9 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(200);
 
     await request(app.getHttpServer())
-      .post(`${prefix}/orders/${resFoodOnly.body.id}/cancel`)
-      .set('Authorization', `Bearer ${cust.token}`)
+      .post(`${prefix}/orders/${resFoodOnly.body.id}/refund`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ kind: 'FOOD_ONLY', reason: 'Admin accounting test' })
       .expect(201);
 
     await jobsWorker.runOnce();
@@ -1768,13 +1895,6 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       [resFoodOnly.body.id],
     );
     expect(Number(orderAfterDouble.refunded_paise)).toBe(15000);
-
-    // Restore refundFeeOnEarlyCancel = true
-    await request(app.getHttpServer())
-      .patch(`${prefix}/admin/settings`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ refundFeeOnEarlyCancel: true })
-      .expect(200);
 
     // (c) Simulated crash after gateway call before DB commit -> retry converges with 1 gateway refund
     const resCrash = await request(app.getHttpServer())
@@ -2088,7 +2208,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(Number(procOrderRow.refunded_paise)).toBe(15800);
   });
 
-  test('11. Phase 5: No-show lifecycle, seller decision endpoints, late cancel, listing locks & conservation', async () => {
+  test('11. Missed pickup settles immediately, preserves listing locks and conserves money', async () => {
     const assertConserved = async (orderId: string) => {
       const [row] = await db.query<any[]>(
         'SELECT amount_charged_paise, food_subtotal_paise, reservation_fee_paise, reservation_fee_tax_paise, refunded_paise, merchant_payout_paise FROM orders WHERE id = ?',
@@ -2146,13 +2266,12 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       discountedPricePaise: 15000, // food = 15000, fee = 800, charged = 15800 per unit
       totalQty: 12,
       maxPerOrder: 4,
-      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
+      ...futurePickupWindow(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
 
-    // (a) + (b): Overdue CONFIRMED order -> NO_SHOW (reserved drops, available unchanged), idempotent re-run, then RESOLD
-    const orderResold = await request(app.getHttpServer())
+    // A missed pickup consumes the hold once without restocking.
+    const missedOrder = await request(app.getHttpServer())
       .post(`${prefix}/reservations`)
       .set('Authorization', `Bearer ${cust.token}`)
       .send({
@@ -2161,7 +2280,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       })
       .expect(201);
     await request(app.getHttpServer())
-      .post(`${prefix}/orders/${orderResold.body.id}/payment/simulate`)
+      .post(`${prefix}/orders/${missedOrder.body.id}/payment/simulate`)
       .set('Authorization', `Bearer ${cust.token}`)
       .send({ outcome: 'success' })
       .expect(200);
@@ -2220,7 +2339,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     // Move pickup_slot_end into the past & seed/run DETECT_NO_SHOWS worker
     await db.execute(
       'UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR) WHERE id = ?',
-      [orderResold.body.id],
+      [missedOrder.body.id],
     );
     await jobsWorker.ensureDetectNoShowsJobScheduled();
     await jobsWorker.runOnce();
@@ -2233,11 +2352,12 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(Number(listingAfterNoShow.reserved_qty)).toBe(0);
 
     const [noShowRow] = await db.query<any[]>(
-      'SELECT status, seller_decision, no_show_at, seller_decision_deadline_at FROM orders WHERE id = ?',
-      [orderResold.body.id],
+      'SELECT * FROM orders WHERE id = ?',
+      [missedOrder.body.id],
     );
-    expect(noShowRow.status).toBe('NO_SHOW');
-    expect(noShowRow.seller_decision).toBe('PENDING');
+    expect(noShowRow.status).toBe('NO_SHOW_FORFEITED');
+    expect(noShowRow).not.toHaveProperty('seller_decision');
+    expect(noShowRow).not.toHaveProperty('seller_decision_deadline_at');
     expect(noShowRow.no_show_at).toBeTruthy();
 
     // Idempotent second detector pass changes nothing
@@ -2258,12 +2378,12 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
 
     // Customer serialization exposes noShow object on detail & list
     const custDetailPending = await request(app.getHttpServer())
-      .get(`${prefix}/orders/${orderResold.body.id}`)
+      .get(`${prefix}/orders/${missedOrder.body.id}`)
       .set('Authorization', `Bearer ${cust.token}`)
       .expect(200);
     expect(custDetailPending.body.noShow).toMatchObject({
-      state: 'NO_SHOW',
-      decision: 'PENDING',
+      state: 'NO_SHOW_FORFEITED',
+      settlementOutcome: 'FORFEITED_TO_MERCHANT',
       refundedPaise: 0,
       platformFeeRetainedPaise: 1500,
     });
@@ -2272,17 +2392,17 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .set('Authorization', `Bearer ${cust.token}`)
       .expect(200);
     expect(
-      custListPending.body.find((o: any) => o.id === orderResold.body.id)
-        ?.noShow?.decision,
-    ).toBe('PENDING');
-
-    // Merchant GET /merchant/no-shows?state=pending shows first name only & amounts
+      custListPending.body.find((o: any) => o.id === missedOrder.body.id)
+        ?.noShow?.settlementOutcome,
+    ).toBe('FORFEITED_TO_MERCHANT');
+    expect(custDetailPending.body.canDispute).toBe(true);
+    expect(custDetailPending.body.noShow).not.toHaveProperty('decision');
     const pendingList = await request(app.getHttpServer())
-      .get(`${prefix}/merchant/no-shows?state=pending`)
+      .get(`${prefix}/merchant/no-shows`)
       .set('Authorization', `Bearer ${merchant.token}`)
       .expect(200);
     const item = pendingList.body.orders.find(
-      (o: any) => o.orderId === orderResold.body.id,
+      (o: any) => o.orderId === missedOrder.body.id,
     );
     expect(item).toBeTruthy();
     expect(item.customerFirstName).toBe('Customer');
@@ -2294,263 +2414,29 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       refundedPaise: 0,
     });
 
-    // (g) COUNTER_STAFF gets 403 on decision endpoint; MANAGER succeeds
-    await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${orderResold.body.id}/decision`)
-      .set('Authorization', `Bearer ${counterToken}`)
-      .send({ outcome: 'RESOLD' })
-      .expect(403);
-
-    // (b) MANAGER marks RESOLD -> food subtotal refunded, platform fee retained
-    const resoldDecision = await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${orderResold.body.id}/decision`)
-      .set('Authorization', `Bearer ${managerToken}`)
-      .send({ outcome: 'RESOLD', note: 'Walk-in bought the remaining bags' })
-      .expect(200);
-    expect(resoldDecision.body.status).toBe('REFUND_REQUIRED');
-    expect(resoldDecision.body.sellerDecision).toBe('RESOLD');
-
-    // Same outcome replay returns 200; conflicting outcome returns 409
-    const replaySame = await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${orderResold.body.id}/decision`)
-      .set('Authorization', `Bearer ${merchant.token}`)
-      .send({ outcome: 'RESOLD' })
-      .expect(200);
-    expect(replaySame.body.idempotentReplay).toBe(true);
-    await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${orderResold.body.id}/decision`)
-      .set('Authorization', `Bearer ${merchant.token}`)
-      .send({ outcome: 'UNSOLD' })
-      .expect(409);
-
-    await jobsWorker.runOnce();
-    const [resoldOrderAfterRefund] = await db.query<any[]>(
-      'SELECT status, refunded_paise, merchant_payout_paise, settlement_outcome FROM orders WHERE id = ?',
-      [orderResold.body.id],
-    );
-    expect(resoldOrderAfterRefund.status).toBe('REFUNDED');
-    expect(Number(resoldOrderAfterRefund.refunded_paise)).toBe(30000);
-    expect(Number(resoldOrderAfterRefund.merchant_payout_paise)).toBe(0);
-    expect(resoldOrderAfterRefund.settlement_outcome).toBe('REFUNDED_FOOD');
-    await assertConserved(orderResold.body.id);
-
-    // (c) UNSOLD forfeits with no refund
-    const orderUnsold = await request(app.getHttpServer())
-      .post(`${prefix}/reservations`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .send({
-        locationId: merchant.locationId,
-        items: [{ listingId: listing.id, quantity: 1 }],
-      })
-      .expect(201);
-    await request(app.getHttpServer())
-      .post(`${prefix}/orders/${orderUnsold.body.id}/payment/simulate`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .send({ outcome: 'success' })
-      .expect(200);
-    await db.execute(
-      'UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR) WHERE id = ?',
-      [orderUnsold.body.id],
-    );
-    await noShowService.detectAndMarkNoShows(50);
-
-    const unsoldDecision = await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${orderUnsold.body.id}/decision`)
-      .set('Authorization', `Bearer ${merchant.token}`)
-      .send({ outcome: 'UNSOLD' })
-      .expect(200);
-    expect(unsoldDecision.body.status).toBe('NO_SHOW_FORFEITED');
-    expect(unsoldDecision.body.settlementOutcome).toBe('FORFEITED_TO_MERCHANT');
-    expect(unsoldDecision.body.refundedPaise).toBe(0);
-    await assertConserved(orderUnsold.body.id);
-
-    await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${orderUnsold.body.id}/decision`)
-      .set('Authorization', `Bearer ${merchant.token}`)
-      .send({ outcome: 'RESOLD' })
-      .expect(409);
-
-    // Late customer cancel (inside 30-min cutoff) -> keeps CANCELLED, sets seller_decision = PENDING
-    const orderLateCancel = await request(app.getHttpServer())
-      .post(`${prefix}/reservations`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .send({
-        locationId: merchant.locationId,
-        items: [{ listingId: listing.id, quantity: 1 }],
-      })
-      .expect(201);
-    await request(app.getHttpServer())
-      .post(`${prefix}/orders/${orderLateCancel.body.id}/payment/simulate`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .send({ outcome: 'success' })
-      .expect(200);
-    await db.execute(
-      'UPDATE orders SET pickup_slot_start = DATE_ADD(NOW(3), INTERVAL 5 MINUTE) WHERE id = ?',
-      [orderLateCancel.body.id],
-    );
-    const lateCancelRes = await request(app.getHttpServer())
-      .post(`${prefix}/orders/${orderLateCancel.body.id}/cancel`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .expect(201);
-    expect(lateCancelRes.body.status).toBe('CANCELLED');
-    expect(lateCancelRes.body.refundEligible).toBe(false);
-
-    const [lateRow] = await db.query<any[]>(
-      'SELECT status, seller_decision, no_show_at, seller_decision_deadline_at FROM orders WHERE id = ?',
-      [orderLateCancel.body.id],
-    );
-    expect(lateRow.status).toBe('CANCELLED');
-    expect(lateRow.seller_decision).toBe('PENDING');
-    expect(lateRow.no_show_at).toBeTruthy();
-    expect(lateRow.seller_decision_deadline_at).toBeTruthy();
-
-    // UNSOLD on CANCELLED order keeps status CANCELLED and sets FORFEITED_TO_MERCHANT
-    const lateUnsold = await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${orderLateCancel.body.id}/decision`)
-      .set('Authorization', `Bearer ${merchant.token}`)
-      .send({ outcome: 'UNSOLD' })
-      .expect(200);
-    expect(lateUnsold.body.status).toBe('CANCELLED');
-    expect(lateUnsold.body.settlementOutcome).toBe('FORFEITED_TO_MERCHANT');
-    await assertConserved(orderLateCancel.body.id);
-
-    // Late cancel -> RESOLD transitions CANCELLED -> REFUND_REQUIRED -> REFUNDED (food only)
-    const orderLateResold = await request(app.getHttpServer())
-      .post(`${prefix}/reservations`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .send({
-        locationId: merchant.locationId,
-        items: [{ listingId: listing.id, quantity: 1 }],
-      })
-      .expect(201);
-    await request(app.getHttpServer())
-      .post(`${prefix}/orders/${orderLateResold.body.id}/payment/simulate`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .send({ outcome: 'success' })
-      .expect(200);
-    await db.execute(
-      'UPDATE orders SET pickup_slot_start = DATE_ADD(NOW(3), INTERVAL 5 MINUTE) WHERE id = ?',
-      [orderLateResold.body.id],
-    );
-    await request(app.getHttpServer())
-      .post(`${prefix}/orders/${orderLateResold.body.id}/cancel`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .expect(201);
-    await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${orderLateResold.body.id}/decision`)
-      .set('Authorization', `Bearer ${merchant.token}`)
-      .send({ outcome: 'RESOLD' })
-      .expect(200);
-    await jobsWorker.runOnce();
-    const [lateResoldFinal] = await db.query<any[]>(
-      'SELECT status, refunded_paise, settlement_outcome FROM orders WHERE id = ?',
-      [orderLateResold.body.id],
-    );
-    expect(lateResoldFinal.status).toBe('REFUNDED');
-    expect(Number(lateResoldFinal.refunded_paise)).toBe(15000);
-    expect(lateResoldFinal.settlement_outcome).toBe('REFUNDED_FOOD');
-    await assertConserved(orderLateResold.body.id);
-
-    // (d) SELLER_DECISION_TIMEOUT applies default outcome (REFUND_CUSTOMER) and is idempotent
-    const orderTimeout = await request(app.getHttpServer())
-      .post(`${prefix}/reservations`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .send({
-        locationId: merchant.locationId,
-        items: [{ listingId: listing.id, quantity: 1 }],
-      })
-      .expect(201);
-    await request(app.getHttpServer())
-      .post(`${prefix}/orders/${orderTimeout.body.id}/payment/simulate`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .send({ outcome: 'success' })
-      .expect(200);
-    await db.execute(
-      'UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR) WHERE id = ?',
-      [orderTimeout.body.id],
-    );
-    await noShowService.detectAndMarkNoShows(50);
-
-    await db.execute(
-      'UPDATE background_jobs SET run_at = DATE_SUB(NOW(3), INTERVAL 5 SECOND) WHERE dedupe_key = ?',
-      [`noshow_timeout:${orderTimeout.body.id}`],
-    );
-    await jobsWorker.runOnce(); // processes SELLER_DECISION_TIMEOUT -> schedules AUTO_REFUND
-    await jobsWorker.runOnce(); // processes AUTO_REFUND
-
-    const [timeoutRow] = await db.query<any[]>(
-      'SELECT status, seller_decision, refunded_paise, settlement_outcome FROM orders WHERE id = ?',
-      [orderTimeout.body.id],
-    );
-    expect(timeoutRow.status).toBe('REFUNDED');
-    expect(timeoutRow.seller_decision).toBe('DEFAULT_REFUND');
-    expect(Number(timeoutRow.refunded_paise)).toBe(15000);
-    expect(timeoutRow.settlement_outcome).toBe('REFUNDED_FOOD');
-    await assertConserved(orderTimeout.body.id);
-
-    const replayTimeout = await noShowService.processDecisionTimeout(orderTimeout.body.id);
-    expect(replayTimeout.skipped).toBe(true);
-
-    // Timeout skips reminder when already decided; sends reminder when PENDING; supports KEEP_FOR_MERCHANT default
-    const remAfterDecided = await noShowService.processDecisionReminder(orderTimeout.body.id);
-    expect(remAfterDecided.skipped).toBe(true);
-
-    await request(app.getHttpServer())
-      .patch(`${prefix}/admin/settings`)
+    for (const token of [merchant.token, managerToken, counterToken]) {
+      for (const outcome of ['RESOLD', 'UNSOLD']) {
+        await request(app.getHttpServer()).post(`${prefix}/merchant/no-shows/${missedOrder.body.id}/decision`)
+          .set('Authorization', `Bearer ${token}`).send({ outcome }).expect(404);
+      }
+    }
+    const missedId = missedOrder.body.id;
+    await request(app.getHttpServer()).post(`${prefix}/orders/${missedId}/refund`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ noShowDefaultOutcome: 'KEEP_FOR_MERCHANT' })
-      .expect(200);
-
-    const orderKeepDefault = await request(app.getHttpServer())
-      .post(`${prefix}/reservations`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .send({
-        locationId: merchant.locationId,
-        items: [{ listingId: listing.id, quantity: 1 }],
-      })
-      .expect(201);
-    await request(app.getHttpServer())
-      .post(`${prefix}/orders/${orderKeepDefault.body.id}/payment/simulate`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .send({ outcome: 'success' })
-      .expect(200);
-    await db.execute(
-      'UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR) WHERE id = ?',
-      [orderKeepDefault.body.id],
-    );
-    await noShowService.detectAndMarkNoShows(50);
-
-    const remPending = await noShowService.processDecisionReminder(orderKeepDefault.body.id);
-    expect(remPending.skipped).toBe(false);
-
-    await db.execute(
-      'UPDATE background_jobs SET run_at = DATE_SUB(NOW(3), INTERVAL 5 SECOND) WHERE dedupe_key = ?',
-      [`noshow_timeout:${orderKeepDefault.body.id}`],
-    );
-    await jobsWorker.runOnce();
-    const [keepRow] = await db.query<any[]>(
-      'SELECT status, seller_decision, refunded_paise, merchant_payout_paise, settlement_outcome FROM orders WHERE id = ?',
-      [orderKeepDefault.body.id],
-    );
-    expect(keepRow.status).toBe('NO_SHOW_FORFEITED');
-    expect(keepRow.seller_decision).toBe('DEFAULT_REFUND');
-    expect(Number(keepRow.refunded_paise)).toBe(0);
-    expect(Number(keepRow.merchant_payout_paise)).toBe(15000);
-    expect(keepRow.settlement_outcome).toBe('FORFEITED_TO_MERCHANT');
-    await assertConserved(orderKeepDefault.body.id);
-
-    await request(app.getHttpServer())
-      .patch(`${prefix}/admin/settings`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ noShowDefaultOutcome: 'REFUND_CUSTOMER' })
-      .expect(200);
-
-    // Decided list shows our finalized no-shows
-    const decidedList = await request(app.getHttpServer())
-      .get(`${prefix}/merchant/no-shows?state=decided`)
-      .set('Authorization', `Bearer ${merchant.token}`)
-      .expect(200);
-    expect(decidedList.body.orders.length).toBeGreaterThanOrEqual(4);
+      .send({ kind: 'FULL', reason: 'Missed pickup alone' }).expect(409);
+    for (const type of ['SELLER_DECISION_REMINDER', 'SELLER_DECISION_TIMEOUT']) {
+      expect(await db.query('SELECT id FROM background_jobs WHERE job_type = ?', [type])).toHaveLength(0);
+      await expect(jobsWorker.executeJob(type, { orderId: missedId })).rejects.toThrow('Unsupported job type');
+    }
+    await Promise.all([noShowService.detectAndMarkNoShows(), noShowService.detectAndMarkNoShows()]);
+    expect(await db.query('SELECT amount_paise, status FROM merchant_payables WHERE order_id = ?', [missedId]))
+      .toEqual([{ amount_paise: 30000, status: 'PENDING_HOLD' }]);
+    expect(await db.query('SELECT id FROM refunds WHERE order_id = ?', [missedId])).toHaveLength(0);
+    await assertConserved(missedId);
+    for (const key of ['sellerDecisionHours', 'noShowDefaultOutcome', 'cancellationRefundCutoffMinutes']) {
+      await request(app.getHttpServer()).patch(`${prefix}/admin/settings`).set('Authorization', `Bearer ${adminToken}`)
+        .send({ [key]: key === 'noShowDefaultOutcome' ? 'REFUND_CUSTOMER' : 12 }).expect(400);
+    }
 
     // (e) Concurrency race: QR collect and NO_SHOW detector run concurrently on the same order
     const orderRace = await request(app.getHttpServer())
@@ -2587,7 +2473,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       expect(detectedRaceCount).toBe(0);
     } else {
       expect(collectRaceRes.status).toBe(409);
-      expect(raceFinal.status).toBe('NO_SHOW');
+      expect(raceFinal.status).toBe('NO_SHOW_FORFEITED');
       expect(detectedRaceCount).toBe(1);
     }
   });
@@ -2648,6 +2534,13 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(verifyM1.body.verified).toBe(true);
     expect(JSON.stringify(verifyM1.body)).not.toContain(fullBankNumber);
 
+    const accountFor = async (token: string) => (await request(app.getHttpServer())
+      .get(`${prefix}/merchant/payout-account`).set('Authorization', `Bearer ${token}`).expect(200)).body;
+    const ownAccount = await accountFor(m1.token);
+    expect(ownAccount).toMatchObject({ configured: true, verified: true, account: { bankAccountLast4: '3322' } });
+    expect(JSON.stringify(ownAccount)).not.toContain(fullBankNumber);
+    expect(await accountFor(m2.token)).toMatchObject({ configured: false, verified: false, account: null });
+
     // Changing destination resets verified_at and writes audit log; identical re-save preserves verified_at
     const samePut = await request(app.getHttpServer())
       .put(`${prefix}/merchant/payout-account`)
@@ -2696,8 +2589,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       discountedPricePaise: 15000, // 15000 food + 800 fee = 15800
       totalQty: 10,
       maxPerOrder: 2,
-      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
+      ...futurePickupWindow(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
     const l2 = await publishListing(m2.token, m2.locationId, {
@@ -2706,8 +2598,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       discountedPricePaise: 20000, // 20000 food + 1000 fee = 21000
       totalQty: 6,
       maxPerOrder: 2,
-      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
+      ...futurePickupWindow(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
 
@@ -2751,44 +2642,44 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(Number(m1CollectPayables[0].amount_paise)).toBe(15000);
     expect(m1CollectPayables[0].status).toBe('PENDING_HOLD');
 
-    // (b) UNSOLD creates payable; RESOLD creates NONE
-    const m1Unsold = await createPaidOrder(m1.locationId, l1.id);
-    const m1Resold = await createPaidOrder(m1.locationId, l1.id);
+    const lines = `${prefix}/admin/payouts/lines?status=PENDING_HOLD`;
+    await request(app.getHttpServer()).get(lines).set('Authorization', `Bearer ${m1.token}`).expect(403);
+    const ledger = await request(app.getHttpServer()).get(lines).set('Authorization', `Bearer ${adminToken}`).expect(200);
+    expect(ledger.body.lines).toContainEqual(expect.objectContaining({
+      orderId: m1Collect.orderId, merchantId: m1.merchantId, amountPaise: 15000, status: 'PENDING_HOLD',
+    }));
+    expect(ledger.body.lines.every((line: { status: string }) => line.status === 'PENDING_HOLD')).toBe(true);
+    expect(JSON.stringify(ledger.body)).not.toContain('1122334455667788');
+
+    // Missed pickup creates a payable. Separate admin refunds do not.
+    const m1Missed = await createPaidOrder(m1.locationId, l1.id);
+    const m1AdminRefund = await createPaidOrder(m1.locationId, l1.id);
     await db.execute(
-      'UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR) WHERE id IN (?, ?)',
-      [m1Unsold.orderId, m1Resold.orderId],
+      'UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR) WHERE id = ?',
+      [m1Missed.orderId],
     );
     await noShowService.detectAndMarkNoShows(50);
+    await request(app.getHttpServer()).post(`${prefix}/orders/${m1AdminRefund.orderId}/refund`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ kind: 'FOOD_ONLY', reason: 'Admin accounting test' }).expect(201);
 
-    await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${m1Unsold.orderId}/decision`)
-      .set('Authorization', `Bearer ${m1.token}`)
-      .send({ outcome: 'UNSOLD' })
-      .expect(200);
-    await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${m1Resold.orderId}/decision`)
-      .set('Authorization', `Bearer ${m1.token}`)
-      .send({ outcome: 'RESOLD' })
-      .expect(200);
-    await jobsWorker.runOnce(); // processes AUTO_REFUND for RESOLD
-
-    const m1UnsoldPayables = await db.query<any[]>(
+    const m1MissedPayables = await db.query<any[]>(
       'SELECT * FROM merchant_payables WHERE order_id = ?',
-      [m1Unsold.orderId],
+      [m1Missed.orderId],
     );
-    const m1ResoldPayables = await db.query<any[]>(
+    const m1AdminRefundPayables = await db.query<any[]>(
       'SELECT * FROM merchant_payables WHERE order_id = ?',
-      [m1Resold.orderId],
+      [m1AdminRefund.orderId],
     );
-    expect(m1UnsoldPayables.length).toBe(1);
-    expect(m1UnsoldPayables[0].status).toBe('PENDING_HOLD');
-    expect(m1ResoldPayables.length).toBe(0);
+    expect(m1MissedPayables.length).toBe(1);
+    expect(m1MissedPayables[0].status).toBe('PENDING_HOLD');
+    expect(m1AdminRefundPayables.length).toBe(0);
 
-    // Early cancelled order (refunded FULL) also has 0 payables
+    // Merchant cancellation refunds the full amount and creates no payable.
     const m1Cancelled = await createPaidOrder(m1.locationId, l1.id);
     await request(app.getHttpServer())
-      .post(`${prefix}/orders/${m1Cancelled.orderId}/cancel`)
-      .set('Authorization', `Bearer ${cust.token}`)
+      .post(`${prefix}/merchant/orders/${m1Cancelled.orderId}/cancel`)
+      .set('Authorization', `Bearer ${m1.token}`).send({ reason: 'Shop closed' })
       .expect(201);
     await jobsWorker.runOnce(); // AUTO_REFUND
     const m1CancelPayables = await db.query<any[]>(
@@ -2835,10 +2726,10 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     ]);
     await payoutsService.holdForDispute(m1Disputed.orderId);
 
-    // Advance eligible_at on M1 collect, M1 unsold, M2 collect, and M1 disputed
+    // Advance eligible_at on M1 collect, M1 missed pickup, M2 collect, and M1 disputed
     await db.execute(
       'UPDATE merchant_payables SET eligible_at = DATE_SUB(NOW(3), INTERVAL 1 HOUR) WHERE order_id IN (?, ?, ?, ?)',
-      [m1Collect.orderId, m1Unsold.orderId, m2Collect.orderId, m1Disputed.orderId],
+      [m1Collect.orderId, m1Missed.orderId, m2Collect.orderId, m1Disputed.orderId],
     );
     await db.execute(
       "UPDATE background_jobs SET run_at = NOW(3) WHERE job_type = 'PAYOUT_ELIGIBILITY' AND status = 'PENDING'",
@@ -2897,7 +2788,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(lostBatch.status).toBe(409);
 
     const batchId = wonBatch.body.id as string;
-    expect(wonBatch.body.totalPaise).toBe(30000); // M1 collect (15000) + M1 unsold (15000); excludes M2 & HELD_DISPUTE!
+    expect(wonBatch.body.totalPaise).toBe(30000); // M1 collect (15000) + M1 missed pickup (15000); excludes M2 & HELD_DISPUTE!
     expect(wonBatch.body.merchantCount).toBe(1);
     expect(wonBatch.body.items[0].destinationSnapshot).toBe('SBIN0004321 / ****7788');
     expect(JSON.stringify(wonBatch.body)).not.toContain('1122334455667788');
@@ -2911,6 +2802,11 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(m2PayableRow.batch_id).toBeNull();
 
     // CSV export checks format and moves DRAFT -> EXPORTED
+    await db.execute('UPDATE payout_batch_items SET payable_count=payable_count+1 WHERE batch_id=?', [batchId]);
+    await request(app.getHttpServer())
+      .get(`${prefix}/admin/payouts/batches/${batchId}/export.csv`)
+      .set('Authorization', `Bearer ${adminToken}`).expect(409);
+    await db.execute('UPDATE payout_batch_items SET payable_count=payable_count-1 WHERE batch_id=?', [batchId]);
     const csvRes = await request(app.getHttpServer())
       .get(`${prefix}/admin/payouts/batches/${batchId}/export.csv`)
       .set('Authorization', `Bearer ${adminToken}`)
@@ -2932,12 +2828,22 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
 
     // Mark batch paid -> partial and full transition to PAID
     const batchItemId = wonBatch.body.items[0].id as string;
+    await db.execute('UPDATE payout_batch_items SET amount_paise=amount_paise+1 WHERE id=?', [batchItemId]);
+    await request(app.getHttpServer()).post(`${prefix}/admin/payouts/batches/${batchId}/mark-paid`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ items: [{ itemId: batchItemId, utr: 'UNBALANCED' }] }).expect(409);
+    await db.execute('UPDATE payout_batch_items SET amount_paise=amount_paise-1 WHERE id=?', [batchItemId]);
     const paidRes = await request(app.getHttpServer())
       .post(`${prefix}/admin/payouts/batches/${batchId}/mark-paid`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ items: [{ itemId: batchItemId, utr: 'UTR-AXIS-998877' }] })
       .expect(200);
     expect(paidRes.body.status).toBe('PAID');
+    const repeatPayout = (utr: string) => request(app.getHttpServer())
+      .post(`${prefix}/admin/payouts/batches/${batchId}/mark-paid`)
+      .set('Authorization', `Bearer ${adminToken}`).send({ items: [{ itemId: batchItemId, utr }] });
+    await repeatPayout('CHANGED-REFERENCE').expect(409);
+    expect((await repeatPayout('UTR-AXIS-998877').expect(200)).body.paidAt).toBe(paidRes.body.paidAt);
 
     const m1PayoutsAfterPaid = await request(app.getHttpServer())
       .get(`${prefix}/merchant/payouts`)
@@ -3005,10 +2911,10 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(200);
     expect(financeWindow.body.checkPaise).toBe(0);
     expect(financeWindow.body.grossChargedPaise).toBe(
-      15800 * 5 + 21000, // 4 M1 orders (collect, unsold, resold, cancel) + M1 disputed + M2 collect => 100000
+      15800 * 5 + 21000, // 4 M1 orders (collect, missed, admin refund, cancel) + M1 disputed + M2 collect => 100000
     );
-    expect(financeWindow.body.refundedPaise).toBe(15000 + 15800); // RESOLD (15000) + early CANCEL (15800)
-    expect(financeWindow.body.platformFeeRetainedPaise).toBe(800 * 4 + 1000); // all except full early cancel (4200)
+    expect(financeWindow.body.refundedPaise).toBe(15000 + 15800); // admin (15000) + merchant CANCEL (15800)
+    expect(financeWindow.body.platformFeeRetainedPaise).toBe(800 * 4 + 1000); // all except full merchant cancellation (4200)
     expect(financeWindow.body.paidOutPaise).toBe(65000); // 15000+15000+15000+20000
 
     const financeGlobal = await request(app.getHttpServer())
@@ -3032,12 +2938,23 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       m1VoidedDispute.orderId,
     ]);
     await payoutsService.holdForDispute(m1VoidedDispute.orderId);
-    await payoutsService.releaseAfterDispute(m1VoidedDispute.orderId, 'RESOLVED_CUSTOMER');
     await request(app.getHttpServer())
       .post(`${prefix}/orders/${m1VoidedDispute.orderId}/refund`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ kind: 'FOOD_ONLY', reason: 'Dispute resolved in customer favour' })
+      .send({ kind: 'FOOD_ONLY', reason: 'Open dispute' }).expect(409);
+    await payoutsService.releaseAfterDispute(m1VoidedDispute.orderId, 'RESOLVED_CUSTOMER');
+    await db.execute("UPDATE orders SET dispute_status = 'RESOLVED_CUSTOMER' WHERE id = ?", [m1VoidedDispute.orderId]);
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${m1VoidedDispute.orderId}/refund`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ kind: 'FOOD_ONLY', reason: 'Dispute resolved in customer favour' }).expect(409);
+    await request(app.getHttpServer())
+      .post(`${prefix}/orders/${m1VoidedDispute.orderId}/refund`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ kind: 'FULL', reason: 'Dispute resolved in customer favour' })
       .expect(201);
+    expect(await db.query('SELECT id FROM orders WHERE id = ? AND refunded_paise = total_paise', [m1VoidedDispute.orderId]))
+      .toHaveLength(1);
     await jobsWorker.runOnce();
 
     const [voidPayable] = await db.query<any[]>(
@@ -3061,8 +2978,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       discountedPricePaise: 15000,
       totalQty: 20,
       maxPerOrder: 2,
-      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
+      ...futurePickupWindow(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
 
@@ -3070,6 +2986,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     await request(app.getHttpServer())
       .post(`${prefix}/auth/register/customer`)
       .send({
+        noticeVersion:'pilot-1',
         email: 'bad-phone-p7a@test.local',
         password: 'CustomerPass123!',
         fullName: 'Bad Phone User',
@@ -3430,8 +3347,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       discountedPricePaise: 15000, // food 15000 + fee 800 = 15800
       totalQty: 30,
       maxPerOrder: 2,
-      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
+      ...futurePickupWindow(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
     const l2 = await publishListing(m2.token, m2.locationId, {
@@ -3440,8 +3356,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       discountedPricePaise: 20000, // food 20000 + fee 1000 = 21000
       totalQty: 20,
       maxPerOrder: 2,
-      pickupStart: new Date(Date.now() + 2 * 3600_000).toISOString(),
-      pickupEnd: new Date(Date.now() + 3 * 3600_000).toISOString(),
+      ...futurePickupWindow(),
       bestBefore: new Date(Date.now() + 10 * 3600_000).toISOString(),
     });
 
@@ -3475,32 +3390,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
         [ord.orderId],
       );
       await noShowService.detectAndMarkNoShows(50);
-      await request(app.getHttpServer())
-        .post(`${prefix}/merchant/no-shows/${ord.orderId}/decision`)
-        .set('Authorization', `Bearer ${merchantToken}`)
-        .send({ outcome: 'UNSOLD' })
-        .expect(200);
-      return ord.orderId;
-    };
-
-    const makeNoShowResold = async (
-      buyerToken: string,
-      merchantToken: string,
-      locationId: string,
-      listingId: string,
-    ) => {
-      const ord = await createPaidOrder(buyerToken, locationId, listingId);
-      await db.execute(
-        'UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR) WHERE id = ?',
-        [ord.orderId],
-      );
-      await noShowService.detectAndMarkNoShows(50);
-      await request(app.getHttpServer())
-        .post(`${prefix}/merchant/no-shows/${ord.orderId}/decision`)
-        .set('Authorization', `Bearer ${merchantToken}`)
-        .send({ outcome: 'RESOLD' })
-        .expect(200);
-      await jobsWorker.runOnce();
+      expect(await db.query('SELECT status FROM orders WHERE id = ?', [ord.orderId]))
+        .toEqual([{ status: 'NO_SHOW_FORFEITED' }]);
       return ord.orderId;
     };
 
@@ -3586,7 +3477,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(200);
     const dispA = openList.body.disputes.find((d: any) => d.id === openDisputeA.body.id);
     expect(dispA).toBeTruthy();
-    expect(dispA.sellerDecision).toBe('UNSOLD');
+    expect(dispA.timeline.noShowAt).toBeTruthy();
     expect(dispA.payableStatus).toBe('HELD_DISPUTE');
     expect(dispA.timeline?.disputeOpenedAt).toBeTruthy();
     expect(dispA.platformFeePaise).toBeGreaterThan(0);
@@ -3664,7 +3555,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     // (d) Cannot dispute after 24-hour window (both NO_SHOW_FORFEITED and COLLECTED)
     const forfeitedExpired = await makeNoShowForfeited(cust.token, m1.token, m1.locationId, l1.id);
     await db.execute(
-      'UPDATE orders SET seller_decision_at = DATE_SUB(NOW(3), INTERVAL 25 HOUR) WHERE id = ?',
+      'UPDATE orders SET no_show_at = DATE_SUB(NOW(3), INTERVAL 25 HOUR) WHERE id = ?',
       [forfeitedExpired],
     );
     const expiredDetail = await request(app.getHttpServer())
@@ -3679,17 +3570,17 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(409);
     expect(expiredDispute.body.code).toBe('DISPUTE_WINDOW_EXPIRED');
 
-    // Also test CANCELLED-with-decision allows dispute while early CANCELLED does not
+    // Paid cancellations fail outside and inside the old cutoff.
     const earlyCancelOrd = await createPaidOrder(cust.token, m1.locationId, l1.id);
     await request(app.getHttpServer())
       .post(`${prefix}/orders/${earlyCancelOrd.orderId}/cancel`)
       .set('Authorization', `Bearer ${cust.token}`)
-      .expect(201);
+      .expect(409);
     await jobsWorker.runOnce();
     await request(app.getHttpServer())
       .post(`${prefix}/orders/${earlyCancelOrd.orderId}/dispute`)
       .set('Authorization', `Bearer ${cust.token}`)
-      .send({ kind: 'OTHER', description: 'Cannot dispute early cancel' })
+      .send({ kind: 'OTHER', description: 'Cannot dispute a confirmed order' })
       .expect(409);
 
     const lateCancelOrd = await createPaidOrder(cust.token, m1.locationId, l1.id);
@@ -3700,25 +3591,21 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     await request(app.getHttpServer())
       .post(`${prefix}/orders/${lateCancelOrd.orderId}/cancel`)
       .set('Authorization', `Bearer ${cust.token}`)
-      .expect(201);
-    // Before decision, CANCELLED cannot be disputed
+      .expect(409);
     await request(app.getHttpServer())
       .post(`${prefix}/orders/${lateCancelOrd.orderId}/dispute`)
       .set('Authorization', `Bearer ${cust.token}`)
-      .send({ kind: 'I_WAS_THERE', description: 'Before seller decision' })
+      .send({ kind: 'I_WAS_THERE', description: 'Before pickup ends' })
       .expect(409);
-    await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${lateCancelOrd.orderId}/decision`)
-      .set('Authorization', `Bearer ${m1.token}`)
-      .send({ outcome: 'UNSOLD' })
-      .expect(200);
+    await db.execute('UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR) WHERE id = ?', [lateCancelOrd.orderId]);
+    await noShowService.detectAndMarkNoShows();
     const lateCancelDispute = await request(app.getHttpServer())
       .post(`${prefix}/orders/${lateCancelOrd.orderId}/dispute`)
       .set('Authorization', `Bearer ${cust.token}`)
-      .send({ kind: 'OTHER', description: 'Disputing CANCELLED with UNSOLD decision' })
+      .send({ kind: 'STORE_CLOSED', description: 'Shop closed when I arrived' })
       .expect(201);
 
-    // At 1 lost dispute (forfeitedA) and 4 decisions, m1 is NOT flagged yet
+    // At 1 lost dispute (forfeitedA) and 4 missed pickups, m1 is NOT flagged yet
     const m1AtOneLost = await request(app.getHttpServer())
       .get(`${prefix}/admin/merchants/${m1.merchantId}/no-show-stats`)
       .set('Authorization', `Bearer ${adminToken}`)
@@ -3726,15 +3613,19 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(m1AtOneLost.body.last30Days.disputesLost).toBe(1);
     expect(m1AtOneLost.body.reviewFlag).toBe(false);
 
-    // Resolve lateCancelDispute with REFUND_FOOD_ONLY -> 2nd lost dispute triggers reviewFlag = true!
-    const resolveFoodOnly = await request(app.getHttpServer())
+    // Customer-favour resolutions must include the fee.
+    await request(app.getHttpServer())
       .post(`${prefix}/admin/disputes/${lateCancelDispute.body.id}/resolve`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ resolution: 'REFUND_FOOD_ONLY', note: 'Refund food only; keep platform fee' })
+      .send({ resolution: 'REFUND_FOOD_ONLY', note: 'Deprecated resolution' }).expect(400);
+    const closedShopResolution = await request(app.getHttpServer())
+      .post(`${prefix}/admin/disputes/${lateCancelDispute.body.id}/resolve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ resolution: 'REFUND_FULL', note: 'Shop was closed'.padEnd(600, '.') })
       .expect(200);
-    expect(resolveFoodOnly.body.status).toBe('RESOLVED_CUSTOMER');
-    expect(resolveFoodOnly.body.refund.totalRefundedPaise).toBe(15000);
-    expect(resolveFoodOnly.body.refund.settlementOutcome).toBe('REFUNDED_FOOD');
+    expect(closedShopResolution.body.status).toBe('RESOLVED_CUSTOMER');
+    expect(closedShopResolution.body.refund.totalRefundedPaise).toBe(15800);
+    expect(closedShopResolution.body.refund.settlementOutcome).toBe('REFUNDED_FULL');
 
     // (g) Negative adjustment created when refunding after payable already PAID, recovered in next batch
     // First clear existing eligible payables (forfeitedExpired) by leaving it PENDING_HOLD or batching it
@@ -3749,7 +3640,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .send({ qrToken: collectedPaidOrd.qrToken, foodHandedOverConfirmed: true })
       .expect(200);
 
-    // COLLECTED order rejects kind !== WRONG_FOOD
+    // Collected orders only allow wrong or unsafe food disputes
     await request(app.getHttpServer())
       .post(`${prefix}/orders/${collectedPaidOrd.orderId}/dispute`)
       .set('Authorization', `Bearer ${cust.token}`)
@@ -3843,47 +3734,27 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(200);
 
     // (f) Fairness flags & signals:
-    // Check m1 current decisions: forfeitedA (UNSOLD), forfeitedUpheld (UNSOLD), forfeitedExpired (UNSOLD), lateCancelOrd (UNSOLD) = 4 UNSOLD decisions (< 10) -> NOT flagged yet!
+    // Four missed pickups and three dispute losses.
     const m1StatsBefore = await request(app.getHttpServer())
       .get(`${prefix}/admin/merchants/${m1.merchantId}/no-show-stats`)
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
-    expect(m1StatsBefore.body.last30Days.decisionsCount).toBe(4);
-    expect(m1StatsBefore.body.last30Days.unsoldCount).toBe(4);
+    expect(m1StatsBefore.body.last30Days.missedPickups).toBe(4);
     expect(m1StatsBefore.body.last30Days.disputesLost).toBe(3);
     expect(m1StatsBefore.body.reviewFlag).toBe(true);
 
-    // Test exact unsold-rate threshold on m2 (clean merchant with 0 disputes lost):
-    // 7 UNSOLD + 3 RESOLD = 10 decisions, 70.0% (NOT above 70%) -> NOT flagged!
-    for (let i = 0; i < 6; i++) {
+    // High missed pickup counts alone cannot imply a merchant decision or trigger a flag.
+    for (let count = 1; count <= 11; count++) {
       await makeNoShowForfeited(otherCust.token, m2.token, m2.locationId, l2.id);
+      if (count >= 9) {
+        const stats = await request(app.getHttpServer())
+          .get(`${prefix}/admin/merchants/${m2.merchantId}/no-show-stats`)
+          .set('Authorization', `Bearer ${adminToken}`).expect(200);
+        expect(stats.body.last30Days.missedPickups).toBe(count);
+        expect(stats.body.last30Days).not.toHaveProperty('unsoldRate');
+        expect(stats.body.reviewFlag).toBe(false);
+      }
     }
-    for (let i = 0; i < 3; i++) {
-      await makeNoShowResold(otherCust.token, m2.token, m2.locationId, l2.id);
-    }
-    // 9 decisions (6/9 = 66.7%) -> NOT flagged
-    await makeNoShowForfeited(otherCust.token, m2.token, m2.locationId, l2.id);
-    // Now 10 decisions (7 UNSOLD + 3 RESOLD = 70.0% exact) -> NOT flagged!
-    const m2At70 = await request(app.getHttpServer())
-      .get(`${prefix}/admin/merchants/${m2.merchantId}/no-show-stats`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .expect(200);
-    expect(m2At70.body.last30Days.decisionsCount).toBe(10);
-    expect(m2At70.body.last30Days.unsoldCount).toBe(7);
-    expect(m2At70.body.last30Days.resoldCount).toBe(3);
-    expect(m2At70.body.last30Days.unsoldRate).toBe(0.7);
-    expect(m2At70.body.reviewFlag).toBe(false);
-
-    // 11th decision UNSOLD -> 8/11 = 72.7% (> 70% with >= 10 decisions) -> FLAGGED!
-    await makeNoShowForfeited(otherCust.token, m2.token, m2.locationId, l2.id);
-    const m2Above70 = await request(app.getHttpServer())
-      .get(`${prefix}/admin/merchants/${m2.merchantId}/no-show-stats`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .expect(200);
-    expect(m2Above70.body.last30Days.decisionsCount).toBe(11);
-    expect(m2Above70.body.last30Days.unsoldCount).toBe(8);
-    expect(m2Above70.body.reviewFlag).toBe(true);
-    expect(m2Above70.body.reviewFlagReason).toContain('> 70%');
 
     // GET /admin/merchants exposes reviewFlag and reviewFlagReason
     const adminMerchants = await request(app.getHttpServer())
@@ -3891,8 +3762,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
     const m2Row = adminMerchants.body.find((m: any) => m.id === m2.merchantId);
-    expect(m2Row.reviewFlag).toBe(true);
-    expect(m2Row.reviewFlagReason).toContain('8/11');
+    expect(m2Row.reviewFlag).toBe(false);
+    expect(m2Row.reviewFlagReason).toBeFalsy();
     expect(m2Row.payoutAccount).toBeTruthy();
     expect(m2Row.payoutAccount.verified).toBe(true);
     expect(m2Row.payoutAccount.bankAccountEnc).toBeUndefined();
@@ -3906,8 +3777,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
 
     await db.execute(
       `UPDATE orders
-       SET no_show_at = DATE_SUB(NOW(3), INTERVAL 35 DAY),
-           seller_decision_at = DATE_SUB(NOW(3), INTERVAL 35 DAY)
+       SET no_show_at = DATE_SUB(NOW(3), INTERVAL 35 DAY)
        WHERE customer_id = ?`,
       [otherCust.userId],
     );
@@ -3976,10 +3846,24 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(200);
     expect(pageRes.headers['content-type']).toContain('text/html');
     expect(pageRes.text).toContain('https://checkout.razorpay.com/v1/checkout.js');
+    expect(pageRes.text).toContain('No cancellation after payment');
     const checkoutCsp = String(pageRes.headers['content-security-policy'] ?? '');
     expect(checkoutCsp).toContain('https://checkout.razorpay.com');
     expect(checkoutCsp).toContain('https://api.razorpay.com');
     expect(checkoutCsp).toContain('https://lumberjack.razorpay.com');
+
+    expect(pageRes.headers['cache-control']).toContain('no-store');
+    const scriptPolicy = checkoutCsp.split(';').find(s => s.trim().startsWith('script-src '));
+    expect(scriptPolicy).not.toContain("'unsafe-inline'");
+    const nonce = scriptPolicy?.match(/'nonce-([a-f0-9]{64})'/)?.[1];
+    expect(nonce).toBeDefined();
+    expect(pageRes.text).toContain(`<script nonce="${nonce}">`);
+    const nextPage = await request(app.getHttpServer())
+      .get(`${prefix}/checkout/${attemptId}`)
+      .query({ t: validToken })
+      .expect(200);
+    expect(nextPage.headers['content-security-policy']).not.toContain(nonce);
+    expect(nextPage.text).not.toContain(nonce);
 
     // Other routes retain strict CSP without checkout.razorpay.com
     const publicRes = await request(app.getHttpServer())
@@ -3988,6 +3872,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(publicRes.body.providerMode).toBe('simulated');
     const strictCsp = String(publicRes.headers['content-security-policy'] ?? '');
     expect(strictCsp).not.toContain('https://checkout.razorpay.com');
+    expect(strictCsp).not.toContain("'unsafe-inline'");
 
     // Expired token is rejected (401) on GET & POST complete
     const expiredToken = signCheckoutToken(
@@ -4107,6 +3992,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .set('Authorization', `Bearer ${m.token}`)
       .expect(403);
 
+    await request(app.getHttpServer()).patch(prefix+'/auth/me').set('Authorization','Bearer '+cust.token)
+      .send({notificationsEnabled:true}).expect(200);
     // Register a push token for this customer
     await request(app.getHttpServer())
       .post(`${prefix}/notifications/push-tokens`)
@@ -4156,7 +4043,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .set('Authorization', `Bearer ${cust.token}`)
       .expect(409);
 
-    // NO_SHOW -> 409
+    // A missed pickup automatically settles and remains disputable.
     await db.execute(
       `UPDATE orders
        SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 2 HOUR)
@@ -4164,17 +4051,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       [orderId],
     );
     await noShowService.detectAndMarkNoShows(50);
-    await request(app.getHttpServer())
-      .delete(`${prefix}/auth/me`)
-      .set('Authorization', `Bearer ${cust.token}`)
-      .expect(409);
-
-    // Settle as NO_SHOW_FORFEITED, then open a dispute -> 409 while dispute is OPEN
-    await request(app.getHttpServer())
-      .post(`${prefix}/merchant/no-shows/${orderId}/decision`)
-      .set('Authorization', `Bearer ${m.token}`)
-      .send({ outcome: 'UNSOLD' })
-      .expect(200);
+    expect(await db.query('SELECT status FROM orders WHERE id = ?', [orderId]))
+      .toEqual([{ status: 'NO_SHOW_FORFEITED' }]);
     const dispRes = await request(app.getHttpServer())
       .post(`${prefix}/orders/${orderId}/dispute`)
       .set('Authorization', `Bearer ${cust.token}`)
@@ -4185,12 +4063,12 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .set('Authorization', `Bearer ${cust.token}`)
       .expect(409);
 
-    // Resolve the dispute -> creates REFUND_FOOD_ONLY refund + settles order cleanly
+    // Resolve the dispute -> creates a full refund + settles order cleanly
     await request(app.getHttpServer())
       .post(`${prefix}/admin/disputes/${dispRes.body.id}/resolve`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
-        resolution: 'REFUND_FOOD_ONLY',
+        resolution: 'REFUND_FULL',
         note: 'Verified arrival; refund food subtotal',
       })
       .expect(200);
@@ -4473,7 +4351,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     const gNewRes = await request(app.getHttpServer())
       .post(`${prefix}/auth/google`)
       .set('X-Client-Surface', 'customer')
-      .send({ idToken: devToken('new-google-user@gmail.com', 'Google New') })
+      .send({ noticeVersion:'pilot-1', idToken: devToken('new-google-user@gmail.com', 'Google New') })
       .expect(200);
 
     expect(gNewRes.body.user.role).toBe('CUSTOMER');
@@ -4550,6 +4428,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     const custEmailRes = await request(app.getHttpServer())
       .post(`${prefix}/auth/register/customer`)
       .send({
+        noticeVersion:'pilot-1',
         email: 'recover-email@test.local',
         password: 'OldPassword123!',
         fullName: 'Recover Email User',
@@ -4625,6 +4504,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     await request(app.getHttpServer())
       .post(`${prefix}/auth/register/customer`)
       .send({
+        noticeVersion:'pilot-1',
         email: 'unverified-phone-rec@test.local',
         password: 'Password123!',
         fullName: 'Unverified Phone',
@@ -4678,7 +4558,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     // 3. Google-created customer starts with hasPasswordSet=false, can set initial password via /change or /forgot/google
     const gUserRes = await request(app.getHttpServer())
       .post(`${prefix}/auth/google`)
-      .send({ idToken: devToken('google-rec-user@gmail.com', 'Google Rec User', 'sub-rec-1') })
+      .send({ noticeVersion:'pilot-1', idToken: devToken('google-rec-user@gmail.com', 'Google Rec User', 'sub-rec-1') })
       .expect(200);
     expect(gUserRes.body.user.hasPasswordSet).toBe(false);
     expect(gUserRes.body.user.hasGoogleLinked).toBe(true);
@@ -4806,7 +4686,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
 
     const gSignUp = await request(app.getHttpServer())
       .post(`${prefix}/auth/google`)
-      .send({ idToken: devToken('p12-google@gmail.com', 'P12 Google User', 'p12-google-sub') })
+      .send({ noticeVersion:'pilot-1', idToken: devToken('p12-google@gmail.com', 'P12 Google User', 'p12-google-sub') })
       .expect(200);
     expect(gSignUp.body.user.emailVerified).toBe(true);
 
@@ -5492,6 +5372,31 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(storeBefore.body.store.businessName).not.toBe(renamedStore);
     expect(storeBefore.body.listings.some((l: any) => l.id === listingRes.body.id)).toBe(true);
 
+    const filtered = await request(app.getHttpServer())
+      .get(`${prefix}/discovery/stores/${merchant.locationId}?maxTotalPaise=19900`)
+      .expect(200);
+    expect(filtered.body.listings).toEqual([]);
+    const nearby = await request(app.getHttpServer())
+      .get(`${prefix}/discovery/stores?maxTotalPaise=19900&radiusKm=10`).expect(200);
+    expect(nearby.body.items.some((s: any) => s.locationId === merchant.locationId)).toBe(false);
+    const offer = storeBefore.body.listings.find((l: any) => l.id === listingRes.body.id);
+    expect(offer.estimatedPlatformFeePaise).toBeGreaterThan(0);
+    expect(offer.estimatedTotalPayablePaise).toBe(
+      19900 + offer.estimatedPlatformFeePaise + offer.estimatedPlatformFeeTaxPaise,
+    );
+
+    // Expo opens this listing from the catalogue before posting a reservation.
+    const detail = await request(app.getHttpServer())
+      .get(`${prefix}/discovery/listings/${listingRes.body.id}`).expect(200);
+    expect(detail.body).toMatchObject({
+      locationId: merchant.locationId,
+      merchant: { businessName: storeBefore.body.store.businessName },
+      location: { id: merchant.locationId, addressLine1: expect.any(String), lat: expect.any(Number), lng: expect.any(Number) },
+      feeRule: { feeMinPaise: expect.any(Number) },
+      estimatedPlatformFeePaise: offer.estimatedPlatformFeePaise,
+      estimatedTotalPayablePaise: offer.estimatedTotalPayablePaise,
+    });
+
     // Admin approves request -> public storefront reflects updated name & cover
     await request(app.getHttpServer())
       .post(`${prefix}/admin/profile-requests/${prSubmit.body.id}/review`)
@@ -5510,6 +5415,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(matchedStore.coverImageUrl).toBe(upload1.body.url);
     expect(matchedStore.pickupSlots).toEqual(['19:00', '20:45']);
     expect(matchedStore.startingFromTotalPaise).toBeGreaterThan(19900);
+    expect(matchedStore.startingPlatformFeePaise).toBe(offer.estimatedPlatformFeePaise);
+    expect(matchedStore.startingPlatformFeeTaxPaise).toBe(offer.estimatedPlatformFeeTaxPaise);
 
     // 4. Merchant staff creation & role/status update
     const staffEmail = `staff-upd-${suffix}@test.local`;
@@ -5545,5 +5452,1396 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(200);
     expect(locUpdate.body.preferredAddress).toBe('42 Hospital Road, Near Sadar Chowk');
     expect(locUpdate.body.preferredLat).toBeCloseTo(27.9475, 4);
+  });
+
+  it('checks, rotates and rolls back bank account encryption as a single transaction', async () => {
+    const { rotatePayoutKey } = await import('../../src/database/cli-rotate-payout-key');
+    const current = config.PAYOUT_DATA_KEY;
+    const next = crypto.randomBytes(32).toString('base64');
+    const readAccounts = () => db.query<mysql.RowDataPacket[]>(
+      'SELECT * FROM merchant_payout_accounts ORDER BY id',
+    );
+    const merchant = await registerVerifiedMerchant('rotate');
+    const insert = (id: string, data: Buffer) => db.execute(
+      `INSERT INTO merchant_payout_accounts
+        (id, merchant_id, account_holder_name, bank_account_enc, bank_account_last4, verified_at)
+        VALUES (?, ?, 'Test merchant', ?, '1234', NOW(3))`,
+      [id, merchant.merchantId, data],
+    );
+    const first = await registerVerifiedMerchant('rotation-first');
+    await db.execute(
+      `INSERT INTO merchant_payout_accounts
+        (id, merchant_id, account_holder_name, bank_account_enc, bank_account_last4)
+        VALUES (?, ?, 'Earlier merchant', ?, '5678')`,
+      [crypto.randomUUID(), first.merchantId, encryptField('000000005678', current)],
+    );
+    const lastId = 'zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz';
+    await insert(lastId, Buffer.alloc(1));
+    const damaged = await readAccounts();
+    await expect(rotatePayoutKey(db, current, next, 'apply')).rejects.toThrow();
+    expect(await readAccounts()).toEqual(damaged);
+
+    await db.execute('UPDATE merchant_payout_accounts SET bank_account_enc = ? WHERE id = ?', [
+      encryptField('000000001234', current), lastId,
+    ]);
+    const before = await readAccounts();
+    const count = before.filter(row => row.bank_account_enc).length;
+    await expect(rotatePayoutKey(db, current, current, 'apply')).rejects.toThrow();
+    expect(await rotatePayoutKey(db, current, next, 'check')).toBe(count);
+    expect(await readAccounts()).toEqual(before);
+    expect(await rotatePayoutKey(db, current, next, 'apply')).toBe(count);
+    const after = await readAccounts();
+    expect(after).toHaveLength(before.length);
+    for (const [index, row] of after.entries()) {
+      const original = before[index]!;
+      expect({ ...row, bank_account_enc: null }).toEqual({ ...original, bank_account_enc: null });
+      if (!original.bank_account_enc) {
+        expect(row.bank_account_enc).toBeNull();
+        continue;
+      }
+      expect(row.bank_account_enc).not.toEqual(original.bank_account_enc);
+      expect(decryptField(row.bank_account_enc, next)).toBe(decryptField(original.bank_account_enc, current));
+    }
+    expect(await rotatePayoutKey(db, next, current, 'apply')).toBe(count);
+  });
+
+  it('preserves one INR settlement when provider events arrive out of order', async () => {
+    const shop = await registerVerifiedMerchant('settle');
+    const listing = await publishListing(shop.token, shop.locationId);
+    const customer = await registerCustomer('settle');
+    const auth = `Bearer ${customer.token}`;
+    const { body: order } = await request(app.getHttpServer()).post(`${prefix}/reservations`)
+      .set('Authorization', auth)
+      .send({ locationId: shop.locationId, items: [{ listingId: listing.id, quantity: 1 }] })
+      .expect(201);
+    const { body: attempt } = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${order.id}/payment/initiate`)
+      .set('Authorization', auth).send({}).expect(201);
+    const payment = {
+      id: 'pay_' + crypto.randomUUID(), order_id: attempt.gatewayOrderId,
+      amount: order.totalPayablePaise, currency: 'INR',
+    };
+    const deliver = async (event: string, entity = payment) => {
+      const raw = JSON.stringify({ event, payload: { payment: { entity } } }, null, 2) + '\n';
+      const response = await request(app.getHttpServer())
+        .post(`${prefix}/payments/webhooks/razorpay`)
+        .set('Content-Type', 'application/json')
+        .set('X-Razorpay-Event-Id', crypto.randomUUID())
+        .set('X-Razorpay-Signature', hmacSha256Hex(config.RAZORPAY_WEBHOOK_SECRET, raw))
+        .send(raw).expect(200);
+      return response.body;
+    };
+    const state = async () => (await db.query<mysql.RowDataPacket[]>(
+      `SELECT o.status, o.reservation_fee_payment_status AS paid, o.pickup_code,
+        o.dezzlr_receipt_number, pa.status AS attempt, pa.gateway_payment_id
+       FROM orders o JOIN payment_attempts pa ON pa.order_id = o.id WHERE o.id = ?`,
+      [order.id],
+    ))[0]!;
+    const pending = await state();
+    expect(pending).toMatchObject({ status: 'PAYMENT_PENDING', attempt: 'CREATED', pickup_code: null });
+    expect(await deliver('payment.captured', { ...payment, currency: 'USD' }))
+      .toMatchObject({ status: 'FAILED', code: 'PAYMENT_AMOUNT_MISMATCH' });
+    expect(await state()).toEqual(pending);
+    await deliver('payment.captured');
+    const settled = await state();
+    expect(settled).toMatchObject({
+      status: 'CONFIRMED', paid: 'PAID', attempt: 'CAPTURED', gateway_payment_id: payment.id,
+    });
+    expect(settled.pickup_code).toHaveLength(6);
+    await deliver('payment.authorized');
+    await deliver('payment.failed', { ...payment, id: 'pay_earlier' });
+    expect(await state()).toEqual(settled);
+    expect(await db.query("SELECT id FROM order_events WHERE order_id = ? AND to_status = 'CONFIRMED'", [order.id]))
+      .toHaveLength(1);
+    expect(await db.query('SELECT id FROM refunds WHERE order_id = ?', [order.id])).toHaveLength(0);
+
+    const extra = { ...payment, id: 'pay_' + crypto.randomUUID() };
+    expect(await deliver('payment.authorized', extra)).toMatchObject({ code: 'PAYMENT_SETTLEMENT_CONFLICT' });
+    const finance = async () => (await request(app.getHttpServer()).get(`${prefix}/admin/finance/summary`)
+      .set('Authorization', `Bearer ${adminToken}`).expect(200)).body;
+    const before = await finance();
+    const duplicate = await deliver('payment.captured', extra);
+    expect((await finance()).duplicateCharges).toMatchObject({ outstandingPaise: payment.amount, refundedPaise: 0 });
+    expect(duplicate).toMatchObject({ status: 'DUPLICATE_REFUND_REQUIRED' });
+    expect(await deliver('payment.captured', extra)).toMatchObject({ duplicateRefundId: duplicate.duplicateRefundId });
+    // Other scenarios leave more than one batch of notifications queued. Run this job first.
+    await db.execute("UPDATE background_jobs SET run_at = '2000-01-01' WHERE dedupe_key = ?", ['duplicate:' + duplicate.duplicateRefundId]);
+    await jobsWorker.runOnce();
+    expect(await db.query('SELECT status FROM background_jobs WHERE dedupe_key = ?', ['duplicate:' + duplicate.duplicateRefundId]))
+      .toEqual([{ status: 'COMPLETED' }]);
+    await jobsWorker.executeJob('AUTO_REFUND', { duplicateRefundId: duplicate.duplicateRefundId });
+    expect(await paymentGateway.fetchRefunds(extra.id)).toMatchObject([
+      { paymentId: extra.id, amountPaise: payment.amount, status: 'processed' },
+    ]);
+    expect(await paymentGateway.fetchRefunds(payment.id)).toHaveLength(0);
+    expect(await finance()).toMatchObject({
+      duplicateCharges: { outstandingPaise: 0, refundedPaise: payment.amount },
+      grossChargedPaise: before.grossChargedPaise, checkPaise: before.checkPaise,
+    });
+    expect(await db.query('SELECT amount_paise, status FROM duplicate_payment_refunds WHERE order_id = ?', [order.id]))
+      .toEqual([{ amount_paise: payment.amount, status: 'PROCESSED' }]);
+    expect(await deliver('payment.captured', extra)).toMatchObject({ status: 'DUPLICATE_REFUNDED' });
+    expect(await db.query('SELECT id FROM background_jobs WHERE dedupe_key = ?', ['duplicate:' + duplicate.duplicateRefundId])).toHaveLength(1);
+    expect(await db.query('SELECT id FROM refunds WHERE order_id = ?', [order.id])).toHaveLength(0);
+    expect(await state()).toEqual(settled);
+  });
+
+  it('does not refund an existing capture after missed pickup settlement', async () => {
+    const { orderId } = await paidOrder('replay');
+    await db.execute('UPDATE orders SET pickup_slot_end = DATE_SUB(NOW(3), INTERVAL 1 DAY) WHERE id = ?', [orderId]);
+    await noShowService.detectAndMarkNoShows();
+    const [row] = await db.query<mysql.RowDataPacket[]>(
+      'SELECT * FROM payment_attempts WHERE order_id = ?', [orderId],
+    );
+    const result = await app.get(PaymentsService).settleGatewayPayment({
+      gatewayOrderId: row!.gateway_order_id, gatewayPaymentId: row!.gateway_payment_id,
+      capturedAmountPaise: row!.amount_paise, capturedCurrency: 'INR', alreadyCaptured: true,
+      actorType: 'SYSTEM', actorId: null, rawPayload: {},
+    });
+    expect(result.status).toBe('NO_SHOW_FORFEITED');
+    expect(await db.query('SELECT id FROM refunds WHERE order_id = ?', [orderId])).toHaveLength(0);
+  });
+
+  async function paidOrder(tag: string) {
+    const shop = await registerVerifiedMerchant(tag);
+    const listing = await publishListing(shop.token, shop.locationId);
+    const customer = await registerCustomer(tag);
+    const auth = `Bearer ${customer.token}`;
+    const { body: order } = await request(app.getHttpServer()).post(`${prefix}/reservations`)
+      .set('Authorization', auth)
+      .send({ locationId: shop.locationId, items: [{ listingId: listing.id, quantity: 1 }] })
+      .expect(201);
+    await request(app.getHttpServer()).post(`${prefix}/orders/${order.id}/payment/simulate`)
+      .set('Authorization', auth).send({ outcome: 'success' }).expect(200);
+    return { auth, orderId: order.id as string, amount: order.totalPayablePaise as number, listingId: listing.id };
+  }
+
+  it('accepts unsafe food disputes on collected orders', async () => {
+    const { orderId, auth } = await paidOrder('unsafe');
+    await db.execute("UPDATE orders SET status = 'COLLECTED', collected_at = NOW(3) WHERE id = ?", [orderId]);
+    await request(app.getHttpServer()).post(`${prefix}/orders/${orderId}/dispute`).set('Authorization', auth)
+      .send({ kind: 'UNSAFE_FOOD', description: 'Food was spoiled' }).expect(201);
+  });
+
+  it('reserves the refundable balance until the outstanding request completes', async () => {
+    const { orderId, amount } = await paidOrder('rfbalance');
+    const issue = (kind: 'PARTIAL' | 'FULL') => db.withTransaction(conn =>
+      refundsService.requestRefundInTx(conn, { orderId, kind, amountPaise: 100, reason: 'Balance check' }),
+    );
+    const pending = await issue('PARTIAL');
+    expect((await issue('PARTIAL')).refundId).toBe(pending.refundId);
+    await expect(issue('FULL')).rejects.toMatchObject({ response: { code: 'REFUND_IN_PROGRESS' } });
+    await refundsService.processRefund(pending.refundId);
+    const rest = await issue('FULL');
+    expect(rest.amountPaise).toBe(amount - 100);
+    await refundsService.processRefund(rest.refundId);
+    expect(await db.query('SELECT refunded_paise FROM orders WHERE id = ?', [orderId]))
+      .toEqual([{ refunded_paise: amount }]);
+  });
+
+  it('keeps a pending provider refund out of the ledger until reconciliation', async () => {
+    const { orderId, amount } = await paidOrder('rfpending');
+    const { refundId } = await db.withTransaction(conn =>
+      refundsService.requestRefundInTx(conn, { orderId, kind: 'FULL', reason: 'Pending check' }),
+    );
+    const [attempt] = await db.query<mysql.RowDataPacket[]>(
+      'SELECT gateway_payment_id FROM payment_attempts WHERE order_id = ?', [orderId],
+    );
+    const gatewayRefundId = 'rfnd_' + crypto.randomUUID();
+    const detail = {
+      id: gatewayRefundId, paymentId: attempt!.gateway_payment_id, amountPaise: amount,
+      notes: { ref: refundId }, status: 'pending',
+    };
+    const send = jest.spyOn(paymentGateway, 'refundPayment').mockResolvedValue({ gatewayRefundId, status: 'PENDING' });
+    const lookup = jest.spyOn(paymentGateway, 'fetchRefunds')
+      .mockResolvedValueOnce([]).mockResolvedValueOnce([detail])
+      .mockResolvedValueOnce([{ ...detail, status: 'processed' }]);
+    try {
+      await expect(refundsService.processRefund(refundId)).resolves.toMatchObject({ status: 'PENDING' });
+      await expect(jobsWorker.executeJob('AUTO_REFUND', { refundId })).rejects.toThrow(/pending/i);
+      expect(await db.query(
+        `SELECT r.status, r.gateway_refund_id, o.refunded_paise FROM refunds r
+         JOIN orders o ON o.id = r.order_id WHERE r.id = ?`, [refundId],
+      )).toEqual([{ status: 'PENDING', gateway_refund_id: gatewayRefundId, refunded_paise: 0 }]);
+      await jobsWorker.executeJob('AUTO_REFUND', { refundId });
+      await jobsWorker.executeJob('AUTO_REFUND', { refundId });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(await db.query('SELECT refunded_paise FROM orders WHERE id = ?', [orderId]))
+        .toEqual([{ refunded_paise: amount }]);
+    } finally {
+      send.mockRestore();
+      lookup.mockRestore();
+    }
+  });
+
+  it('enforces settlement uniqueness, money bounds and refund ownership in MySQL', async () => {
+    const { orderId, listingId } = await paidOrder('dbmoney');
+    const other = await paidOrder('dbother');
+    const conn = await db.getPool().getConnection();
+    try {
+      await conn.beginTransaction();
+      const errors: number[] = [];
+      async function probe(sql: string, params: string[]) {
+        await conn.query('SAVEPOINT probe');
+        try {
+          await conn.execute(sql, params);
+          errors.push(0);
+        } catch (error) {
+          errors.push((error as mysql.QueryError).errno ?? -1);
+        }
+        await conn.query('ROLLBACK TO SAVEPOINT probe');
+      }
+      await probe('UPDATE food_listings SET reserved_qty = -1 WHERE id = ?', [listingId]);
+      await probe('UPDATE orders SET refunded_paise = amount_charged_paise + 1 WHERE id = ?', [orderId]);
+      await probe('UPDATE orders SET total_paise = total_paise - 1 WHERE id = ?', [orderId]);
+      await probe('UPDATE payment_attempts SET refunded_paise = amount_paise + 1 WHERE order_id = ?', [orderId]);
+      await probe(`INSERT INTO payment_attempts
+        (id, order_id, provider, idempotency_key, gateway_order_id, gateway_payment_id, amount_paise, status)
+        SELECT UUID(), order_id, provider, UUID(), UUID(), UUID(), amount_paise, 'CAPTURED'
+        FROM payment_attempts WHERE order_id = ?`, [orderId]);
+      const insertRefund = `INSERT INTO refunds (id, order_id, payment_attempt_id, amount_paise, reason)
+        SELECT UUID(), ?, id, ?, 'Integrity probe' FROM payment_attempts WHERE order_id = ?`;
+      await probe(insertRefund, [orderId, '0', orderId]);
+      await probe(insertRefund, [other.orderId, '100', orderId]);
+      expect(errors).toEqual([3819, 3819, 3819, 3819, 1062, 3819, 1452]);
+    } finally {
+      await conn.rollback();
+      conn.release();
+    }
+  });
+
+  it('rolls back inventory for listings with no common pickup window', async () => {
+    const shop = await registerVerifiedMerchant('no-overlap');
+    const customer = await registerCustomer('no-overlap');
+    const first = await publishListing(shop.token, shop.locationId);
+    const second = await publishListing(shop.token, shop.locationId, {
+      ...futurePickupWindow(), title: 'Later pickup',
+    });
+    const { body } = await request(app.getHttpServer()).post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${customer.token}`)
+      .send({ locationId: shop.locationId, items: [first, second].map(l => ({ listingId: l.id, quantity: 1 })) })
+      .expect(400);
+    expect(body.code).toBe('INVALID_PICKUP_SLOT');
+    expect(await db.query('SELECT reserved_qty FROM food_listings WHERE location_id = ?', [shop.locationId]))
+      .toEqual([{ reserved_qty: 0 }, { reserved_qty: 0 }]);
+  });
+
+  it('requires a complete requested window inside the listing to the millisecond', async () => {
+    const shop = await registerVerifiedMerchant('slot-edge');
+    const customer = await registerCustomer('slot-edge');
+    const slot = futurePickupWindow();
+    const listing = await publishListing(shop.token, shop.locationId, slot);
+    const reserve = (pickupSlotStart?: string, pickupSlotEnd?: string) =>
+      request(app.getHttpServer()).post(`${prefix}/reservations`).set('Authorization', `Bearer ${customer.token}`)
+        .send({ locationId: shop.locationId, items: [{ listingId: listing.id, quantity: 1 }], pickupSlotStart, pickupSlotEnd });
+    await reserve(slot.pickupStart).expect(400);
+    await reserve(undefined, slot.pickupEnd).expect(400);
+    await reserve(new Date(Date.parse(slot.pickupStart) - 1).toISOString(), slot.pickupEnd).expect(400);
+    await reserve(slot.pickupStart, new Date(Date.parse(slot.pickupEnd) + 1).toISOString()).expect(400);
+    await reserve(slot.pickupStart, slot.pickupEnd).expect(201);
+  });
+
+  it('cannot expire a paid hold when a competing capture finishes first', async () => {
+    const { orderId, listingId } = await paidOrder('paidhold');
+    const release = await db.withTransaction(conn => app.get(ReservationsService)
+      .releaseReservationInTx(conn, orderId, 'EXPIRED', 'SYSTEM', null, 'Late capture cleanup'));
+    expect(release).toEqual({ released: false, orderStatus: 'CONFIRMED' });
+    expect(await db.query('SELECT reserved_qty FROM food_listings WHERE id = ?', [listingId]))
+      .toEqual([{ reserved_qty: 1 }]);
+  });
+
+  it('refuses a cart above the signed INT paise limit without leaving holds', async () => {
+    const shop = await registerVerifiedMerchant('bigcart');
+    const customer = await registerCustomer('bigcart');
+    const items = [];
+    const slot = futurePickupWindow();
+    for (let n = 0; n < 11; n++) {
+      const listing = await publishListing(shop.token, shop.locationId, {
+        ...slot, title: 'Cart limit item ' + n, totalQty: 20, maxPerOrder: 20,
+        originalPricePaise: 10_000_000, discountedPricePaise: 9_999_999,
+      });
+      items.push({ listingId: listing.id, quantity: 20 });
+    }
+    const { body } = await request(app.getHttpServer()).post(`${prefix}/reservations`)
+      .set('Authorization', `Bearer ${customer.token}`).send({ locationId: shop.locationId, items }).expect(400);
+    expect(body.code).toBe('ORDER_TOTAL_OUT_OF_RANGE');
+    expect(await db.query('SELECT id FROM food_listings WHERE location_id = ? AND reserved_qty > 0', [shop.locationId]))
+      .toHaveLength(0);
+  });
+
+  it.each(['qrToken', 'pickupCode'] as const)('checks both ends of the collection window with %s', async kind => {
+    const shop = await registerVerifiedMerchant('timing-' + kind.toLowerCase());
+    const listing = await publishListing(shop.token, shop.locationId);
+    const customer = await registerCustomer('timing-' + kind.toLowerCase());
+    const auth = `Bearer ${customer.token}`;
+    const { body: order } = await request(app.getHttpServer()).post(`${prefix}/reservations`)
+      .set('Authorization', auth)
+      .send({ locationId: shop.locationId, items: [{ listingId: listing.id, quantity: 1 }] })
+      .expect(201);
+    const { body: ticket } = await request(app.getHttpServer())
+      .post(`${prefix}/orders/${order.id}/payment/simulate`)
+      .set('Authorization', auth).send({ outcome: 'success' }).expect(200);
+    expect(ticket[kind]).toBeTruthy();
+    const [slot] = await db.query<mysql.RowDataPacket[]>(
+      'SELECT pickup_slot_start, pickup_slot_end FROM orders WHERE id = ?', [order.id],
+    );
+    const opens = slot!.pickup_slot_start.getTime() - config.QR_EARLY_PICKUP_MINUTES * 60000;
+    const closes = slot!.pickup_slot_end.getTime() + config.QR_LATE_GRACE_MINUTES * 60000;
+    const pickup = app.get(QrCollectionService);
+    const owner = shop.owner;
+    const input = { [kind]: ticket[kind] };
+    const collect = () => pickup.verifyAndCollect(owner, { ...input, foodHandedOverConfirmed: true });
+    const clock = jest.spyOn(Date, 'now');
+    try {
+      for (const time of [opens - 1, closes + 1]) {
+        clock.mockReturnValue(time);
+        const outside = { response: { code: 'OUTSIDE_PICKUP_WINDOW' } };
+        await expect(pickup.inspectQr(owner, input)).rejects.toMatchObject(outside);
+        await expect(collect()).rejects.toMatchObject(outside);
+      }
+      for (const time of [opens, opens + 1, closes - 1, closes]) {
+        clock.mockReturnValue(time);
+        await expect(pickup.inspectQr(owner, input)).resolves.toMatchObject({ orderId: order.id });
+      }
+      clock.mockReturnValue(kind === 'qrToken' ? opens : closes);
+      await expect(collect()).resolves.toMatchObject({ status: 'COLLECTED', orderId: order.id });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('limits paid dispatch to 200 requests per IST day across provider instances, including timeouts', async () => {
+    const obs = new ObservabilityService();
+    const moduleForPaidSms = () => Test.createTestingModule({
+      providers: [
+        Msg91Provider, { provide: APP_CONFIG, useValue: {
+          ...config, SMS_PROVIDER: 'msg91', SMS_AUTH_KEY: 'fixture', SMS_TEMPLATE_ID: 'fixture', SMS_SENDER_ID: 'fixture',
+        } },
+        { provide: DatabaseService, useValue: { execute: db.execute.bind(db) } },
+        { provide: ObservabilityService, useValue: obs },
+      ],
+    }).compile();
+    const one = await moduleForPaidSms();
+    const two = await moduleForPaidSms();
+    const first = one.get(Msg91Provider);
+    const second = two.get(Msg91Provider);
+    const accepted = { ok: true, json: async () => ({ type: 'success' }) } as Response;
+    const transport = jest.spyOn(global, 'fetch').mockResolvedValue(accepted);
+    const beforeMidnight = Date.parse('2030-01-01T18:29:59.999Z');
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(beforeMidnight);
+    try {
+      const number = '+919000000000';
+      transport.mockRejectedValueOnce(new Error('simulated timeout'));
+      await expect(first.sendOtp(number, '000000')).rejects.toThrow();
+      const concurrent = await Promise.allSettled([
+        first.sendOtp(number, '000000'), first.sendOtp(number, '000000'),
+      ]);
+      expect(concurrent.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+      expect(transport).toHaveBeenCalledTimes(2);
+      const batch = await Promise.allSettled(Array.from({ length: 204 }, (_, index) =>
+        (index % 2 ? first : second).sendOtp('+9191' + String(index).padStart(8, '0'), '000000')));
+      expect(batch.filter(r => r.status === 'fulfilled')).toHaveLength(198);
+      expect(transport).toHaveBeenCalledTimes(200);
+      await expect(second.sendOtp(number, '000000')).rejects.toMatchObject({
+        response: { code: 'SMS_DAILY_LIMIT' },
+      });
+      expect(transport).toHaveBeenCalledTimes(200);
+      clock.mockReturnValue(beforeMidnight + 1);
+      await second.sendOtp(number, '000000');
+      expect(transport).toHaveBeenCalledTimes(201);
+      expect(obs.renderPrometheus()).toContain('dezzlr_sms_dispatch_total 201');
+    } finally {
+      clock.mockRestore();
+      transport.mockRestore();
+      await one.close();
+      await two.close();
+    }
+  });
+
+  it('reports daily SMS thresholds on the admin dashboard and attempts each webhook once', async () => {
+    const url = 'https://alerts.example.invalid/sms';
+    const settings = {
+      ...config, SMS_ALERT_WEBHOOK_URL: url, SMS_AUTH_KEY: 'fixture',
+      SMS_TEMPLATE_ID: 'fixture', SMS_SENDER_ID: 'fixture',
+    };
+    const obs = new ObservabilityService();
+    const providers = [new Msg91Provider(settings, db, obs), new Msg91Provider(settings, db, obs)];
+    const day = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+    const next = new Date(Date.parse(day) + 86400000).toISOString().slice(0, 10);
+    const alerts: unknown[] = [];
+    const transport = jest.spyOn(global, 'fetch').mockImplementation(async (target, options) => {
+      if (String(target) === url) {
+        alerts.push(JSON.parse(String(options?.body)));
+        return new Response(null, { status: alerts.length === 1 ? 503 : 204 });
+      }
+      return Response.json({ type: 'success' });
+    });
+    const check = async (requests: number, severity: string) => {
+      const res = await request(app.getHttpServer()).get(`${prefix}/admin/sms-usage`)
+        .set('Authorization', `Bearer ${adminToken}`).expect(200);
+      expect(res.body).toEqual({
+        requests, severity, limit: 200, istDay: day, resetsAt: next + 'T00:00:00+05:30',
+      });
+    };
+    const batch = (size: number) => Promise.allSettled(Array.from({ length: size }, (_, i) =>
+      providers[i % 2]!.sendOtp('+9192' + String(i).padStart(8, '0'), '000000')));
+    try {
+      await check(0, 'normal');
+      await db.execute('INSERT INTO sms_daily_usage (ist_day, requests) VALUES (?, 149)', [day]);
+      await check(149, 'normal');
+      expect((await batch(1))[0]?.status).toBe('fulfilled');
+      await check(150, 'warning');
+      expect((await batch(49)).every(r => r.status === 'fulfilled')).toBe(true);
+      await check(199, 'warning');
+      expect((await batch(6)).filter(r => r.status === 'fulfilled')).toHaveLength(1);
+      await check(200, 'critical');
+      await check(200, 'critical');
+      expect(alerts).toEqual([150, 200].map(requests => ({
+        event: 'sms_daily_usage', istDay: day, requests, limit: 200,
+        severity: requests === 150 ? 'warning' : 'critical', resetsAt: next + 'T00:00:00+05:30',
+      })));
+      expect(obs.renderPrometheus()).toContain('dezzlr_sms_alert_failed_total 1');
+      expect(obs.renderPrometheus()).toContain('dezzlr_sms_alert_sent_total 1');
+
+      // The new IST day owns a separate pair of thresholds. Cross both concurrently.
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.parse(next + 'T00:00:00+05:30'));
+      try {
+        await db.execute('INSERT INTO sms_daily_usage (ist_day, requests) VALUES (?, 148)', [next]);
+        expect((await batch(55)).filter(r => r.status === 'fulfilled')).toHaveLength(52);
+        expect(alerts).toHaveLength(4);
+        expect(alerts.slice(2)).toEqual(expect.arrayContaining([
+          expect.objectContaining({ istDay: next, requests: 150, severity: 'warning' }),
+          expect.objectContaining({ istDay: next, requests: 200, severity: 'critical' }),
+        ]));
+      } finally {
+        clock.mockRestore();
+      }
+    } finally {
+      transport.mockRestore();
+    }
+  });
+
+  it('distinguishes missing Expo tickets, acceptance and receipt outcomes without re-sending', async () => {
+    const customer = await registerCustomer('expo-receipts');
+    await request(app.getHttpServer()).patch(prefix+'/auth/me').set('Authorization','Bearer '+customer.token)
+      .send({notificationsEnabled:true}).expect(200);
+    const obs = new ObservabilityService();
+    const push = new NotificationsService(db, {
+      ...config, NODE_ENV: 'staging', PUSH_DELIVERY_ENABLED: true,
+    }, obs);
+    const tokens = Array.from({ length: 5 }, (_, index) => ({
+      expoPushToken: 'fixture-device-' + index, platform: 'android' as const,
+    }));
+    for (const token of tokens) await push.registerPushToken(customer.userId, token);
+    const transport = jest.spyOn(global, 'fetch');
+    const send = {
+      userId: customer.userId, type: 'GENERAL', title: 'Fixture', body: 'Message',
+      notificationId: crypto.randomUUID(),
+    };
+    const response = (data: unknown) => ({ ok: true, json: async () => ({ data }) }) as Response;
+    try {
+      const disabled = new NotificationsService(db, { ...config, PUSH_DELIVERY_ENABLED: false }, obs);
+      expect(await disabled.deliverNotificationJob(send)).toMatchObject({ pushAttempted: 0 });
+      expect(transport).not.toHaveBeenCalled();
+      transport.mockResolvedValueOnce(response([
+        { status: 'ok', id: 'ticket-1' }, { status: 'ok', id: 'ticket-2' },
+        { status: 'ok', id: 'ticket-3' }, { status: 'ok', id: 'ticket-4' },
+      ]));
+      expect(await push.deliverNotificationJob(send)).toMatchObject({
+        pushAttempted: 5, pushAccepted: 4, pushUnknown: 1, pushRejected: 0,
+      });
+      const [job] = await db.query<mysql.RowDataPacket[]>(
+        `SELECT payload_json, TIMESTAMPDIFF(SECOND, created_at, run_at) AS delay_s
+         FROM background_jobs WHERE job_type = 'CHECK_PUSH_RECEIPTS'`,
+      );
+      expect(job!.delay_s).toBe(900);
+      expect(JSON.stringify(job!.payload_json)).not.toContain('fixture-device');
+      const sent = JSON.parse(String(transport.mock.calls[0]![1]!.body));
+      const previousDevice = sent[2].to;
+      await db.execute('UPDATE push_tokens SET last_seen_at = DATE_ADD(last_seen_at, INTERVAL 1 SECOND) WHERE expo_push_token = ?', [previousDevice]);
+      transport.mockResolvedValueOnce(response({
+        'ticket-1': { status: 'ok' },
+        'ticket-2': { status: 'error', details: { error: 'DeviceNotRegistered' } },
+        'ticket-3': { status: 'error', details: { error: 'DeviceNotRegistered' } },
+      }));
+      const receiptCheck = jest.spyOn(app.get(NotificationsService), 'checkPushReceipts')
+        .mockImplementation(payload => push.checkPushReceipts(payload));
+      try {
+        await jobsWorker.executeJob('CHECK_PUSH_RECEIPTS', job!.payload_json);
+      } finally {
+        receiptCheck.mockRestore();
+      }
+      expect(transport).toHaveBeenCalledTimes(2);
+      expect(String(transport.mock.calls[1]![0])).toContain('/push/getReceipts');
+      const disabledTokens = await db.query<mysql.RowDataPacket[]>(
+        'SELECT expo_push_token FROM push_tokens WHERE user_id = ? AND is_active = 0', [customer.userId],
+      );
+      expect(disabledTokens.map(t => t.expo_push_token)).toEqual([sent[1].to]);
+      expect(obs.renderPrometheus()).toContain('dezzlr_push_receipts_total{outcome="accepted"} 1');
+      expect(obs.renderPrometheus()).toContain('dezzlr_push_receipts_total{outcome="unknown"} 1');
+    } finally {
+      transport.mockRestore();
+    }
+  });
+
+  async function shopTeam(tag: string) {
+    const owner = await registerVerifiedMerchant(tag);
+    const customer = await registerCustomer(tag);
+    const email = `${tag}-staff@test.local`;
+    const password = crypto.randomBytes(18).toString('hex') + 'Aa1!';
+    await request(app.getHttpServer()).post(`${prefix}/merchant/staff`)
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({ email, password, fullName: 'Counter Staff', locationId: owner.locationId, staffRole: 'COUNTER_STAFF' })
+      .expect(201);
+    const { body: staff } = await request(app.getHttpServer()).post(`${prefix}/auth/login`)
+      .send({ email, password }).expect(200);
+    return { owner, customer, staff };
+  }
+
+  it('resolves the supported actor and merchant context for every controller permission', async () => {
+    const actors: Array<{ role: string; token: string; merchantId: string | null; id?: string }> = [
+      { role: 'ADMIN', token: adminToken, merchantId: null },
+    ];
+    for (const tag of ['a-roles', 'b-roles']) {
+      const { owner, customer, staff } = await shopTeam(tag);
+      actors.push(
+        { role: 'CUSTOMER', id: customer.userId, token: customer.token, merchantId: null },
+        { role: 'MERCHANT_OWNER', id: owner.owner.id, token: owner.token, merchantId: owner.merchantId },
+        { role: 'MERCHANT_STAFF', id: staff.user.id, token: staff.accessToken, merchantId: owner.merchantId },
+      );
+    }
+    expect(new Set(actors.slice(1).map(actor => actor.id))).toHaveProperty('size', 6);
+    expect(new Set(actors.map(actor => actor.merchantId).filter(Boolean))).toHaveProperty('size', 2);
+    const reflector = app.get(Reflector);
+    const guard = app.get(JwtAuthGuard);
+    let routes = 0;
+    let allowed = 0;
+    let pairings = 0;
+    for (const module of app.get(ModulesContainer).values()) {
+      for (const { metatype: controller } of module.controllers.values()) {
+        if (!controller) continue;
+        for (const key of Object.getOwnPropertyNames(controller.prototype)) {
+          const handler = controller.prototype[key];
+          if (typeof handler !== 'function' || !Reflect.hasMetadata(METHOD_METADATA, handler)) continue;
+          routes++;
+          const targets = [handler, controller];
+          if (reflector.getAllAndOverride(PUBLIC_KEY, targets)) {
+            expect(await guard.canActivate(new ExecutionContextHost([{}], controller as Type, handler))).toBe(true);
+            allowed++;
+            pairings++;
+            continue;
+          }
+          const roles = reflector.getAllAndOverride<string[]>(ROLES_KEY, targets);
+          const matchedRoles = new Set<string>();
+          for (const actor of actors) {
+            const { role } = actor;
+            if (roles?.length && !roles.includes(role)) continue;
+            const req = { headers: { authorization: `Bearer ${actor.token}` }, user: undefined };
+            const context = new ExecutionContextHost([req], controller as Type, handler);
+            expect(await guard.canActivate(context)).toBe(true);
+            expect(req.user).toMatchObject({ role, merchantId: actor.merchantId });
+            if (actor.id) expect(req.user).toMatchObject({ id: actor.id });
+            matchedRoles.add(role);
+            pairings++;
+          }
+          allowed += matchedRoles.size;
+        }
+      }
+    }
+    expect({ routes, allowed }).toEqual({ routes: 133, allowed: 224 });
+    expect(pairings).toBe(371);
+  });
+
+  it('keeps two shop teams and their customer orders independent through pickup', async () => {
+    const http = request(app.getHttpServer());
+    const createSale = async (tag: string) => {
+      const { owner, customer, staff } = await shopTeam(tag);
+      const listing = await publishListing(owner.token, owner.locationId);
+      const { body: order } = await http.post(`${prefix}/reservations`)
+        .set('Authorization', `Bearer ${customer.token}`)
+        .send({ locationId: owner.locationId, items: [{ listingId: listing.id, quantity: 1 }] })
+        .expect(201);
+      const { body: paid } = await http.post(`${prefix}/orders/${order.id}/payment/simulate`)
+        .set('Authorization', `Bearer ${customer.token}`).send({ outcome: 'success' }).expect(200);
+      return { owner, customer, staff, listing, orderId: order.id, qrToken: paid.qrToken };
+    };
+    const first = await createSale('east-shop');
+    const second = await createSale('west-shop');
+    expect(first.orderId).not.toBe(second.orderId);
+    const check = async (sale: typeof first, status: string) => {
+      const { owner, staff, customer, orderId, listing } = sale;
+      const read = async (token: string, route: string) =>
+        (await http.get(prefix + route).set('Authorization', `Bearer ${token}`).expect(200)).body;
+      expect(await read(customer.token, '/orders/my')).toMatchObject([{ id: orderId, status }]);
+      expect(await read(customer.token, '/orders/' + orderId)).toMatchObject({ id: orderId, status });
+      for (const token of [owner.token, staff.accessToken]) {
+        expect(await read(token, '/merchant/listings')).toMatchObject([{ id: listing.id }]);
+        expect(await read(token, '/merchant/orders')).toMatchObject([{ id: orderId, status }]);
+        expect(await read(token, '/merchant/orders?locationId=' + owner.locationId))
+          .toMatchObject([{ id: orderId, status }]);
+      }
+    };
+    await check(first, 'CONFIRMED');
+    await check(second, 'CONFIRMED');
+    await http.post(`${prefix}/merchant/qr/collect`)
+      .set('Authorization', `Bearer ${first.staff.accessToken}`)
+      .send({ qrToken: first.qrToken, foodHandedOverConfirmed: true }).expect(200);
+    await check(first, 'COLLECTED');
+    await check(second, 'CONFIRMED');
+  });
+  it.each(['success', 'failure'])('leaves a reassigned job alone after stale worker %s', async outcome => {
+    const id = crypto.randomUUID();
+    await db.execute(
+      `INSERT INTO background_jobs (id, job_type, payload_json, run_at)
+       VALUES (?, 'EXPIRE_RESERVATION', '{}', '2001-01-01')`, [id],
+    );
+    const execute = jest.spyOn(jobsWorker, 'executeJob').mockImplementationOnce(async () => {
+      await db.execute(
+        `UPDATE background_jobs SET locked_by = 'replacement', attempts = attempts + 1 WHERE id = ?`, [id],
+      );
+      if (outcome === 'failure') throw new Error('Simulated stale failure');
+    });
+    try {
+      const count = await jobsWorker.runOnce(1);
+      expect(await db.query('SELECT status, locked_by, attempts FROM background_jobs WHERE id = ?', [id]))
+        .toEqual([{ status: 'PROCESSING', locked_by: 'replacement', attempts: 2 }]);
+      expect(count).toBe(0);
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
+  it('keeps a single recurring schedule after retry exhaustion', async () => {
+    await jobsWorker.ensurePayoutEligibilityJobScheduled();
+    await db.execute(
+      `UPDATE background_jobs SET max_attempts = 1, run_at = '2000-01-01'
+       WHERE dedupe_key = 'payout-eligibility'`,
+    );
+    const pass = jest.spyOn(payoutsService, 'processPayoutEligibilityPass')
+      .mockRejectedValueOnce(new Error('Simulated payout outage'));
+    try {
+      await jobsWorker.runOnce(1);
+      expect(pass).toHaveBeenCalledTimes(1);
+      expect(await db.query(
+        `SELECT status, dedupe_key FROM background_jobs WHERE job_type = 'PAYOUT_ELIGIBILITY'
+         AND status IN ('PENDING', 'DEAD_LETTER') ORDER BY status`,
+      )).toEqual([
+        { status: 'PENDING', dedupe_key: 'payout-eligibility' },
+        { status: 'DEAD_LETTER', dedupe_key: null },
+      ]);
+    } finally {
+      pass.mockRestore();
+    }
+  });
+
+  it('reconciles a pending duplicate reversal without refunding the sale', async () => {
+    const { orderId, amount } = await paidOrder('dupwait');
+    const [attempt] = await db.query<mysql.RowDataPacket[]>(
+      'SELECT gateway_order_id, gateway_payment_id FROM payment_attempts WHERE order_id = ?', [orderId],
+    );
+    const extra = 'pay_' + crypto.randomUUID();
+    const send = async (event: string, item: string, entity: object) => {
+      const payload = { event, payload: { [item]: { entity } } };
+      const raw = Buffer.from(JSON.stringify(payload));
+      return app.get(PaymentsService).handleRazorpayWebhook(
+        raw, hmacSha256Hex(config.RAZORPAY_WEBHOOK_SECRET, raw), crypto.randomUUID(), payload,
+      );
+    };
+    const capture = { id: extra, order_id: attempt!.gateway_order_id, amount, currency: 'INR' };
+    const [a, b] = await Promise.all([
+      send('payment.captured', 'payment', capture), send('payment.captured', 'payment', capture),
+    ]);
+    if (!('duplicateRefundId' in a)) throw new Error('Expected a duplicate reversal');
+    const ref = a.duplicateRefundId;
+    expect(b).toMatchObject({ duplicateRefundId: ref });
+    const id = 'rfnd_' + crypto.randomUUID();
+    const refund = jest.spyOn(paymentGateway, 'refundPayment').mockResolvedValue({ gatewayRefundId: id, status: 'PENDING' });
+    try {
+      await expect(jobsWorker.executeJob('AUTO_REFUND', { duplicateRefundId: ref })).rejects.toThrow('still pending');
+      const entity = { id, amount, payment_id: extra, notes: { ref } };
+      await send('refund.processed', 'refund', { ...entity, payment_id: attempt!.gateway_payment_id });
+      expect(await db.query('SELECT status FROM duplicate_payment_refunds WHERE id = ?', [ref])).toEqual([{ status: 'PENDING' }]);
+      await send('refund.processed', 'refund', entity);
+      await send('refund.failed', 'refund', entity);
+      await jobsWorker.executeJob('AUTO_REFUND', { duplicateRefundId: ref });
+      expect(refund).toHaveBeenCalledTimes(1);
+      expect(await db.query('SELECT status FROM duplicate_payment_refunds WHERE id = ?', [ref])).toEqual([{ status: 'PROCESSED' }]);
+      expect(await db.query('SELECT status, refunded_paise FROM orders WHERE id = ?', [orderId]))
+        .toEqual([{ status: 'CONFIRMED', refunded_paise: 0 }]);
+    } finally {
+      refund.mockRestore();
+    }
+  });
+
+  it('retries an interrupted refund event and ignores unrelated refund amounts', async () => {
+    const { orderId, amount } = await paidOrder('whretry');
+    const { refundId } = await db.withTransaction(conn =>
+      refundsService.requestRefundInTx(conn, { orderId, kind: 'FULL', reason: 'Event retry' }),
+    );
+    const [attempt] = await db.query<mysql.RowDataPacket[]>(
+      'SELECT gateway_payment_id FROM payment_attempts WHERE order_id = ?', [orderId],
+    );
+    const entity = { id: 'rfnd_' + crypto.randomUUID(), amount, payment_id: attempt!.gateway_payment_id, notes: { ref: refundId } };
+    const deliver = (id: string, changes = {}) => {
+      const payload = { event: 'refund.processed', payload: { refund: { entity: { ...entity, ...changes } } } };
+      const raw = Buffer.from(JSON.stringify(payload));
+      return app.get(PaymentsService).handleRazorpayWebhook(raw, hmacSha256Hex(config.RAZORPAY_WEBHOOK_SECRET, raw), id, payload);
+    };
+    const eventId = crypto.randomUUID();
+    const mark = jest.spyOn(refundsService, 'markRefundProcessedInTx').mockRejectedValueOnce(new Error('Interrupted'));
+    try {
+      await expect(deliver(eventId)).rejects.toThrow('Interrupted');
+    } finally {
+      mark.mockRestore();
+    }
+    expect(await db.query(
+      "SELECT id FROM payment_webhook_events WHERE provider_event_id = ? AND processing_status = 'PROCESSED'", [eventId],
+    )).toHaveLength(0);
+    for (const changes of [{ amount: amount - 1 }, { payment_id: 'pay_different' }, { notes: {} }]) {
+      await deliver(crypto.randomUUID(), changes);
+      expect(await db.query('SELECT refunded_paise FROM orders WHERE id = ?', [orderId])).toEqual([{ refunded_paise: 0 }]);
+    }
+    await expect(deliver(eventId)).resolves.toMatchObject({ status: 'REFUNDED' });
+    await expect(deliver(eventId)).resolves.toMatchObject({ deduplicated: true });
+    expect(await db.query('SELECT refunded_paise FROM orders WHERE id = ?', [orderId])).toEqual([{ refunded_paise: amount }]);
+  });
+
+  async function authorizedAttempt(tag: string, lastUnit = false) {
+    const shop = await registerVerifiedMerchant(tag);
+    const listing = await publishListing(shop.token, shop.locationId, lastUnit ? { totalQty: 1, maxPerOrder: 1 } : {});
+    const customer = await registerCustomer(tag);
+    const auth = `Bearer ${customer.token}`;
+    const { body: order } = await request(app.getHttpServer()).post(`${prefix}/reservations`)
+      .set('Authorization', auth).send({ locationId: shop.locationId, items: [{ listingId: listing.id, quantity: 1 }] }).expect(201);
+    const { body: attempt } = await request(app.getHttpServer()).post(`${prefix}/orders/${order.id}/payment/initiate`)
+      .set('Authorization', auth).send({}).expect(201);
+    return { order, attempt, auth, listing, locationId: shop.locationId, owner: `Bearer ${shop.token}` };
+  }
+
+  it('replaces a colliding simulated gateway order ID without another createOrder call', async () => {
+    const first = await authorizedAttempt('gateway-first');
+    const create = jest.spyOn(paymentGateway, 'createOrder').mockResolvedValueOnce({
+      provider: 'SIMULATED_RAZORPAY', gatewayOrderId: first.attempt.gatewayOrderId,
+    });
+    try {
+      const second = await authorizedAttempt('gateway-second');
+      expect(second.attempt.gatewayOrderId).not.toBe(first.attempt.gatewayOrderId);
+      expect(create).toHaveBeenCalledTimes(1);
+    } finally {
+      create.mockRestore();
+    }
+  });
+
+  it('handles a pickup code collision between lookup and confirmation without another capture', async () => {
+    const prior = await paidOrder('pickup-first');
+    const [row] = await db.query<mysql.RowDataPacket[]>('SELECT pickup_code FROM orders WHERE id=?', [prior.orderId]);
+    const { order, attempt } = await authorizedAttempt('pickup-race', true);
+    const service = app.get(PaymentsService);
+    const code = jest.spyOn(service as unknown as { generateUniquePickupCodeInTx(): Promise<string> },
+      'generateUniquePickupCodeInTx').mockResolvedValueOnce(row!.pickup_code);
+    const capture = jest.spyOn(paymentGateway, 'capturePayment');
+    try {
+      await service.settleGatewayPayment({
+        gatewayOrderId: attempt.gatewayOrderId, gatewayPaymentId: 'pay_' + crypto.randomUUID(),
+        alreadyCaptured: false, capturedAmountPaise: attempt.amountPaise, capturedCurrency: 'INR',
+        actorType: 'SYSTEM', actorId: null, rawPayload: {},
+      });
+      expect(capture).toHaveBeenCalledTimes(1);
+      const rows = await db.query<mysql.RowDataPacket[]>('SELECT status,pickup_code FROM orders WHERE id=?', [order.id]);
+      expect(rows[0]!.status).toBe('CONFIRMED');
+      expect(rows[0]!.pickup_code).not.toBe(row!.pickup_code);
+      expect(await db.query("SELECT id FROM order_events WHERE order_id=? AND to_status='CONFIRMED'", [order.id])).toHaveLength(1);
+    } finally {
+      code.mockRestore();
+      capture.mockRestore();
+    }
+  });
+
+  it.each([1, 3])('recovers from %i receipt number collision(s) without repeating settlement', async (collisions) => {
+    const existing = await paidOrder('prior' + collisions);
+    const [prior] = await db.query<mysql.RowDataPacket[]>(
+      'SELECT dezzlr_receipt_number FROM orders WHERE id = ?', [existing.orderId],
+    );
+    const suffix = Buffer.from(prior!.dezzlr_receipt_number.split('-').pop(), 'hex');
+    const { order, attempt, auth, owner } = await authorizedAttempt('collision' + collisions, true);
+    const entity = { id: 'pay_' + crypto.randomUUID(), order_id: attempt.gatewayOrderId, amount: attempt.amountPaise, currency: 'INR' };
+    const eventId = 'evt_' + crypto.randomUUID();
+    const raw = JSON.stringify({ id: eventId, event: 'payment.captured', payload: { payment: { entity } } });
+    const deliver = () => request(app.getHttpServer()).post(`${prefix}/payments/webhooks/razorpay`)
+      .set('Content-Type', 'application/json')
+      .set('X-Razorpay-Event-Id', eventId)
+      .set('X-Razorpay-Signature', hmacSha256Hex(config.RAZORPAY_WEBHOOK_SECRET, raw)).send(raw);
+    const state = () => db.query<mysql.RowDataPacket[]>(
+      `SELECT o.status, o.reservation_fee_payment_status fee, o.settlement_outcome outcome,
+              o.dezzlr_receipt_number receipt, o.amount_charged_paise charged, o.platform_fee_paise platform,
+              o.refunded_paise refunded, p.status attempt, p.settled, p.gateway_payment_id payment,
+              p.amount_paise amount, w.provider_event_id eventId, w.gateway_payment_id reported, w.signature_valid valid,
+              w.processing_status event, w.claim_id claim, m.amount_paise payable, m.status payableStatus,
+              l.available_qty available, l.reserved_qty reserved, l.collected_qty collected,
+              (SELECT COUNT(*) FROM order_events WHERE order_id=o.id AND to_status='CONFIRMED') confirmations
+       FROM orders o JOIN payment_attempts p ON p.order_id=o.id
+       JOIN payment_webhook_events w ON w.gateway_order_id=p.gateway_order_id
+       JOIN order_items i ON i.order_id=o.id JOIN food_listings l ON l.id=i.listing_id
+       LEFT JOIN merchant_payables m ON m.order_id=o.id WHERE o.id=?`, [order.id],
+    );
+    const held = {
+      status: 'PAYMENT_PENDING', fee: 'PENDING', outcome: null, receipt: null, charged: 15800, platform: 800,
+      refunded: 0, attempt: 'CREATED', settled: null, payment: null, event: 'RETRYABLE', claim: null,
+      amount: 15800, eventId, reported: entity.id, valid: 1,
+      payable: null, payableStatus: null, available: 0, reserved: 1, collected: 0, confirmations: 0,
+    };
+    const capture = jest.spyOn(paymentGateway, 'capturePayment');
+    const randomBytes = crypto.randomBytes;
+    let draws = 0;
+    try {
+      // Force a real MySQL unique-index violation, leaving QR randomness alone.
+      const random = jest.spyOn(crypto, 'randomBytes').mockImplementation((size) =>
+        size === suffix.length && ++draws <= collisions ? suffix : randomBytes(size));
+      let response;
+      try {
+        response = await deliver();
+      } finally {
+        random.mockRestore();
+      }
+      if (collisions === 3) {
+        expect(response.status).toBe(500);
+        expect(await state()).toEqual([held]);
+        response = await deliver();
+      }
+      expect(response.status).toBe(200);
+      expect(draws).toBe(collisions === 3 ? 3 : 2);
+      const receipt = response.body.dezzlrReceiptNumber;
+      expect(receipt).toMatch(/^DZ-FEE-/);
+      expect(receipt).not.toBe(prior!.dezzlr_receipt_number);
+      const confirmed = { ...held, status: 'CONFIRMED', fee: 'PAID', receipt, attempt: 'CAPTURED',
+        settled: 1, payment: entity.id, event: 'PROCESSED', confirmations: 1 };
+      const checkReplay = async (expected: Record<string, unknown>) => {
+        expect(await state()).toEqual([expected]);
+        expect((await deliver().expect(200)).body.deduplicated).toBe(true);
+        expect(await app.get(PaymentsService).reconcileOrderPayment(order.id))
+          .toEqual({ action: 'CHECKED_' + expected.status });
+        expect(await state()).toEqual([expected]);
+      };
+      await checkReplay(confirmed);
+      const { body } = await request(app.getHttpServer()).get(`${prefix}/orders/${order.id}`)
+        .set('Authorization', auth).expect(200);
+      const collect = () => request(app.getHttpServer()).post(`${prefix}/merchant/qr/collect`)
+        .set('Authorization', owner).send({ qrToken: body.qrToken, foodHandedOverConfirmed: true });
+      await collect().expect(200);
+      await collect().expect(409);
+      await checkReplay({ ...confirmed, status: 'COLLECTED', outcome: 'COLLECTED', reserved: 0,
+        collected: 1, payable: 15000, payableStatus: 'PENDING_HOLD' });
+      expect(capture).not.toHaveBeenCalled();
+      for (const table of ['refunds', 'duplicate_payment_refunds']) {
+        expect(await db.query(`SELECT id FROM ${table} WHERE order_id=?`, [order.id])).toEqual([]);
+      }
+    } finally {
+      capture.mockRestore();
+    }
+  });
+
+  it('gives the last unit to exactly one of eight independent customers', async () => {
+    const shop = await registerVerifiedMerchant('lastunit');
+    const listing = await publishListing(shop.token, shop.locationId, { totalQty: 1, maxPerOrder: 1 });
+    const buyers = await Promise.all(Array.from({ length: 8 }, (_, i) => registerCustomer('last' + i)));
+    const results = await Promise.all(buyers.map(buyer => request(app.getHttpServer())
+      .post(`${prefix}/reservations`).set('Authorization', `Bearer ${buyer.token}`)
+      .send({ locationId: shop.locationId, items: [{ listingId: listing.id, quantity: 1 }] })));
+    expect(results.map(r => r.status).sort()).toEqual([201, ...Array(7).fill(409)]);
+    expect(await db.query('SELECT order_id FROM order_items WHERE listing_id = ?', [listing.id]))
+      .toEqual([{ order_id: results.find(r => r.status === 201)!.body.id }]);
+    expect(await db.query('SELECT available_qty, reserved_qty FROM food_listings WHERE id = ?', [listing.id]))
+      .toEqual([{ available_qty: 0, reserved_qty: 1 }]);
+  });
+
+  it.each([false, true])('expires during capture with competing reservation = %s', async taken => {
+    const { order, attempt, listing, locationId } = await authorizedAttempt(taken ? 'racegone' : 'racefree', true);
+    const rival = await registerCustomer(taken ? 'rivalone' : 'rivaltwo');
+    const payment = 'pay_' + crypto.randomUUID();
+    // Pause at the external boundary, after preflight has committed but before settlement.
+    const capture = jest.spyOn(paymentGateway, 'capturePayment').mockImplementationOnce(async () => {
+      await db.execute('UPDATE orders SET reservation_expires_at = NOW(3) - INTERVAL 1 SECOND WHERE id = ?', [order.id]);
+      await expect(app.get(ReservationsService).expireOrderIfPastDeadline(order.id)).resolves.toBe(true);
+      if (taken) {
+        await request(app.getHttpServer()).post(`${prefix}/reservations`)
+          .set('Authorization', `Bearer ${rival.token}`)
+          .send({ locationId, items: [{ listingId: listing.id, quantity: 1 }] }).expect(201);
+      }
+      return { id: payment, orderId: attempt.gatewayOrderId, status: 'captured',
+        captured: true, amountPaise: attempt.amountPaise, currency: 'INR' };
+    });
+    try {
+      const result = await app.get(PaymentsService).settleGatewayPayment({
+        gatewayOrderId: attempt.gatewayOrderId, gatewayPaymentId: payment,
+        capturedAmountPaise: attempt.amountPaise, capturedCurrency: 'INR', alreadyCaptured: false,
+        actorType: 'WEBHOOK', actorId: null, rawPayload: {},
+      });
+      expect(capture).toHaveBeenCalledTimes(1);
+      if (taken) {
+        expect(result.status).toBe('REFUND_REQUIRED');
+        await refundsService.processRefund(String('refundId' in result && result.refundId));
+      }
+      expect(await db.query('SELECT status, refunded_paise, pickup_code FROM orders WHERE id = ?', [order.id]))
+        .toEqual([{ status: taken ? 'REFUNDED' : 'CONFIRMED', refunded_paise: taken ? attempt.amountPaise : 0,
+          pickup_code: taken ? null : expect.any(String) }]);
+      expect(await db.query('SELECT available_qty, reserved_qty FROM food_listings WHERE id = ?', [listing.id]))
+        .toEqual([{ available_qty: 0, reserved_qty: 1 }]);
+    } finally {
+      capture.mockRestore();
+    }
+  });
+
+  it('retries capture after a transient error and never confirms an unverified capture response', async () => {
+    const { order, attempt } = await authorizedAttempt('capretry');
+    const entity = { id: 'pay_' + crypto.randomUUID(), order_id: attempt.gatewayOrderId, amount: attempt.amountPaise, currency: 'INR' };
+    const payload = { event: 'payment.authorized', payload: { payment: { entity } } };
+    const eventId = crypto.randomUUID();
+    const raw = Buffer.from(JSON.stringify(payload));
+    const send = () => app.get(PaymentsService).handleRazorpayWebhook(
+      raw, hmacSha256Hex(config.RAZORPAY_WEBHOOK_SECRET, raw), eventId, payload,
+    );
+    const valid = { id: entity.id, orderId: entity.order_id, amountPaise: entity.amount, currency: 'INR', captured: true, status: 'captured' };
+    const capture = jest.spyOn(paymentGateway, 'capturePayment')
+      .mockRejectedValueOnce(new Error('Transient error'))
+      .mockResolvedValueOnce({ ...valid, captured: false })
+      .mockResolvedValueOnce({ ...valid, amountPaise: entity.amount + 1 })
+      .mockResolvedValueOnce(valid);
+    try {
+      await expect(send()).rejects.toThrow('Transient error');
+      for (let i = 0; i < 2; i++) {
+        await expect(send()).rejects.toMatchObject({ response: { code: 'CAPTURE_NOT_VERIFIED' } });
+        expect(await db.query('SELECT status FROM orders WHERE id = ?', [order.id])).toEqual([{ status: 'PAYMENT_PENDING' }]);
+      }
+      // A recent claim is not proof that the capture completed.
+      await db.execute(
+        `UPDATE payment_webhook_events SET processing_status = 'PROCESSING', claim_id = UUID(),
+         processed_at = NOW(3) WHERE provider_event_id = ?`, [eventId],
+      );
+      await expect(send()).rejects.toMatchObject({ response: { code: 'WEBHOOK_IN_PROGRESS' } });
+      await db.execute(
+        `UPDATE payment_webhook_events SET processed_at = DATE_SUB(NOW(3), INTERVAL 5 MINUTE)
+         WHERE provider_event_id = ?`, [eventId],
+      );
+      await expect(send()).resolves.toMatchObject({ status: 'CONFIRMED' });
+      await expect(send()).resolves.toMatchObject({ deduplicated: true });
+      expect(capture).toHaveBeenCalledTimes(4);
+    } finally {
+      capture.mockRestore();
+    }
+  });
+
+  it('can capture a simulated authorization before a local payment ID is stored', async () => {
+    const { attempt } = await authorizedAttempt('simauth');
+    await expect(app.get(PaymentsService).settleGatewayPayment({
+      gatewayOrderId: attempt.gatewayOrderId, gatewayPaymentId: 'pay_' + crypto.randomUUID(),
+      capturedAmountPaise: attempt.amountPaise, capturedCurrency: 'INR', alreadyCaptured: false,
+      actorType: 'WEBHOOK', actorId: null, rawPayload: {},
+    })).resolves.toMatchObject({ status: 'CONFIRMED' });
+  });
+
+  it.each(['slot', 'stock'])('rechecks %s after gateway capture before confirming recovered stock', async cause => {
+    const { order, attempt, listing } = await authorizedAttempt(cause === 'slot' ? 'clockmove' : 'foodstop');
+    await db.withTransaction(conn => app.get(ReservationsService)
+      .releaseReservationInTx(conn, order.id, 'EXPIRED', 'SYSTEM', null, 'Hold expired'));
+    const payment = 'pay_' + crypto.randomUUID();
+    const capture = jest.spyOn(paymentGateway, 'capturePayment').mockImplementationOnce(async () => {
+      if (cause === 'slot') {
+        await db.execute('UPDATE orders SET pickup_slot_end = NOW(3) WHERE id = ?', [order.id]);
+      } else {
+        await db.execute("UPDATE food_listings SET status = 'MODERATED_BLOCKED' WHERE id = ?", [listing.id]);
+      }
+      return { id: payment, orderId: attempt.gatewayOrderId, status: 'captured',
+        captured: true, amountPaise: attempt.amountPaise, currency: 'INR' };
+    });
+    try {
+      const result = await app.get(PaymentsService).settleGatewayPayment({
+        gatewayOrderId: attempt.gatewayOrderId, gatewayPaymentId: payment,
+        capturedAmountPaise: attempt.amountPaise, capturedCurrency: 'INR', alreadyCaptured: false,
+        actorType: 'WEBHOOK', actorId: null, rawPayload: {},
+      });
+      expect(capture).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ status: 'REFUND_REQUIRED' });
+      await refundsService.processRefund(String('refundId' in result && result.refundId));
+      expect(await db.query('SELECT status, refunded_paise, pickup_code FROM orders WHERE id = ?', [order.id]))
+        .toEqual([{ status: 'REFUNDED', refunded_paise: attempt.amountPaise, pickup_code: null }]);
+      expect(await db.query('SELECT reserved_qty, available_qty FROM food_listings WHERE id = ?', [listing.id]))
+        .toEqual([{ reserved_qty: 0, available_qty: cause === 'stock' ? 4 : 5 }]);
+    } finally {
+      capture.mockRestore();
+    }
+  });
+
+  it.each([true, false])('does not recover after the booked slot ends (expiry swept %s)', async (swept) => {
+    const { order, attempt, listing } = await authorizedAttempt(swept ? 'swept' : 'unswept');
+    await db.execute('UPDATE orders SET pickup_slot_end = NOW(3), reservation_expires_at = NOW(3) WHERE id = ?', [order.id]);
+    if (swept) await db.withTransaction(conn => app.get(ReservationsService)
+      .releaseReservationInTx(conn, order.id, 'EXPIRED', 'SYSTEM', null, 'Expired'));
+    const result = await app.get(PaymentsService).settleGatewayPayment({
+      gatewayOrderId: attempt.gatewayOrderId, gatewayPaymentId: 'pay_' + crypto.randomUUID(),
+      capturedAmountPaise: attempt.amountPaise, capturedCurrency: 'INR', alreadyCaptured: true,
+      actorType: 'WEBHOOK', actorId: null, rawPayload: {},
+    });
+    expect(result).toMatchObject({ status: 'REFUND_REQUIRED' });
+    await refundsService.processRefund(String('refundId' in result && result.refundId));
+    expect(await db.query('SELECT status, refunded_paise FROM orders WHERE id = ?', [order.id]))
+      .toEqual([{ status: 'REFUNDED', refunded_paise: attempt.amountPaise }]);
+    expect(await db.query('SELECT available_qty, reserved_qty FROM food_listings WHERE id = ?', [listing.id]))
+      .toEqual([{ available_qty: 5, reserved_qty: 0 }]);
+  });
+
+  it('releases an unpaid hold exactly once and refunds a later capture without restoring it', async () => {
+    const { order, attempt, auth, listing } = await authorizedAttempt('release');
+    const release = () => request(app.getHttpServer()).post(`${prefix}/orders/${order.id}/cancel`).set('Authorization', auth);
+    await release().expect(201);
+    await release().expect(409);
+    const result = await app.get(PaymentsService).settleGatewayPayment({
+      gatewayOrderId: attempt.gatewayOrderId, gatewayPaymentId: 'pay_' + crypto.randomUUID(),
+      capturedAmountPaise: attempt.amountPaise, capturedCurrency: 'INR', alreadyCaptured: true,
+      actorType: 'WEBHOOK', actorId: null, rawPayload: {},
+    });
+    expect(result).toMatchObject({ status: 'REFUND_REQUIRED' });
+    await refundsService.processRefund(String('refundId' in result && result.refundId));
+    expect(await db.query('SELECT status, refunded_paise FROM orders WHERE id = ?', [order.id]))
+      .toEqual([{ status: 'REFUNDED', refunded_paise: attempt.amountPaise }]);
+    expect(await db.query('SELECT available_qty, reserved_qty FROM food_listings WHERE id = ?', [listing.id]))
+      .toEqual([{ available_qty: 5, reserved_qty: 0 }]);
+  });
+
+  it('uses calendar-valid IST finance ranges and rejects ambiguous timestamps', async () => {
+    const range = (from: string, to = from) => request(app.getHttpServer())
+      .get(`${prefix}/admin/finance/summary`).query({ from, to }).set('Authorization', `Bearer ${adminToken}`);
+    expect((await range('2028-02-29').expect(200)).body).toMatchObject({
+      from: '2028-02-28T18:30:00.000Z', to: '2028-02-29T18:29:59.999Z',
+    });
+    await range('2027-02-29').expect(400);
+    await range('2026-12-17T12:00:00').expect(400);
+    await range('2026-12-17T12:00:00+05:30').expect(200);
+    await range('2026-12-17', '2026-12-16').expect(400);
+  });
+
+  it('recovers all reported captures after a lost delivery and a failure event', async () => {
+    const { order, attempt } = await authorizedAttempt('sweepall');
+    await db.execute("UPDATE payment_attempts SET status='FAILED', created_at=NOW(3)-INTERVAL 6 MINUTE WHERE order_id=?", [order.id]);
+    const base = { orderId: attempt.gatewayOrderId, amountPaise: attempt.amountPaise, currency: 'INR', captured: true, status: 'captured' };
+    const captures = ['pay_sweep_a', 'pay_sweep_b'];
+    const lookup = jest.spyOn(paymentGateway, 'fetchOrderPayments').mockImplementation(async id =>
+      id === attempt.gatewayOrderId ? captures.map(id => ({ ...base, id })) : []);
+    try {
+      await app.get(PaymentsService).reconcileStaleGatewayAttempts();
+      expect(await db.query('SELECT status FROM orders WHERE id=?', [order.id])).toEqual([{ status: 'CONFIRMED' }]);
+      await jobsWorker.executeJob('RECONCILE_PAYMENT', { orderId: order.id });
+      expect(await db.query('SELECT amount_paise FROM duplicate_payment_refunds WHERE order_id=?', [order.id]))
+        .toEqual([{ amount_paise: attempt.amountPaise }]);
+      captures.push('pay_sweep_c');
+      await app.get(PaymentsService).reconcileStaleGatewayAttempts();
+      const extras = await db.query<mysql.RowDataPacket[]>('SELECT id FROM duplicate_payment_refunds WHERE order_id=?', [order.id]);
+      expect(extras).toHaveLength(2);
+      for (const extra of extras) {
+        await jobsWorker.executeJob('AUTO_REFUND', { duplicateRefundId: extra.id });
+      }
+      await jobsWorker.executeJob('RECONCILE_PAYMENT', { orderId: order.id });
+      expect(await db.query('SELECT status, refunded_paise FROM orders WHERE id=?', [order.id]))
+        .toEqual([{ status: 'CONFIRMED', refunded_paise: 0 }]);
+      expect(await db.query('SELECT status FROM duplicate_payment_refunds WHERE order_id=?', [order.id]))
+        .toEqual([{ status: 'PROCESSED' }, { status: 'PROCESSED' }]);
+    } finally { lookup.mockRestore(); }
+  });
+
+  it('stores one inbox reminder across retries and suppresses overdue reminders', async () => {
+    const { orderId } = await paidOrder('reminder');
+    const [row] = await db.query<mysql.RowDataPacket[]>('SELECT customer_id FROM orders WHERE id=?', [orderId]);
+    const run = () => jobsWorker.executeJob('PICKUP_REMINDER', { orderId, userId: row!.customer_id });
+    await Promise.all([run(), run()]);
+    const pushes = await db.query<mysql.RowDataPacket[]>(
+      'SELECT payload_json FROM background_jobs WHERE dedupe_key=?', ['notify:pickup:' + orderId],
+    );
+    expect(pushes).toHaveLength(1);
+    const deliver = jest.spyOn(app.get(NotificationsService), 'deliverNotificationJob');
+    try {
+      await jobsWorker.executeJob('NOTIFY_USER', pushes[0]!.payload_json);
+      expect(deliver).toHaveBeenCalledTimes(1);
+      await db.execute('UPDATE orders SET pickup_slot_end = NOW(3) WHERE id=?', [orderId]);
+      await jobsWorker.executeJob('NOTIFY_USER', pushes[0]!.payload_json);
+      expect(deliver).toHaveBeenCalledTimes(1);
+    } finally { deliver.mockRestore(); }
+    await db.execute("UPDATE notifications SET created_at=NOW(3)-INTERVAL 5 MINUTE WHERE user_id=? AND type='PICKUP_REMINDER'", [row!.customer_id]);
+    await run();
+    expect(await db.query("SELECT id FROM notifications WHERE user_id=? AND type='PICKUP_REMINDER'", [row!.customer_id])).toHaveLength(1);
+  });
+  describe('Phase 9', () => {
+    const http = () => request(app.getHttpServer());
+    const admin = () => 'Bearer ' + adminToken;
+    async function fixture(tag: string) {
+      const { owner, customer, staff } = await shopTeam(tag);
+      const listing = await publishListing(owner.token, owner.locationId, { totalQty: 12 });
+      const merchant = 'Bearer ' + owner.token;
+      const auth = 'Bearer ' + customer.token;
+      const hold = (token = auth, id = listing.id) => http().post(prefix+'/reservations')
+        .set('Authorization',token).send({ locationId: owner.locationId, items: [{ listingId:id, quantity:1 }] });
+      async function pay(id = listing.id) {
+        const {body: order} = await hold(auth,id).expect(201);
+        const {body: ticket} = await http().post(prefix+'/orders/'+order.id+'/payment/simulate')
+          .set('Authorization',auth).send({outcome:'success'}).expect(200);
+        return {...ticket, id:order.id, total:order.totalPayablePaise};
+      }
+      const qr = (action:string, credential:object, token=merchant) => http().post(prefix+'/merchant/qr/'+action)
+        .set('Authorization',token).send({...credential,foodHandedOverConfirmed:true});
+      const block = () => http().post(prefix+'/admin/listings/'+listing.id+'/moderate')
+        .set('Authorization',admin()).send({action:'BLOCK',reason:'Safety stop'});
+      return {owner, customer, staff, listing, merchant, auth, hold, pay, qr, block};
+    }
+
+    it('recalls sibling tickets and unpaid holds, preserving unrelated sales and refund identity', async () => {
+      const f = await fixture('recall');
+      const other = await publishListing(f.owner.token,f.owner.locationId,{title:'Different fresh roll'});
+      const untouched = await f.pay(other.id);
+      const a = await f.pay(), b = await f.pay();
+      const {body: unpaid} = await f.hold().expect(201);
+      await http().post(prefix+'/merchant/orders/'+a.id+'/cancel').set('Authorization',f.merchant)
+        .send({unsafeFood:true,reason:'Unsafe tray'}).expect(201);
+      for (const key of ['qrToken','pickupCode']) {
+        await f.qr('inspect',{[key]:b[key]}).expect(409);
+        await f.qr('collect',{[key]:b[key]}).expect(409);
+      }
+      await Promise.all([f.block().expect(201),f.block().expect(201)]);
+      for (const ticket of [a,b]) {
+        const rows = await db.query<any[]>('SELECT id,amount_paise FROM refunds WHERE order_id=?',[ticket.id]);
+        expect(rows).toEqual([{id:expect.any(String),amount_paise:ticket.total}]);
+        await refundsService.processRefund(rows[0].id);
+        await refundsService.processRefund(rows[0].id);
+        expect(await db.query('SELECT status,refunded_paise FROM orders WHERE id=?',[ticket.id]))
+          .toEqual([{status:'REFUNDED',refunded_paise:ticket.total}]);
+      }
+      expect(await db.query('SELECT status FROM orders WHERE id=?',[unpaid.id])).toEqual([{status:'FOOD_SAFETY_BLOCKED'}]);
+      expect(await db.query('SELECT reserved_qty FROM food_listings WHERE id=?',[f.listing.id])).toEqual([{reserved_qty:0}]);
+      await f.qr('collect',{pickupCode:untouched.pickupCode}).expect(200);
+    });
+
+    it.each(['qrToken','pickupCode'])('serializes real MySQL safety stop and simultaneous %s handover', async key => {
+      const f = await fixture('race9'+key.toLowerCase());
+      const sale = await f.pay();
+      const sibling = await f.pay();
+      const [stop,scan] = await Promise.all([f.block(), f.qr('collect',{[key]:sale[key]})]);
+      expect(stop.status).toBe(201);
+      expect([200,409]).toContain(scan.status);
+      for (const ticket of [sale,sibling]) {
+        const won = ticket === sale && scan.status === 200;
+        const [state] = await db.query<any[]>(`SELECT status,
+          (SELECT COUNT(*) FROM refunds WHERE order_id=o.id) refunds,
+          (SELECT COUNT(*) FROM merchant_payables WHERE order_id=o.id) payables
+          FROM orders o WHERE id=?`, [ticket.id]);
+        expect(state).toEqual(won ? {status:'COLLECTED',refunds:0,payables:1}
+          : {status:'REFUND_REQUIRED',refunds:1,payables:0});
+        await f.qr('verify',{[key]:ticket[key]}).expect(409);
+      }
+    });
+
+    it('refunds a capture after a recall once and completes a pending partial to the last paise',async()=>{
+      const f=await fixture('late9');
+      const sale=await f.pay();
+      const partial=await db.withTransaction(conn=>refundsService.requestRefundInTx(conn,
+        {orderId:sale.id,kind:'FOOD_ONLY',reason:'Partial preceding recall'}));
+      const {body:hold}=await f.hold().expect(201);
+      const {body:attempt}=await http().post(prefix+'/orders/'+hold.id+'/payment/initiate')
+        .set('Authorization',f.auth).send({}).expect(201);
+      await f.block().expect(201);
+      const payment={event:'payment.captured',payload:{payment:{entity:{id:'pay_late9',order_id:attempt.gatewayOrderId,
+        amount:attempt.amountPaise,currency:'INR'}}}};
+      const raw=JSON.stringify(payment);
+      for(const event of ['evt_late9','evt_late9','evt_repeat9']) await http().post(prefix+'/payments/webhooks/razorpay')
+        .set('Content-Type','application/json').set('X-Razorpay-Event-Id',event)
+        .set('X-Razorpay-Signature',hmacSha256Hex(config.RAZORPAY_WEBHOOK_SECRET,raw)).send(raw).expect(200);
+      await refundsService.processRefund(partial.refundId);
+      for(const ticket of [hold,sale]) {
+        const rows=await db.query<any[]>("SELECT id FROM refunds WHERE order_id=? AND kind='FULL'",[ticket.id]);
+        expect(rows).toHaveLength(1);
+        await refundsService.processRefund(rows[0].id);
+        expect(await db.query('SELECT status,refunded_paise FROM orders WHERE id=?',[ticket.id]))
+          .toEqual([{status:'REFUNDED',refunded_paise:attempt.amountPaise}]);
+      }
+    });
+
+    it('recalls a mixed basket by incident, returns only safe stock and protects the unrelated listing',async()=>{
+      const f=await fixture('basket9');
+      const other=await publishListing(f.owner.token,f.owner.locationId,{title:'Other loaf'});
+      const {body:order}=await http().post(prefix+'/reservations').set('Authorization',f.auth)
+        .send({locationId:f.owner.locationId,items:[f.listing,other].map(l=>({listingId:l.id,quantity:1}))}).expect(201);
+      await http().post(prefix+'/orders/'+order.id+'/payment/simulate').set('Authorization',f.auth)
+        .send({outcome:'success'}).expect(200);
+      await http().post(prefix+'/merchant/orders/'+order.id+'/cancel').set('Authorization',f.merchant)
+        .send({unsafeFood:true,reason:'Ambiguous item'}).expect(400);
+      const {body:incident}=await http().post(prefix+'/incidents').set('Authorization',f.auth)
+        .send({orderId:order.id,merchantId:f.owner.merchantId,listingId:f.listing.id,summary:'Reported unsafe batch'}).expect(201);
+      await http().patch(prefix+'/admin/incidents/'+incident.id).set('Authorization',admin())
+        .send({status:'ACTION_TAKEN',actionTaken:'Listing recalled',blockListing:true}).expect(200);
+      expect(await db.query('SELECT amount_paise FROM refunds WHERE order_id=?',[order.id])).toEqual([{amount_paise:order.totalPayablePaise}]);
+      expect(await db.query('SELECT status,reserved_qty,available_qty FROM food_listings WHERE id=?',[other.id]))
+        .toEqual([{status:'ACTIVE',reserved_qty:0,available_qty:5}]);
+    });
+
+    it('reverses a prior missed pickup without a second stock release or a lingering penalty',async()=>{
+      const f=await fixture('missed9');
+      const sale=await f.pay();
+      await db.execute("UPDATE orders SET pickup_slot_end=NOW(3)-INTERVAL 2 HOUR WHERE id=?",[sale.id]);
+      await noShowService.detectAndMarkNoShows(100);
+      expect(await db.query("SELECT status FROM orders WHERE id=?",[sale.id])).toEqual([{status:'NO_SHOW_FORFEITED'}]);
+      await f.block().expect(201);
+      expect(await db.query("SELECT status FROM merchant_payables WHERE order_id=?",[sale.id])).toEqual([{status:'VOID'}]);
+      await noShowService.recomputeUsersNoShowCount30d();
+      expect(await db.query("SELECT no_show_count_30d n FROM users WHERE id=?",[f.customer.userId])).toEqual([{n:0}]);
+      const [refund]=await db.query<any[]>("SELECT id FROM refunds WHERE order_id=?",[sale.id]);
+      await refundsService.processRefund(refund.id);
+      expect(await db.query("SELECT refunded_paise FROM orders WHERE id=?",[sale.id])).toEqual([{refunded_paise:sale.total}]);
+      expect(await db.query("SELECT reserved_qty FROM food_listings WHERE id=?",[f.listing.id])).toEqual([{reserved_qty:0}]);
+    });
+
+    it('recovers older blocked tickets before serving and forbids stale food through grace',async()=>{
+      const f=await fixture('legacy9');
+      const sale=await f.pay();
+      await db.execute("UPDATE food_listings SET best_before=NOW(3)-INTERVAL 1 SECOND WHERE id=?",[f.listing.id]);
+      await f.qr('collect',{pickupCode:sale.pickupCode}).expect(409);
+      await db.execute("UPDATE food_listings SET status='MODERATED_BLOCKED', safety_blocked_at=NOW(3) WHERE id=?",[f.listing.id]);
+      await app.get(ReservationsService).onModuleInit();
+      await app.get(ReservationsService).onModuleInit();
+      expect(await db.query("SELECT amount_paise FROM refunds WHERE order_id=?",[sale.id])).toEqual([{amount_paise:sale.total}]);
+    });
+
+    it('keeps pickup credentials customer-only and audits guesses across shop accounts', async () => {
+      const f=await fixture('secret9');
+      const sale=await f.pay();
+      const [record]=await db.query<any[]>('SELECT qr_nonce,qr_token_hash FROM orders WHERE id=?',[sale.id]);
+      const staff='Bearer '+f.staff.accessToken;
+      const safe=(data:unknown)=>{
+        for(const secret of [sale.pickupCode,sale.qrToken,record.qr_nonce,record.qr_token_hash]){
+          expect(JSON.stringify(data).includes(secret)).toBe(false);
+        }
+      };
+      for (const token of [f.merchant,staff,admin()]) {
+        for(const path of token===admin()?['notifications','admin/orders','admin/jobs','admin/audit-logs','admin/finance/summary']:['notifications','merchant/orders','merchant/me','merchant/settlements']) {
+          safe((await http().get(prefix+'/'+path).set('Authorization',token).expect(200)).body);
+        }
+        await http().get(prefix+'/orders/'+sale.id).set('Authorization',token).expect(403);
+      }
+      safe(await db.query('SELECT payload_json FROM background_jobs WHERE payload_json->>"$.orderId"=? OR payload_json->>"$.metadata.orderId"=?',[sale.id,sale.id]));
+      safe(await db.query('SELECT body,metadata_json FROM notifications WHERE metadata_json->>"$.orderId"=?',[sale.id]));
+      const inspect=await f.qr('inspect',{qrToken:sale.qrToken}).expect(200);
+      safe(inspect.body);
+      expect(inspect.body.customerPhone).toBeUndefined();
+      expect(inspect.body.customerName).toBe('Customer');
+      expect((await http().get(prefix+'/merchant/orders').query({q:sale.pickupCode}).set('Authorization',staff)).body).toEqual([]);
+      const guesses=await Promise.all(Array.from({length:12},(_,i)=>f.qr(i%2?'inspect':'verify',{pickupCode:'000000'},i%2?staff:f.merchant)));
+      expect(guesses.filter(r=>r.status===429)).toHaveLength(2);
+      const audit=await db.query<any[]>("SELECT after_json FROM audit_logs WHERE action='PICKUP_REJECTED' AND entity_id=?",[f.owner.merchantId]);
+      expect(audit).toHaveLength(12);
+      expect(JSON.stringify(audit)).not.toContain('000000');
+      safe((await f.qr('collect',{qrToken:sale.qrToken}).expect(200)).body);
+    });
+
+    it('enforces all-in price, concurrent IST quota, shop ceiling and emergency stop',async()=>{
+      const f=await fixture('pilot9');
+      const settings=(fields:object)=>http().patch(prefix+'/admin/settings').set('Authorization',admin()).send(fields);
+      const [used]=await db.query<any[]>("SELECT COUNT(*) n FROM orders WHERE DATE(created_at + INTERVAL 330 MINUTE)=DATE(UTC_TIMESTAMP()+INTERVAL 330 MINUTE)");
+      const [shops]=await db.query<any[]>("SELECT COUNT(*) n FROM merchant_locations l JOIN merchants m ON m.id=l.merchant_id WHERE l.is_active=1 AND m.verification_status='VERIFIED'");
+      try{
+        await settings({maxOrderValuePaise:15000,maxDailyOrders:used.n+1,maxActiveShops:shops.n}).expect(200);
+        expect((await f.hold().expect(409)).body.code).toBe('ORDER_VALUE_LIMIT');
+        await settings({maxOrderValuePaise:30000}).expect(200);
+        const buyers=await Promise.all(['a','b','c','d'].map(t=>registerCustomer('day9'+t)));
+        const results=await Promise.all(buyers.map(c=>f.hold('Bearer '+c.token)));
+        expect(results.filter(r=>r.status===201)).toHaveLength(1);
+        expect(results.filter(r=>r.body.code==='DAILY_ORDER_LIMIT')).toHaveLength(3);
+        if (shops.n>1) await settings({maxActiveShops:shops.n-1}).expect(409);
+        await settings({reservationsPaused:true}).expect(200);
+        expect((await f.hold().expect(409)).body.code).toBe('RESERVATIONS_PAUSED');
+      }finally{await settings({maxOrderValuePaise:2147483647,maxDailyOrders:10000,maxActiveShops:1000,reservationsPaused:false});}
+    });
+
+    it('admits one concurrent outlet, enforces invitations and denies cross-branch changes',async()=>{
+      const f=await fixture('branch9');
+      const [shops]=await db.query<any[]>("SELECT COUNT(*) n FROM merchant_locations l JOIN merchants m ON m.id=l.merchant_id WHERE l.is_active=1 AND m.verification_status='VERIFIED'");
+      const settings=(fields:object)=>http().patch(prefix+'/admin/settings').set('Authorization',admin()).send(fields);
+      try {
+        await settings({maxActiveShops:shops.n+1,inviteOnly:true}).expect(200);
+        const locations=await Promise.all(['East','West'].map(name=>http().post(prefix+'/merchant/locations')
+          .set('Authorization',f.merchant).send({name,addressLine1:'Main Road',neighborhood:'Market',
+            city:'Lakhimpur',postalCode:'262701',lat:27.94,lng:80.76,pickupInstructions:'Front counter'})));
+        expect(locations.map(x=>x.status).sort()).toEqual([201,409]);
+        expect(locations.find(x=>x.status===409)!.body.code).toBe('ACTIVE_SHOP_LIMIT');
+        await settings({maxActiveShops:shops.n}).expect(409);
+        const listing=await publishListing(f.owner.token,locations.find(x=>x.status===201)!.body.id);
+        const scoped=await http().get(prefix+'/merchant/listings').set('Authorization','Bearer '+f.staff.accessToken).expect(200);
+        expect(scoped.body.map((row:{id:string})=>row.id)).not.toContain(listing.id);
+        await http().post(prefix+'/merchant/listings/'+listing.id+'/pause').set('Authorization','Bearer '+f.staff.accessToken).expect(403);
+        expect((await f.hold().expect(403)).body.code).toBe('PILOT_INVITE_REQUIRED');
+        await http().patch(prefix+'/admin/users/'+f.customer.userId+'/status').set('Authorization',admin()).send({pilotInvited:true}).expect(200);
+        await f.hold().expect(201);
+      }finally{await settings({maxActiveShops:1000,inviteOnly:false}).expect(200);}
+    });
+
+    it('requires a versioned notice on account creation and suppresses placeholder contacts',async()=>{
+      expect((await http().get(prefix+'/config/public').expect(200)).body.grievanceOfficer).toBeNull();
+      const data={email:'notice@test.local',password:'NoticePass123!',fullName:'Notice Example'};
+      for (const noticeVersion of [undefined,'old']) {
+        await http().post(prefix+'/auth/register/customer').send({...data,noticeVersion}).expect(400);
+      }
+      const {body}=await http().post(prefix+'/auth/register/customer').send({...data,noticeVersion:'pilot-1'}).expect(201);
+      expect(await db.query("SELECT version,granted FROM consent_events WHERE user_id=? AND purpose='PRIVACY_NOTICE'",[body.user.id]))
+        .toEqual([{version:'pilot-1',granted:1}]);
+    });
+
+    it('limits record references and redacts staff KYC metadata',async()=>{
+      const f=await fixture('records9');
+      const sale=await f.pay();
+      const another=await shopTeam('other9');
+      const {body}=await http().get(prefix+'/merchant/me').set('Authorization','Bearer '+f.staff.accessToken).expect(200);
+      await http().get(prefix+'/merchant/documents/'+f.owner.docId+'/file').set('Authorization','Bearer '+f.staff.accessToken).expect(403);
+      expect(body.documents).toEqual([]);
+      expect(body.staff).toEqual([]);
+      await http().post(prefix+'/incidents').set('Authorization',f.auth).send({orderId:sale.id,listingId:f.listing.id,
+        merchantId:another.owner.merchantId,summary:'Mismatched shop report'}).expect(403);
+      await http().post(prefix+'/support/tickets').set('Authorization','Bearer '+another.owner.token)
+        .send({orderId:sale.id,category:'ORDER_ISSUE',subject:'Order issue',description:'Investigate this order'}).expect(403);
+    });
+
+    it('requires affirmative optional alerts, records consent and scrubs deleted personal data',async()=>{
+      const c=await registerCustomer('privacy9');
+      const token='Bearer '+c.token;
+      const [row]=await db.query<any[]>('SELECT notifications_enabled FROM users WHERE id=?',[c.userId]);
+      expect(row.notifications_enabled).toBe(0);
+      const device=()=>http().post(prefix+'/notifications/push-tokens').set('Authorization',token)
+        .send({expoPushToken:'ExponentPushToken[consent-test-1234567]',platform:'ios'});
+      await device().expect(403);
+      for(const notificationsEnabled of [true,false]){
+        await http().patch(prefix+'/auth/me').set('Authorization',token).send({notificationsEnabled}).expect(200);
+        await device().expect(notificationsEnabled?201:403);
+      }
+      expect(await db.query('SELECT id FROM push_tokens WHERE user_id=?',[c.userId])).toEqual([]);
+      expect(await db.query("SELECT granted FROM consent_events WHERE user_id=? AND purpose='ALERTS' ORDER BY id",[c.userId]))
+        .toEqual([{granted:1},{granted:0}]);
+      await http().delete(prefix+'/auth/me').set('Authorization',token).expect(200);
+      await http().patch(prefix+'/admin/users/'+c.userId+'/status').set('Authorization',admin()).send({status:'ACTIVE'}).expect(404);
+      const audit=await db.query('SELECT before_json,after_json,ip_address FROM audit_logs WHERE actor_user_id=?',[c.userId]);
+      expect(JSON.stringify(audit)).not.toContain('privacy9');
+      expect(JSON.stringify(audit)).not.toContain(c.phone);
+      expect(await db.query('SELECT id FROM notifications WHERE user_id=?',[c.userId])).toEqual([]);
+    });
+
+    it('serializes migrations and stops before repeating partial DDL',async()=>{
+      const dir=await fs.mkdtemp(path.join(os.tmpdir(),'dz-ddl-'));
+      try {
+        await fs.writeFile(path.join(dir,'999_test.sql'),'DO SLEEP(0.1); CREATE TABLE migration_probe (id INT)');
+        const runs=await Promise.all([runMigrations(config,dir),runMigrations(config,dir)]);
+        expect(runs.flat()).toEqual(['999_test.sql']);
+        await fs.writeFile(path.join(dir,'999_z.sql'),'CREATE TABLE partial_probe (id INT); SELECT missing_column FROM partial_probe');
+        await expect(runMigrations(config,dir)).rejects.toThrow();
+        await expect(runMigrations(config,dir)).rejects.toThrow(/incomplete migration/i);
+        // Reconcile this fixture explicitly, then verify a clean restart.
+        await db.execute('DROP TABLE partial_probe');
+        await db.execute("DELETE FROM migration_in_progress WHERE filename='999_z.sql'");
+        await fs.writeFile(path.join(dir,'999_z.sql'),'CREATE TABLE partial_probe (id INT)');
+        expect(await runMigrations(config,dir)).toEqual(['999_z.sql']);
+        expect(await runMigrations(config,dir)).toEqual([]);
+      } finally { await fs.rm(dir,{recursive:true,force:true}); }
+    });
   });
 });

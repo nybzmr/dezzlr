@@ -92,7 +92,7 @@ export function PhoneVerificationGate({
       </div>
 
       {error && (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 font-semibold text-red-700">
+        <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 font-semibold text-red-700">
           {error}
         </div>
       )}
@@ -105,10 +105,12 @@ export function PhoneVerificationGate({
             disabled={sending}
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
+            autoComplete="tel"
+            aria-label={t(locale, 'phonePlaceholder')}
             placeholder={t(locale, 'phonePlaceholder')}
             className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2.5 text-base focus:border-[#0B5D3B] focus:outline-none disabled:opacity-60 sm:text-xs"
           />
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             {onCancel && (
               <button
                 type="button"
@@ -158,19 +160,21 @@ export function PhoneVerificationGate({
             pattern="\d{6}"
             value={otp}
             onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+            autoComplete="one-time-code"
+            aria-label={t(locale, 'otpPlaceholder')}
             placeholder={t(locale, 'otpPlaceholder')}
             className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2.5 font-mono text-base tracking-widest focus:border-[#0B5D3B] focus:outline-none disabled:opacity-60 sm:text-sm"
           />
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <AsyncButton
               type="button"
               busy={sending && cooldown === 0}
-              busyLabel="Sending..."
+              busyLabel={t(locale, 'sendingOtp')}
               disabled={cooldown > 0 || verifying}
               onClick={() => void handleRequestOtp()}
               className="rounded-xl border border-amber-300 bg-white px-3.5 py-2.5 font-semibold text-amber-900"
             >
-              {cooldown > 0 ? `Resend (${cooldown}s)` : t(locale, 'resendOtp')}
+              {cooldown > 0 ? `${t(locale, 'resendOtp')} (${cooldown})` : t(locale, 'resendOtp')}
             </AsyncButton>
             <AsyncButton
               type="submit"
@@ -183,6 +187,16 @@ export function PhoneVerificationGate({
               {submitLabel ?? t(locale, 'verifyAndRetryReserve')}
             </AsyncButton>
           </div>
+          {onCancel && (
+            <button
+              type="button"
+              disabled={verifying || sending}
+              onClick={onCancel}
+              className="w-full rounded-xl py-2.5 font-semibold text-stone-700 underline disabled:opacity-50"
+            >
+              {t(locale, 'cancel')}
+            </button>
+          )}
         </form>
       )}
     </div>

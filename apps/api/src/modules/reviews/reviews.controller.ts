@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { insertId } from '../../database/identifiers';
 import { Body, Controller, Inject, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { RowDataPacket } from 'mysql2/promise';
@@ -48,8 +48,7 @@ export class ReviewsController {
         throw Errors.conflict('REVIEW_EXISTS', 'You already reviewed this order');
       }
 
-      const reviewId = crypto.randomUUID();
-      await conn.execute(
+      const reviewId = await insertId('reviews', reviewId => conn.execute(
         `INSERT INTO reviews (id, order_id, customer_id, merchant_id, location_id, rating, comment)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
         [
@@ -61,7 +60,7 @@ export class ReviewsController {
           body.rating,
           body.comment,
         ],
-      );
+      ));
 
       const [aggRows] = await conn.query<RowDataPacket[]>(
         'SELECT COUNT(*) AS cnt, AVG(rating) AS avg_rating FROM reviews WHERE location_id = ?',

@@ -1,8 +1,8 @@
-import crypto from 'node:crypto';
+import { insertId } from '../../database/identifiers';
 import { Inject, Injectable } from '@nestjs/common';
 import { DatabaseService, SqlExecutor } from '../../database/database.service';
 
-export interface AuditEntryInput {
+interface AuditEntryInput {
   actorUserId?: string | null;
   actorRole: string;
   action: string;
@@ -23,12 +23,12 @@ export class AuditService {
     executor?: SqlExecutor,
   ): Promise<void> {
     const exec = executor ?? this.db.getPool();
-    await exec.execute(
+    await insertId('audit_logs', rowId => exec.execute(
       `INSERT INTO audit_logs
         (id, actor_user_id, actor_role, action, entity_type, entity_id, before_json, after_json, ip_address, request_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        crypto.randomUUID(),
+        rowId,
         entry.actorUserId ?? null,
         entry.actorRole,
         entry.action,
@@ -39,6 +39,6 @@ export class AuditService {
         entry.ipAddress ?? null,
         entry.requestId ?? null,
       ],
-    );
+    ));
   }
 }

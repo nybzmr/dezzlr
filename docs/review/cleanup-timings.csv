@@ -1,0 +1,116 @@
+Operation (ms unless labeled),9475432,Cleanup,Change
+npm ci in seconds,11,8,-3
+Vite customer web in seconds,1.33,1.34,0.01
+Vite merchant in seconds,1.29,1.29,0.00
+Vite admin in seconds,1.01,1.08,0.07
+"unit / calculateReservationFee enforces 5% rounded to nearest rupee clamped [₹5, ₹15]",0.618208,0.682458,0.064250
+unit / calculateReservationFee applies GST_EXCLUSIVE tax separately only when configured,0.074625,0.081291,0.006666
+unit / calculateDiscountPercent returns rounded percentage,0.062834,0.065584,0.002750
+unit / order state machine reflects fee-pending reservation lifecycle,0.066666,0.073958,0.007292
+unit / createListingSchema rejects discountedPrice >= originalPrice and missing food safety,3.248833,3.490209,0.241376
+unit / confirmQrCollectionSchema requires food handover confirmation,0.401125,0.690041,0.288916
+unit / calculateOrderTotals computes prepay totals with rounding boundaries and min/max clamps,0.837791,0.83275,-0.005041
+unit / calculateSettlement preserves amount_charged = refunded + merchant_share + platform_retained across 1..100000 paise,1.20675,1.327458,0.120708
+unit / missed pickups settle directly and customer dispute refunds remain possible,0.083084,0.087542,0.004458
+unit / rejects retired settings and limits dispute awards to full refunds,0.858583,0.994791,0.136208
+unit / normalizeIndianPhone accepts valid Indian mobile forms and rejects everything else,1.757208,1.8955,0.138292
+unit / evaluateDisputeEligibility and dispute schemas enforce 24h windows and allowed kinds,0.2785,0.314584,0.036084
+unit / dietaryType enforces non-negotiable VEG / EGG / NON_VEG rules and eliminates SURPRISE_BAG,0.90275,0.867708,-0.035042
+unit / googleSignInSchema and createWebSessionCoordinator prevent concurrent refresh logouts,66.291542,65.83425,-0.457292
+"unit / password recovery schemas validate email/SMS targets, OTP format, Google token, and passwords",1.27225,1.618583,0.346333
+unit / email verification & logged-in OTP password change schemas validate variants cleanly,0.449,0.793875,0.344875
+"unit / shared IST date, price, and sentence-case label formatters work consistently",4.555333,4.443458,-0.111875
+"unit / 15-minute interval pickup windows, reusable product schemas, and food-safety rules hold",2.06475,2.126625,0.061875
+"unit / IST pickup slot builder, media URL schema, profile requests, and masked destinations work cleanly",1.230958,1.286,0.055042
+unit / narrowed order filter options have unique labels and preserve partner cancel origin metadata,0.122333,0.126583,0.004250
+unit / buildGoogleMapsDirectionsUrl prefers exact coordinates and falls back to store address query,0.082333,0.080417,-0.001916
+unit / contact change schemas normalize email and Indian phone numbers and require 6-digit OTPs,0.464375,0.450792,-0.013583
+unit / a confirmed order no longer has an expirable hold,0.03775,0.038792,0.001042
+unit / IST pickup dates reject calendar rollover and round trip across midnight,0.122125,0.121666,-0.000459
+unit / paise arithmetic rejects unsafe amounts and invalid fee configuration,0.161791,0.21225,0.050459
+unit / node:test total,213.884959,279.951334,66.066375
+contracts / customer discovery starts with at most 160 KiB of gzip JavaScript,13.665042,15.871042,2.206000
+"contracts / production Caddy hosts, browser origins and Expo agree",1.128,1.805667,0.677667
+"contracts / staging Caddy hosts, browser origins and Expo agree",0.262625,0.472666,0.210041
+contracts / Expo fingerprint resolves the reviewed glob matcher and respects ignore paths,9.330083,20.10325,10.773167
+contracts / React Native SVG can match paths with the updated selector parser,22.89325,96.335583,73.442333
+contracts / only counts leave the host for HTTP and business failures,1.157042,1.242458,0.085416
+contracts / node:test total,95.581542,182.977792,87.396250
+production / Compose passes production validation and forwards optional keys,12.152,4.073125,-8.078875
+production / local defaults and explicit managed connection settings reach the API,131.041917,78.011166,-53.030751
+production / missing production credentials prevent startup,544.574292,309.231708,-235.342584
+production / separate named volumes cover both storage paths,1.069166,0.881667,-0.187499
+production / HTTPS gateway is the only published service,0.10025,0.098583,-0.001667
+"production / clean boot, storage persistence and HTTPS routes after API replacement",104363.384542,87037.802792,-17325.581750
+production / node:test total,105060.862375,87437.928791,-17622.933584
+unit / Jest seconds,10.039,14.962,4.923
+integration / Jest seconds,21.951,25.599,3.648
+coverage / Jest seconds,26.979,26.909,-0.070
+Vitest web seconds,1.19,1.53,0.34
+Vitest portals seconds,1.74,2.68,0.94
+integration / keeps unmatched request identifiers and query values out of HTTP diagnostics,8,9,1
+"integration / uses the configured browser origins for CORS and auth writes, preserving native JSON",7,23,16
+integration / validates partial refund paise as safe integers before order lookup,4,10,6
+integration / keeps the one-hour fixture exact across a clock tick,,,
+"integration / 1. KYC gate, Lakhimpur discovery, full prepayment, two-step QR pickup and review",220,311,91
+integration / order number collision retries without consuming a second unit,195,196,1
+integration / 2. High concurrency reservations: 80 concurrent buyers vs 5 units yields 0 oversell,581,704,123
+"integration / 3. High concurrency QR scans: 35 simultaneous collects -> 1 collected, 34 rejected",184,197,13
+"integration / 4. Cross-merchant, location-scoped staff, and private KYC document isolation",305,312,7
+"integration / 5. Reservation expiry, payment failure release, customer cancellation & merchant unsafe-food refund flows",326,390,64
+"integration / 6. Duplicate webhooks, delayed capture auto-refund & unsupported job type dead-lettering",351,410,59
+"integration / 7. Admin fee config snapshot isolation, phone OTP verification, refresh token rotation & rate limiting",211,225,14
+"integration / 8. 2-item prepay order charges exact food + fee, persists DB columns, and sends prepaid notifications",164,152,-12
+"integration / 9. Payment hardening: amount mismatch audit, lost-webhook reconciliation, sweep job & late capture on terminal orders",378,428,50
+"integration / 10. Refund engine: FOOD_ONLY fee retention, idempotency, crash recovery, partial/bounds validation, merchant 403 & webhooks",401,408,7
+"integration / 11. Missed pickup settles immediately, preserves listing locks and conserves money",445,504,59
+"integration / 12. Phase 6: Merchant payouts ledger, encryption/masking, batches, CSV, dispute freeze & finance summary check = 0",749,886,137
+"integration / 13. Phase 7a: Phone normalization, OTP hardening, uniqueness, reservation gating, hold limits, 5-expiry 24h block & per-user rate limit",587,766,179
+"integration / 14. Phase 7b: Disputes lifecycle, payout freeze/release, post-payout negative adjustment, fairness thresholds & no-show stats",1210,1743,533
+"integration / 15. Phase 8b: Hosted checkout HTML/CSP, token validation, completion redirect, and rejection of expired/wrong-customer tokens",203,228,25
+"integration / 16. Phase 8b: Customer account deletion (409 on active orders/disputes, anonymisation, accounting preserved, login blocked)",253,395,142
+"integration / 17. Phase 9: Profile updation, referral invite redemption, favorites/usuals alerts, VEG/EGG/NON_VEG bakery filtering & customer impact",250,450,200
+"integration / 18. Phase 10: Google Sign-In provisioning/linking, role isolation & per-surface refresh cookie isolation",194,242,48
+"integration / 19. Phase 11: Password recovery via Email OTP, Verified SMS OTP, Google Account, and authenticated password setup/change",834,883,49
+integration / 20. Phase 12: Post-signin email OTP verification & logged-in password change via Email/Phone OTP,734,712,-22
+"integration / 19. Reusable Products, fixed 1h future pickup slots, strict slot lock, order snapshot immutability & soft archiving",195,280,85
+"integration / 20. Storefront discovery, media SHA-256 dedup, profile request approval, staff/slot updates & customer address persistence",196,250,54
+"integration / checks, rotates and rolls back bank account encryption as a single transaction",129,148,19
+integration / preserves one INR settlement when provider events arrive out of order,243,242,-1
+integration / does not refund an existing capture after missed pickup settlement,137,152,15
+integration / accepts unsafe food disputes on collected orders,130,162,32
+integration / reserves the refundable balance until the outstanding request completes,153,209,56
+integration / keeps a pending provider refund out of the ledger until reconciliation,137,141,4
+"integration / enforces settlement uniqueness, money bounds and refund ownership in MySQL",254,266,12
+integration / rolls back inventory for listings with no common pickup window,109,114,5
+integration / requires a complete requested window inside the listing to the millisecond,119,149,30
+integration / cannot expire a paid hold when a competing capture finishes first,150,158,8
+integration / refuses a cart above the signed INT paise limit without leaving holds,166,227,61
+integration / checks both ends of the collection window with qrToken,139,159,20
+integration / checks both ends of the collection window with pickupCode,141,148,7
+"integration / limits paid dispatch to 200 requests per IST day across provider instances, including timeouts",177,242,65
+integration / reports daily SMS thresholds on the admin dashboard and attempts each webhook once,111,155,44
+"integration / distinguishes missing Expo tickets, acceptance and receipt outcomes without re-sending",64,77,13
+integration / resolves the supported actor and merchant context for every controller permission,539,650,111
+integration / keeps two shop teams and their customer orders independent through pickup,521,710,189
+integration / leaves a reassigned job alone after stale worker success,10,17,7
+integration / leaves a reassigned job alone after stale worker failure,7,13,6
+integration / keeps a single recurring schedule after retry exhaustion,8,19,11
+integration / reconciles a pending duplicate reversal without refunding the sale,156,209,53
+integration / retries an interrupted refund event and ignores unrelated refund amounts,148,219,71
+integration / gives the last unit to exactly one of eight independent customers,370,419,49
+integration / expires during capture with competing reservation = false,187,220,33
+integration / expires during capture with competing reservation = true,190,207,17
+integration / retries capture after a transient error and never confirms an unverified capture response,688,689,1
+integration / can capture a simulated authorization before a local payment ID is stored,160,155,-5
+integration / rechecks slot after gateway capture before confirming recovered stock,152,155,3
+integration / rechecks stock after gateway capture before confirming recovered stock,156,155,-1
+integration / does not recover after the booked slot ends (expiry swept true),142,154,12
+integration / does not recover after the booked slot ends (expiry swept false),144,240,96
+integration / releases an unpaid hold exactly once and refunds a later capture without restoring it,138,194,56
+integration / uses calendar-valid IST finance ranges and rejects ambiguous timestamps,7,10,3
+integration / recovers all reported captures after a lost delivery and a failure event,148,185,37
+integration / stores one inbox reminder across retries and suppresses overdue reminders,142,176,34
+android Metro,5452,6231,779
+ios Metro,5210,5118,-92
+production / API runner installs only production dependencies,,0.651875,

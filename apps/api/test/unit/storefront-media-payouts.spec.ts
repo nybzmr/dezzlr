@@ -33,10 +33,6 @@ function makePlatformSettingsMock(): PlatformSettingsService {
   return {
     getSettings: jest.fn().mockResolvedValue({
       ...DEFAULT_RESERVATION_FEE_CONFIG,
-      cancellationRefundCutoffMinutes: 30,
-      refundFeeOnEarlyCancel: true,
-      sellerDecisionHours: 12,
-      noShowDefaultOutcome: 'REFUND_CUSTOMER',
       payoutHoldHours: 24,
       maxOpenHoldsPerUser: 1,
       cancellationPolicyText: 'Standard policy',

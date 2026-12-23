@@ -1,3 +1,4 @@
+import { TaskPage } from '@dezzlr/shared-ui';
 import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
@@ -42,6 +43,76 @@ export function AccountSecurityPage() {
   const emailVerified = Boolean(user.emailVerified);
   const phoneVerified = Boolean(user.phoneVerified);
 
+  if (verifyModal === 'EMAIL') {
+    return (
+      <TaskPage>
+        <EmailVerificationGate
+          initialEmail={user.email}
+          locale={locale}
+          onCancel={() => setVerifyModal(null)}
+          onVerified={async () => {
+            await refreshProfile();
+            setVerifyModal(null);
+            const msg = 'Email address verified.';
+            setNotice(msg);
+            toast.success(msg);
+          }}
+        />
+      </TaskPage>
+    );
+  }
+
+  if (verifyModal === 'PHONE') {
+    return (
+      <TaskPage>
+        <PhoneVerificationGate
+          initialPhone={user.phone}
+          locale={locale}
+          submitLabel={locale === 'hi' ? 'मोबाइल सत्यापित करें' : 'Verify Mobile'}
+          onCancel={() => setVerifyModal(null)}
+          onVerified={async () => {
+            await refreshProfile();
+            setVerifyModal(null);
+            const msg = 'Mobile number verified.';
+            setNotice(msg);
+            toast.success(msg);
+          }}
+        />
+      </TaskPage>
+    );
+  }
+
+  if (passwordModalOpen) {
+    return (
+      <PasswordSecurityModal
+        userEmail={user.email}
+        emailOtpEnabled={publicConfig?.emailOtpEnabled}
+        emailVerified={emailVerified}
+        phoneVerified={phoneVerified}
+        userPhone={user.phone}
+        hasPasswordSet={hasPasswordSet}
+        hasGoogleLinked={Boolean(user.hasGoogleLinked)}
+        googleAuth={publicConfig?.googleAuth}
+        onRequestVerifyEmail={() => {
+          setPasswordModalOpen(false);
+          setVerifyModal('EMAIL');
+        }}
+        onRequestVerifyPhone={() => {
+          setPasswordModalOpen(false);
+          setVerifyModal('PHONE');
+        }}
+        onClose={() => setPasswordModalOpen(false)}
+        onChanged={(nextSession) => {
+          setSession(nextSession);
+          setPasswordModalOpen(false);
+          const msg = 'Password updated. Other active sessions were signed out for safety.';
+          setNotice(msg);
+          toast.success(msg);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="mx-auto max-w-3xl space-y-6 px-4 pt-4 md:px-0 md:pt-0">
       <div>
@@ -55,7 +126,7 @@ export function AccountSecurityPage() {
           Password & Security
         </h1>
         <p className="text-xs text-stone-600">
-          Review verification status and launch focused dialogs for OTP checks or password changes.
+          Manage your sign-in details and verify your mobile number.
         </p>
       </div>
 
@@ -92,7 +163,12 @@ export function AccountSecurityPage() {
             </p>
           </div>
 
-          {emailVerified ? (
+          {!publicConfig?.emailOtpEnabled ? (
+            <p className="text-sm text-stone-700">
+              {locale === 'hi' ? 'साइन इन के लिए ईमेल और सत्यापन के लिए मोबाइल का उपयोग करें।'
+                : 'Use email for sign-in and your mobile number for verification.'}
+            </p>
+          ) : emailVerified ? (
             <div className="flex items-center gap-2 rounded-xl bg-[#FAF7F2] p-3 text-xs font-semibold text-[#0B5D3B]">
               <BadgeCheck className="h-4 w-4 shrink-0" />
               <span>Ready for receipts and security recovery codes.</span>
@@ -161,7 +237,7 @@ export function AccountSecurityPage() {
             </h2>
             <p className="text-xs text-stone-500">
               {hasPasswordSet
-                ? 'Update your password using your current password, verified OTP, or Google.'
+                ? 'Use your current password or an available verification method.'
                 : 'Your account uses Google Sign-In. Add a password anytime to sign in with email too.'}
             </p>
           </div>
@@ -175,80 +251,11 @@ export function AccountSecurityPage() {
         </button>
       </section>
 
-      {verifyModal === 'EMAIL' && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-        >
-          <div className="w-full max-w-md">
-            <EmailVerificationGate
-              initialEmail={user.email}
-              locale={locale}
-              onCancel={() => setVerifyModal(null)}
-              onVerified={async () => {
-                await refreshProfile();
-                setVerifyModal(null);
-                const msg = 'Email address verified.';
-                setNotice(msg);
-                toast.success(msg);
-              }}
-            />
-          </div>
-        </div>
-      )}
 
-      {verifyModal === 'PHONE' && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-        >
-          <div className="w-full max-w-md">
-            <PhoneVerificationGate
-              initialPhone={user.phone}
-              locale={locale}
-              submitLabel={locale === 'hi' ? 'मोबाइल सत्यापित करें' : 'Verify Mobile'}
-              onCancel={() => setVerifyModal(null)}
-              onVerified={async () => {
-                await refreshProfile();
-                setVerifyModal(null);
-                const msg = 'Mobile number verified.';
-                setNotice(msg);
-                toast.success(msg);
-              }}
-            />
-          </div>
-        </div>
-      )}
 
-      {passwordModalOpen && (
-        <PasswordSecurityModal
-          userEmail={user.email}
-          emailVerified={emailVerified}
-          phoneVerified={phoneVerified}
-          userPhone={user.phone}
-          hasPasswordSet={hasPasswordSet}
-          hasGoogleLinked={Boolean(user.hasGoogleLinked)}
-          googleAuth={publicConfig?.googleAuth}
-          onRequestVerifyEmail={() => {
-            setPasswordModalOpen(false);
-            setVerifyModal('EMAIL');
-          }}
-          onRequestVerifyPhone={() => {
-            setPasswordModalOpen(false);
-            setVerifyModal('PHONE');
-          }}
-          onClose={() => setPasswordModalOpen(false)}
-          onChanged={(nextSession) => {
-            setSession(nextSession);
-            setPasswordModalOpen(false);
-            const msg = 'Password updated. Other active sessions were signed out for safety.';
-            setNotice(msg);
-            toast.success(msg);
-          }}
-        />
-      )}
+
+
+
     </div>
   );
 }

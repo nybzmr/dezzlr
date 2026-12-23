@@ -1,7 +1,7 @@
 import { DietaryType, SupportedLocale } from '@dezzlr/shared';
 import { t } from '../lib/translations';
 
-export function resolveDietaryType(
+function resolveDietaryType(
   dietaryType?: string | null,
   allergens?: string[],
   dietaryTags?: string[],

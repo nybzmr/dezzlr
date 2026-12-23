@@ -1,3 +1,4 @@
+import { CANCELLATION_POLICY, MISSED_PICKUP_POLICY, PAYMENT_EXCEPTIONS } from '@dezzlr/shared';
 import { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
@@ -86,10 +87,8 @@ export function InboxSupportPage() {
       a: 'Every listing and order clearly displays its pickup slot window (e.g. Today, 7:00 PM – 10:00 PM). Once payment is confirmed, your single-use QR ticket and 6-character code stay ready in Orders.',
     },
     {
-      q: 'What happens if I cancel early or miss my pickup window?',
-      a:
-        publicConfig?.policies?.cancellationPolicyText ??
-        'Cancel before the store cutoff window for a refund. For missed pickups (No-Show), the store decides whether to refund the food amount while the platform fee is retained.',
+      q: 'Can I cancel or get a refund if I miss pickup?',
+      a: [CANCELLATION_POLICY, MISSED_PICKUP_POLICY, PAYMENT_EXCEPTIONS].join(' '),
     },
     {
       q: 'How are bakery freshness and food safety checked?',
@@ -336,18 +335,18 @@ export function InboxSupportPage() {
             </div>
             <div className="mt-2.5 space-y-1 text-xs text-[#223A2E]">
               <div className="font-extrabold">
-                {publicConfig?.grievanceOfficer?.name ?? 'Dezzlr Grievance Officer'}
+                {publicConfig?.grievanceOfficer?.name ?? 'Contact unavailable. Use an in-app support ticket.'}
               </div>
               <div className="flex items-center gap-1.5">
                 <Mail className="h-3.5 w-3.5 text-[#0B5D3B]" />
                 <span>
-                  {publicConfig?.grievanceOfficer?.email ?? 'grievance@dezzlr.in'}
+                  {publicConfig?.grievanceOfficer?.email ?? ''}
                 </span>
               </div>
               <div className="flex items-center gap-1.5">
                 <Phone className="h-3.5 w-3.5 text-[#0B5D3B]" />
                 <span>
-                  {publicConfig?.grievanceOfficer?.phone ?? '+91-80000-00000'}
+                  {publicConfig?.grievanceOfficer?.phone ?? ''}
                 </span>
               </div>
             </div>

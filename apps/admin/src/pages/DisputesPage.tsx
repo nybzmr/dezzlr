@@ -1,3 +1,4 @@
+import { TaskPage } from '@dezzlr/shared-ui';
 import { useCallback, useEffect, useState } from 'react';
 import { RefreshCw, Scale, X } from 'lucide-react';
 import {
@@ -10,8 +11,6 @@ import {
   formatIstWindow,
   formatOrderStatusLabel,
   formatPayableStatusLabel,
-  formatSellerDecisionLabel,
-  formatSettlementOutcomeLabel,
 } from '@dezzlr/shared';
 import { AsyncButton, CollapsibleSection } from '@dezzlr/shared-ui';
 import { ApiError, apiFetch } from '../lib/api';
@@ -24,7 +23,6 @@ interface AdminDisputeTimeline {
   collectedAt: string | null;
   cancelledAt: string | null;
   noShowAt: string | null;
-  sellerDecisionAt: string | null;
   disputeOpenedAt: string;
   disputeResolvedAt: string | null;
 }
@@ -51,9 +49,6 @@ interface AdminDisputeItem {
   platformFeeTaxPaise: number;
   refundedPaise: number;
   settlementOutcome: string | null;
-  sellerDecision: string | null;
-  sellerDecisionNote: string | null;
-  sellerDecisionAt: string | null;
   payableStatus: string | null;
   payableAmountPaise: number | null;
   timeline: AdminDisputeTimeline;
@@ -82,12 +77,8 @@ function buildTimelineEvents(d: AdminDisputeItem): Array<{ label: string; time: 
         : null,
     },
     { label: 'Collected at Counter', time: d.timeline.collectedAt },
-    { label: 'Customer Cancelled', time: d.timeline.cancelledAt },
+    { label: 'Order cancelled', time: d.timeline.cancelledAt },
     { label: 'Marked No-Show', time: d.timeline.noShowAt },
-    {
-      label: `Partner decision (${d.sellerDecision ? formatSellerDecisionLabel(d.sellerDecision) : 'None'})`,
-      time: d.sellerDecision ? d.timeline.sellerDecisionAt : null,
-    },
     { label: 'Dispute Opened', time: d.timeline.disputeOpenedAt },
     { label: 'Dispute Resolved', time: d.timeline.disputeResolvedAt },
   ];
@@ -137,26 +128,9 @@ function computeRupeeMovements(
     };
   }
 
-  if (resolution === 'REFUND_FOOD_ONLY') {
-    const refundAdditionalPaise = food;
-    const refundTotalPaise = priorRefunded + refundAdditionalPaise;
-    return {
-      title: 'Refund Food Only (Retain Platform Fee)',
-      refundAdditionalPaise,
-      refundTotalPaise,
-      merchantSharePaise: 0,
-      platformRetainedPaise: Math.max(0, charged - refundTotalPaise),
-      payableNote: alreadyDisbursed
-        ? `Partner payable is already ${formatPayableStatusLabel(d.payableStatus)}; a negative recovery adjustment of -${formatInr(payableAmt)} will be deducted from the next payout batch.`
-        : d.payableStatus && d.payableStatus !== 'VOID'
-          ? `Held partner payable (${formatInr(payableAmt)}, currently ${formatPayableStatusLabel(d.payableStatus)}) will be voided.`
-          : 'No active partner payable to reverse.',
-    };
-  }
-
   const merchantSharePaise = payableAmt;
   return {
-    title: 'Uphold Merchant Decision',
+    title: 'Resolve in favour of merchant',
     refundAdditionalPaise: 0,
     refundTotalPaise: priorRefunded,
     merchantSharePaise,
@@ -179,6 +153,7 @@ export function DisputesPage({
 }) {
   const [disputes, setDisputes] = useState<AdminDisputeItem[]>([]);
   const [filter, setFilter] = useState<DisputeFilter>('ALL');
+  const [loadFailed, setLoadFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [pendingAction, setPendingAction] = useState<{
     dispute: AdminDisputeItem;
@@ -191,6 +166,7 @@ export function DisputesPage({
   const loadDisputes = useCallback(
     async (activeFilter = filter) => {
       setLoading(true);
+      setLoadFailed(false);
       onError('');
       try {
         const qs = activeFilter === 'ALL' ? '' : `?status=${activeFilter}`;
@@ -204,6 +180,7 @@ export function DisputesPage({
           );
         }
       } catch (e) {
+        setLoadFailed(true);
         onError(e instanceof ApiError ? e.message : 'Failed to load disputes');
       } finally {
         setLoading(false);
@@ -233,10 +210,8 @@ export function DisputesPage({
     setPendingAction({ dispute, resolution });
     if (resolution === 'REFUND_FULL') {
       setAdminNote('Full refund approved after dispute review');
-    } else if (resolution === 'REFUND_FOOD_ONLY') {
-      setAdminNote('Food subtotal refunded; platform fee retained');
     } else {
-      setAdminNote('Verified merchant evidence; order decision upheld');
+      setAdminNote('Merchant evidence verified. No refund due.');
     }
   };
 
@@ -282,6 +257,102 @@ export function DisputesPage({
     }
   };
 
+  if (pendingAction) {
+    const movements = computeRupeeMovements(pendingAction.dispute, pendingAction.resolution);
+    const charged = pendingAction.dispute.amountChargedPaise;
+    return (
+      <TaskPage>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h1 className="text-base font-extrabold text-[#18221D]">
+              Confirm: {movements.title}
+            </h1>
+            <p className="mt-0.5 text-stone-600">
+              Order <strong>{pendingAction.dispute.orderNumber}</strong> ·{' '}
+              {pendingAction.dispute.businessName}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={() => setPendingAction(null)}
+            aria-label="Go back"
+            className="rounded-lg p-2 text-stone-600 hover:bg-stone-100 disabled:opacity-40"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {modalError && (
+          <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800">
+            {modalError}
+          </div>
+        )}
+
+        <div className="space-y-2 rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-4">
+          <div className="text-[11px] font-bold uppercase tracking-wide text-stone-500">
+            Exact Rupee Movements (Charged: {formatInr(charged)})
+          </div>
+          <div className="flex justify-between">
+            <span>Additional refund to customer now:</span>
+            <strong className="text-red-700">
+              {formatInr(movements.refundAdditionalPaise)}
+            </strong>
+          </div>
+          <div className="flex justify-between">
+            <span>Total refunded to customer:</span>
+            <strong>{formatInr(movements.refundTotalPaise)}</strong>
+          </div>
+          <div className="flex justify-between">
+            <span>Merchant net share:</span>
+            <strong className="text-[#0B5D3B]">
+              {formatInr(movements.merchantSharePaise)}
+            </strong>
+          </div>
+          <div className="flex justify-between">
+            <span>Platform retained fee:</span>
+            <strong>{formatInr(movements.platformRetainedPaise)}</strong>
+          </div>
+          <div className="border-t border-[#E4DDD0] pt-2 text-[11px] text-stone-600">
+            {movements.payableNote}
+          </div>
+        </div>
+
+        <label className="block font-bold text-[#18221D]">
+          Admin Resolution Note (sent to customer & merchant)
+          <textarea
+            rows={3}
+            maxLength={600}
+            disabled={submitting}
+            value={adminNote}
+            onChange={(e) => setAdminNote(e.target.value)}
+            className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] p-2.5 text-xs font-normal disabled:opacity-60"
+          />
+        </label>
+
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={() => setPendingAction(null)}
+            className="rounded-xl border border-[#D8D0C2] px-4 py-2 font-semibold text-stone-700 disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <AsyncButton
+            type="button"
+            busy={submitting}
+            busyLabel="Resolving..."
+            onClick={() => void confirmResolve()}
+            className="rounded-xl bg-[#0B5D3B] px-4 py-2 font-bold text-white hover:bg-[#08452B]"
+          >
+            Confirm Resolution
+          </AsyncButton>
+        </div>
+      </TaskPage>
+    );
+  }
+
   return (
     <div className="space-y-4 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E4DDD0] bg-white p-4">
@@ -291,7 +362,7 @@ export function DisputesPage({
             Customer Disputes Queue
           </h1>
           <p className="text-stone-500">
-            Review customer reason, timeline, and merchant decision before refunding or releasing payout holds.
+            Review the customer report and pickup timeline before refunding or releasing the payout.
           </p>
         </div>
 
@@ -324,7 +395,9 @@ export function DisputesPage({
         </div>
       </div>
 
-      {loading && disputes.length === 0 ? (
+      {loadFailed ? (
+        <p role="alert" className="rounded-xl bg-red-50 p-4 text-sm text-red-900">Could not load disputes. Check your connection and select Refresh.</p>
+      ) : loading && disputes.length === 0 ? (
         <div className="space-y-3">
           {[1, 2].map((i) => (
             <div key={i} className="h-40 animate-pulse rounded-2xl border border-[#E4DDD0] bg-white" />
@@ -339,7 +412,6 @@ export function DisputesPage({
           {disputes.map((d) => {
             const timelineEvents = buildTimelineEvents(d);
             const totalFeePaise = d.platformFeePaise + d.platformFeeTaxPaise;
-            const foodAlreadyRefunded = d.refundedPaise >= d.foodSubtotalPaise;
 
             return (
               <div
@@ -389,7 +461,7 @@ export function DisputesPage({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <div>
                   <div className="rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-3">
                     <div className="font-bold text-[#18221D]">Customer Reason</div>
                     <p className="mt-1 text-stone-700">{d.description}</p>
@@ -398,32 +470,6 @@ export function DisputesPage({
                     </div>
                   </div>
 
-                  <div className="rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-3">
-                    <div className="font-bold text-[#18221D]">
-                      Merchant Decision & Note
-                    </div>
-                    <div className="mt-1 text-stone-700">
-                      Decision:{' '}
-                      <strong>
-                        {d.sellerDecision
-                          ? formatSellerDecisionLabel(d.sellerDecision)
-                          : 'None recorded'}
-                      </strong>
-                      {d.settlementOutcome && (
-                        <span className="ml-2 text-[11px] text-stone-500">
-                          ({formatSettlementOutcomeLabel(d.settlementOutcome)})
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-1 text-stone-600">
-                      Note: {d.sellerDecisionNote ?? 'No merchant note provided'}
-                    </p>
-                    {d.sellerDecisionAt && (
-                      <div className="mt-1 text-[11px] text-stone-500">
-                        Decided: {formatIstDateTime(d.sellerDecisionAt)}
-                      </div>
-                    )}
-                  </div>
                 </div>
 
                 <CollapsibleSection
@@ -451,20 +497,7 @@ export function DisputesPage({
                       onClick={() => openConfirmModal(d, 'REFUND_FULL')}
                       className="rounded-xl bg-red-700 px-3.5 py-2 font-bold text-white hover:bg-red-800"
                     >
-                      Refund Full
-                    </button>
-                    <button
-                      type="button"
-                      disabled={foodAlreadyRefunded}
-                      title={
-                        foodAlreadyRefunded
-                          ? 'Food subtotal has already been refunded'
-                          : undefined
-                      }
-                      onClick={() => openConfirmModal(d, 'REFUND_FOOD_ONLY')}
-                      className="rounded-xl bg-amber-600 px-3.5 py-2 font-bold text-white hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      Refund Food Only
+                      Refund in full including platform fee
                     </button>
                     <button
                       type="button"
@@ -492,117 +525,6 @@ export function DisputesPage({
         </div>
       )}
 
-      {/* Confirmation Dialog with Exact Rupee Movements */}
-      {pendingAction && (() => {
-        const movements = computeRupeeMovements(
-          pendingAction.dispute,
-          pendingAction.resolution,
-        );
-        const charged = pendingAction.dispute.amountChargedPaise;
-        return (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-            role="dialog"
-            aria-modal="true"
-            onClick={() => {
-              if (!submitting) setPendingAction(null);
-            }}
-          >
-            <div
-              className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border border-[#E4DDD0] bg-white p-6 shadow-xl"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h3 className="text-base font-extrabold text-[#18221D]">
-                    Confirm: {movements.title}
-                  </h3>
-                  <p className="mt-0.5 text-stone-600">
-                    Order <strong>{pendingAction.dispute.orderNumber}</strong> ·{' '}
-                    {pendingAction.dispute.businessName}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => setPendingAction(null)}
-                  aria-label="Close modal"
-                  className="rounded-lg p-1 text-stone-400 hover:bg-stone-100 disabled:opacity-40"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              {modalError && (
-                <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800">
-                  {modalError}
-                </div>
-              )}
-
-              <div className="space-y-2 rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] p-4">
-                <div className="text-[11px] font-bold uppercase tracking-wide text-stone-500">
-                  Exact Rupee Movements (Charged: {formatInr(charged)})
-                </div>
-                <div className="flex justify-between">
-                  <span>Additional refund to customer now:</span>
-                  <strong className="text-red-700">
-                    {formatInr(movements.refundAdditionalPaise)}
-                  </strong>
-                </div>
-                <div className="flex justify-between">
-                  <span>Total refunded to customer:</span>
-                  <strong>{formatInr(movements.refundTotalPaise)}</strong>
-                </div>
-                <div className="flex justify-between">
-                  <span>Merchant net share:</span>
-                  <strong className="text-[#0B5D3B]">
-                    {formatInr(movements.merchantSharePaise)}
-                  </strong>
-                </div>
-                <div className="flex justify-between">
-                  <span>Platform retained fee:</span>
-                  <strong>{formatInr(movements.platformRetainedPaise)}</strong>
-                </div>
-                <div className="border-t border-[#E4DDD0] pt-2 text-[11px] text-stone-600">
-                  {movements.payableNote}
-                </div>
-              </div>
-
-              <label className="block font-bold text-[#18221D]">
-                Admin Resolution Note (sent to customer & merchant)
-                <textarea
-                  rows={3}
-                  maxLength={600}
-                  disabled={submitting}
-                  value={adminNote}
-                  onChange={(e) => setAdminNote(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] p-2.5 text-xs font-normal disabled:opacity-60"
-                />
-              </label>
-
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => setPendingAction(null)}
-                  className="rounded-xl border border-[#D8D0C2] px-4 py-2 font-semibold text-stone-700 disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-                <AsyncButton
-                  type="button"
-                  busy={submitting}
-                  busyLabel="Resolving..."
-                  onClick={() => void confirmResolve()}
-                  className="rounded-xl bg-[#0B5D3B] px-4 py-2 font-bold text-white hover:bg-[#08452B]"
-                >
-                  Confirm Resolution
-                </AsyncButton>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
     </div>
   );
 }

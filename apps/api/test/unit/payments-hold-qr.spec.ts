@@ -69,12 +69,12 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
       new ObservabilityService(),
     );
 
-    const page = await svc.getHostedCheckoutPage(attemptId, token);
+    const page = await svc.getHostedCheckoutPage(attemptId, token, 'test-nonce');
     expect(page.html).toBeTruthy();
     expect(page.html).toContain('timeout: cfg.timeout');
     expect(page.html).toMatch(/"timeout":16[0-9]|"timeout":17[0-9]/);
 
-    const expiring = await svc.getHostedCheckoutPage(attemptId, token);
+    const expiring = await svc.getHostedCheckoutPage(attemptId, token, 'test-nonce');
     expect(expiring.redirectUrl).toContain('status=failed');
   });
 
@@ -93,8 +93,10 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
             merchant_id: 'merch-1',
             location_id: 'loc-1',
             status: 'EXPIRED',
+            pickup_slot_end: new Date(Date.now() + 3600_000),
             currency: 'INR',
             owner_user_id: 'owner-1',
+            total_paise: 14900,
           },
         ],
       ])
@@ -186,6 +188,7 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
     expect(notifications.create).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'PAYMENT_AUTO_RELEASED',
+        body: expect.not.stringMatching(/5-minute|12 minutes/),
         userId: 'cust-1',
       }),
       conn,
@@ -210,8 +213,10 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
             merchant_id: 'merch-1',
             location_id: 'loc-1',
             status: 'EXPIRED',
+            pickup_slot_end: futurePickupEnd,
             currency: 'INR',
             owner_user_id: 'owner-1',
+            total_paise: 14900,
           },
         ],
       ])
@@ -255,6 +260,7 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
             currency: 'INR',
             pickup_slot_end: futurePickupEnd,
             owner_user_id: 'owner-1',
+            total_paise: 14900,
           },
         ],
       ])
@@ -270,7 +276,13 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
           },
         ],
       ])
-      .mockResolvedValueOnce([[{ pickup_end: futurePickupEnd }]])
+      // A new transaction rechecks the reclaimed reservation after external capture.
+      .mockResolvedValueOnce([[{ expired_holds_24h_count: 0 }]])
+      .mockResolvedValueOnce([[{ listing_id: 'lst-1', quantity: 1 }]])
+      .mockResolvedValueOnce([[{
+        id: 'lst-1', status: 'ACTIVE', reserved_qty: 1, available_qty: 1,
+        pickup_end: futurePickupEnd, best_before: futureBestBefore, archived_at: null,
+      }]])
       // generateUniquePickupCodeInTx: first collides, second is free
       .mockResolvedValueOnce([[{ id: 'other-order' }]])
       .mockResolvedValueOnce([[]]);
@@ -366,6 +378,7 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
       },
     ]);
 
+    const getSettings = jest.fn().mockResolvedValue({});
     const svc = new QrCollectionService(
       { query } as unknown as DatabaseService,
       cfg,
@@ -375,7 +388,7 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
       } as unknown as MerchantsService,
       {} as NotificationsService,
       {} as PayoutsService,
-      { getSettings: jest.fn().mockResolvedValue({}) } as unknown as PlatformSettingsService,
+      { getSettings } as unknown as PlatformSettingsService,
       {} as AuditService,
       new ObservabilityService(),
     );
@@ -383,5 +396,6 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
     await expect(svc.inspectQr(merchantUser, { qrToken: token })).rejects.toThrow(
       'QR credential does not match active reservation token',
     );
+    expect(getSettings).not.toHaveBeenCalled();
   });
 });

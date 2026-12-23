@@ -1,3 +1,4 @@
+import { useEmailOtpEnabled } from './lib/useEmailOtpEnabled';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -52,6 +53,7 @@ interface ConfirmedOrderSummary {
 function MerchantShellInner() {
   const { toggleLocale, t } = useMerchantI18n();
   const navigate = useNavigate();
+  const emailOtpEnabled = useEmailOtpEnabled();
   const [bootstrapping, setBootstrapping] = useState(true);
   const [session, setSession] = useState<MerchantSession | null>(() =>
     getMerchantSession(),
@@ -61,7 +63,6 @@ function MerchantShellInner() {
   const [retryingProfile, setRetryingProfile] = useState(false);
 
   const [confirmedCount, setConfirmedCount] = useState(0);
-  const [pendingNoShowCount, setPendingNoShowCount] = useState(0);
   const [newOrderToast, setNewOrderToast] = useState<string | null>(null);
   const [emailBannerDismissed, setEmailBannerDismissed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
@@ -139,7 +140,6 @@ function MerchantShellInner() {
       setProfile(null);
       setProfileError('');
       setConfirmedCount(0);
-      setPendingNoShowCount(0);
       knownConfirmedIdsRef.current = null;
       document.title = 'Dezzlr Partner';
       return;
@@ -157,10 +157,10 @@ function MerchantShellInner() {
   }, [mobileDrawerOpen]);
 
   const currentStaffRole: string | null =
-    session && profile?.staff
+    profile?.staffRole ?? (session && profile?.staff
       ? (profile.staff.find((s: any) => s.userId === session.user.id)
           ?.staffRole ?? null)
-      : null;
+      : null);
 
   const canManageFinance = Boolean(
     session &&
@@ -170,20 +170,14 @@ function MerchantShellInner() {
   const refreshOrderBadges = useCallback(async () => {
     if (!userId) return;
     try {
-      const [list, noShowRes] = await Promise.all([
-        apiFetch<ConfirmedOrderSummary[]>('/merchant/orders?status=CONFIRMED'),
-        canManageFinance
-          ? apiFetch<{ orders: unknown[] }>('/merchant/no-shows?state=pending').catch(() => null)
-          : Promise.resolve(null),
-      ]);
+      const list = await apiFetch<ConfirmedOrderSummary[]>('/merchant/orders?status=CONFIRMED');
       setConfirmedCount(list.length);
       document.title = `(${list.length}) Dezzlr Partner`;
       knownConfirmedIdsRef.current = new Set(list.map((o) => o.id));
-      if (noShowRes) setPendingNoShowCount(noShowRes.orders.length);
     } catch {
       // Ignore transient errors
     }
-  }, [userId, canManageFinance]);
+  }, [userId]);
 
   // Poll CONFIRMED orders every 20 seconds for live audio + browser alerts
   useEffect(() => {
@@ -230,6 +224,9 @@ function MerchantShellInner() {
     void pollConfirmedOrders();
     const timer = setInterval(() => {
       void pollConfirmedOrders();
+      void apiFetch<{pilot:unknown}>('/merchant/me').then(({pilot})=>{
+        if (active) setProfile((old:typeof profile)=>old && {...old,pilot});
+      }).catch(()=>undefined);
     }, 20_000);
 
     return () => {
@@ -237,35 +234,6 @@ function MerchantShellInner() {
       clearInterval(timer);
     };
   }, [session]);
-
-  useEffect(() => {
-    if (!session || !canManageFinance) {
-      setPendingNoShowCount(0);
-      return;
-    }
-    let active = true;
-
-    const pollPendingNoShows = async () => {
-      try {
-        const res = await apiFetch<{ orders: unknown[] }>(
-          '/merchant/no-shows?state=pending',
-        );
-        if (active) setPendingNoShowCount(res.orders.length);
-      } catch {
-        // Ignore transient errors
-      }
-    };
-
-    void pollPendingNoShows();
-    const timer = setInterval(() => {
-      void pollPendingNoShows();
-    }, 20_000);
-
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [session, canManageFinance]);
 
   if (bootstrapping) {
     return (
@@ -336,11 +304,6 @@ function MerchantShellInner() {
               <span className="inline-flex items-center gap-2">
                 <AlertTriangle className="h-4 w-4" /> {t('navNoShows')}
               </span>
-              {pendingNoShowCount > 0 && (
-                <span className="rounded-full bg-red-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
-                  {pendingNoShowCount}
-                </span>
-              )}
             </NavLink>
           )}
         </nav>
@@ -389,7 +352,7 @@ function MerchantShellInner() {
             <span className="inline-flex items-center gap-2">
               <KeyRound className="h-4 w-4" /> {t('navSecurity')}
             </span>
-            {!session.user.emailVerified && (
+            {emailOtpEnabled && !session.user.emailVerified && (
               <span className="rounded-full bg-[#F3C64F] px-1.5 py-0.5 text-[10px] font-extrabold text-[#18221D]">
                 Verify
               </span>
@@ -594,7 +557,7 @@ function MerchantShellInner() {
             </div>
           )}
 
-          {!session.user.emailVerified && !emailBannerDismissed && (
+          {emailOtpEnabled && !session.user.emailVerified && !emailBannerDismissed && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
               <div className="flex items-center gap-2">
                 <Mail className="h-4 w-4 shrink-0 text-amber-700" />
@@ -622,6 +585,11 @@ function MerchantShellInner() {
             </div>
           )}
 
+          {profile?.pilot && <div role="status" className="rounded-xl bg-amber-50 p-3 text-xs text-amber-950">
+            {profile.pilot.paused ? 'New reservations paused. ' : profile.pilot.used >= profile.pilot.daily ?
+              'Daily limit reached. Orders reopen at midnight IST. ' : ''}
+            Pilot limits · ₹{(profile.pilot.maxPaise/100).toFixed(2)} per order including fees · {profile.pilot.used}/{profile.pilot.daily} reservations today · {profile.pilot.shops} active shops maximum
+          </div>}
           {verificationStatus !== 'VERIFIED' && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
               <div className="flex items-center gap-3">
@@ -696,7 +664,7 @@ function MerchantShellInner() {
               path="/no-shows"
               element={
                 canManageFinance ? (
-                  <NoShowsPage onPendingCountChange={setPendingNoShowCount} />
+                  <NoShowsPage />
                 ) : (
                   <div className="rounded-2xl border border-[#E4DDD0] bg-white p-6 text-xs text-stone-700">
                     <div className="font-extrabold text-[#18221D]">
@@ -786,10 +754,10 @@ function MerchantShellInner() {
 
       <ConfirmDialog
         open={confirmSignOut}
-        title="Sign out of partner portal?"
-        message="You will need to sign in again to manage listings or scan customer pickup codes."
-        confirmLabel="Sign out"
-        cancelLabel="Stay signed in"
+        title={t('logoutTitle')}
+        message={t('logoutMessage')}
+        confirmLabel={t('logout')}
+        cancelLabel={t('staySignedIn')}
         tone="danger"
         busy={signingOut}
         onConfirm={() => void handleConfirmSignOut()}

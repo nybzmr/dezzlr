@@ -309,7 +309,7 @@ export function ListingsPage({
       </div>
 
       {error && (
-        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-900">
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-900">
           {error}
         </div>
       )}
@@ -437,7 +437,7 @@ export function ListingsPage({
             <div key={i} className="h-44 animate-pulse rounded-2xl border border-[#E4DDD0] bg-white" />
           ))}
         </div>
-      ) : tab === 'PRODUCTS' ? (
+      ) : error && !listings.length && !products.length ? null : tab === 'PRODUCTS' ? (
         /* Saved Reusable Products Tab */
         filteredProducts.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-[#D8D0C2] bg-white p-10 text-center">
