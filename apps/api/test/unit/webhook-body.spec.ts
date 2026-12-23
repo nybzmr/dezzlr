@@ -13,9 +13,16 @@ describe('Razorpay transport contract', () => {
   );
   beforeEach(() => handleRazorpayWebhook.mockClear());
 
-  it('passes the original bytes including whitespace to the payment service', () => {
+  it('passes the original bytes including whitespace to the payment service', async () => {
     const rawBody = Buffer.from(JSON.stringify(event, null, 2) + '\n');
-    controller.razorpayWebhook({ rawBody } as RequestWithContext, 'sample', 'event-id', event);
+    handleRazorpayWebhook.mockResolvedValueOnce({
+      received: true, deduplicated: false, status: 'CONFIRMED',
+      pickupCode: 'fixture', qrToken: 'fixture',
+    });
+    const response = await controller.razorpayWebhook(
+      { rawBody } as RequestWithContext, 'sample', 'event-id', event,
+    );
+    expect(response).toEqual({ received: true, deduplicated: false, status: 'CONFIRMED' });
     expect(handleRazorpayWebhook).toHaveBeenCalledWith(rawBody, 'sample', 'event-id', event);
   });
 
