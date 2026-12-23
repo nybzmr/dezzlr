@@ -1,5 +1,7 @@
 # Phase 9 launch decision
 
+> Historical review of f4d3fa0. Use the [current verification record](STATUS.md) and [remediation register](FINDINGS.md#phase-9-open-register) for the corrected candidate. Code locations and observed failures below refer to the original snapshot.
+
 23 December 2026 IST · Lakhimpur · reviewed commit `f4d3fa0d55f545b603d4a34d45a65b8482390a6a` on `hardening`
 
 **NO-GO for taking real orders, even with three shops.** A confirmed ticket was accepted after a safety stop on the same listing. The shop also received the buyer's handover code. Both failures affect a single sale. A low order cap cannot contain them. Local simulation with synthetic data can continue.
