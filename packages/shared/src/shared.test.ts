@@ -376,7 +376,7 @@ test('normalizeIndianPhone accepts valid Indian mobile forms and rejects everyth
     assert.equal(verifyPhoneOtpSchema.parse({ phone: input, otp: '123456' }).phone, expected);
     assert.equal(
       registerCustomerSchema.parse({
-        email: 'cust@dezzlr.com',
+        noticeVersion:'pilot-1', email: 'cust@dezzlr.com',
         password: 'Password123!',
         fullName: 'Customer Name',
         phone: input,
@@ -411,7 +411,7 @@ test('normalizeIndianPhone accepts valid Indian mobile forms and rejects everyth
     assert.equal(verifyPhoneOtpSchema.safeParse({ phone: bad, otp: '123456' }).success, false);
     assert.equal(
       registerCustomerSchema.safeParse({
-        email: 'cust@dezzlr.com',
+        noticeVersion:'pilot-1', email: 'cust@dezzlr.com',
         password: 'Password123!',
         fullName: 'Customer Name',
         phone: bad,
@@ -423,7 +423,7 @@ test('normalizeIndianPhone accepts valid Indian mobile forms and rejects everyth
   // Omitting optional phone on customer registration still succeeds
   assert.equal(
     registerCustomerSchema.safeParse({
-      email: 'cust@dezzlr.com',
+      noticeVersion:'pilot-1', email: 'cust@dezzlr.com',
       password: 'Password123!',
       fullName: 'Customer Name',
     }).success,

@@ -128,11 +128,11 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     deletingAccount: 'Deleting account...',
     deleteAccountConfirmTitle: 'Delete your account?',
     deleteAccountConfirmBody:
-      'Your profile and phone details will be permanently anonymised and you will be signed out. Past order records are retained for accounting.',
+      'Your profile contact details will be removed and you will be signed out. Past order records are retained for accounting.',
     deleteAccountConfirmAction: 'Delete Account',
     deleteAccountSuccessTitle: 'Account Deleted',
     deleteAccountSuccessBody:
-      'Your account has been anonymised and all active sessions have been signed out.',
+      'Your account has been closed and all active sessions have been signed out.',
     deleteAccountBlockedTitle: 'Cannot Delete Account Yet',
     deleteAccountBlocked409:
       'You still have an active unpaid hold, confirmed pickup, or open dispute. Please complete or resolve those orders first.',

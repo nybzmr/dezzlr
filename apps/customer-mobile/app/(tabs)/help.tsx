@@ -191,11 +191,11 @@ export default function HelpTab() {
           <View style={styles.grievanceCard}>
             <Text style={styles.grievanceKicker}>GRIEVANCE DESK</Text>
             <Text style={styles.grievanceName}>
-              {publicConfig?.grievanceOfficer?.name ?? 'Dezzlr Grievance Officer'}
+              {publicConfig?.grievanceOfficer?.name ?? 'Contact unavailable. Use an in-app support ticket.'}
             </Text>
             <Text style={styles.grievanceInfo}>
-              {publicConfig?.grievanceOfficer?.email ?? 'grievance@dezzlr.com'} ·{' '}
-              {publicConfig?.grievanceOfficer?.phone ?? '+91-80000-00000'}
+              {publicConfig?.grievanceOfficer?.email ?? ''} ·{' '}
+              {publicConfig?.grievanceOfficer?.phone ?? ''}
             </Text>
           </View>
 

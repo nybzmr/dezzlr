@@ -3,6 +3,8 @@ import jwt from 'jsonwebtoken';
 import assert from 'node:assert/strict';
 
 export async function seed(db) {
+  // Same admission code with explicit capacity for all 20 shops and 2,515 sales.
+  await db.query("UPDATE platform_settings SET max_order_value_paise=1000000,max_daily_orders=5000,max_active_shops=20 WHERE id='default'");
   const users = Array.from({ length: 5020 }, (_, i) => [
     randomUUID(),
     `user${i}@bench.invalid`,
@@ -17,6 +19,7 @@ export async function seed(db) {
     [users],
   );
   await db.query('UPDATE users SET verified_phone=phone');
+  await db.query("INSERT INTO consent_events (user_id,purpose,version,granted) SELECT id,'PRIVACY_NOTICE','pilot-1',1 FROM users WHERE role='CUSTOMER'");
   const tokens = users.map(([sub, email, , , , fullName, role]) =>
     jwt.sign(
       { sub, email, fullName, role, type: 'access' },

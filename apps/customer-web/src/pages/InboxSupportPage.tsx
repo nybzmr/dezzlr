@@ -335,18 +335,18 @@ export function InboxSupportPage() {
             </div>
             <div className="mt-2.5 space-y-1 text-xs text-[#223A2E]">
               <div className="font-extrabold">
-                {publicConfig?.grievanceOfficer?.name ?? 'Dezzlr Grievance Officer'}
+                {publicConfig?.grievanceOfficer?.name ?? 'Contact unavailable. Use an in-app support ticket.'}
               </div>
               <div className="flex items-center gap-1.5">
                 <Mail className="h-3.5 w-3.5 text-[#0B5D3B]" />
                 <span>
-                  {publicConfig?.grievanceOfficer?.email ?? 'grievance@dezzlr.com'}
+                  {publicConfig?.grievanceOfficer?.email ?? ''}
                 </span>
               </div>
               <div className="flex items-center gap-1.5">
                 <Phone className="h-3.5 w-3.5 text-[#0B5D3B]" />
                 <span>
-                  {publicConfig?.grievanceOfficer?.phone ?? '+91-80000-00000'}
+                  {publicConfig?.grievanceOfficer?.phone ?? ''}
                 </span>
               </div>
             </div>

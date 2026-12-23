@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
-import { SupportedLocale, UpdateProfileInput, UserDietPreference } from '@dezzlr/shared';
+import { PRIVACY_NOTICE_VERSION, SupportedLocale, UpdateProfileInput, UserDietPreference } from '@dezzlr/shared';
 import { Errors } from '../../common/errors';
 import { retryUnique } from '../../database/identifiers';
 import { DatabaseService, SqlExecutor } from '../../database/database.service';
@@ -107,13 +107,31 @@ export class AccountService {
              preferred_address = NULL,
              preferred_lat = NULL,
              preferred_lng = NULL,
-             notifications_enabled = 0,
+             notifications_enabled = 0, deleted_at = NOW(3), pilot_invited=0,
+             referral_code=NULL, referred_by_user_id=NULL, referred_at=NULL,
+             diet_preference='ALL', preferred_locale='en',
              password_hash = '!DELETED_ACCOUNT',
              status = 'SUSPENDED'
          WHERE id = ?`,
         [anonymizedEmail, userId],
       );
 
+      await conn.execute('UPDATE users SET referred_by_user_id=NULL,referred_at=NULL WHERE referred_by_user_id=?',[userId]);
+      await conn.execute('DELETE FROM notifications WHERE user_id=?',[userId]);
+      await conn.execute(`DELETE FROM background_jobs WHERE job_type='NOTIFY_USER'
+        AND JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.userId'))=?`,[userId]);
+      await conn.execute(`UPDATE audit_logs SET before_json=NULL,after_json=NULL,ip_address=NULL
+        WHERE actor_user_id=? OR (entity_type='user' AND entity_id=?)`,[userId,userId]);
+      await conn.execute("UPDATE reviews SET comment='' WHERE customer_id=?",[userId]);
+      await conn.execute(`UPDATE support_tickets SET subject='Deleted',description='Deleted',resolution_notes=NULL
+        WHERE user_id=? AND status IN ('RESOLVED','CLOSED')`,[userId]);
+      await conn.execute("UPDATE order_disputes SET description='Deleted' WHERE customer_id=?",[userId]);
+      // Keep normalized ledger fields, provider references, claim/dedupe keys and retry state.
+      await conn.execute(`UPDATE payment_webhook_events e JOIN payment_attempts p
+        ON e.gateway_order_id=p.gateway_order_id OR e.gateway_payment_id=p.gateway_payment_id
+        JOIN orders o ON o.id=p.order_id SET e.payload_json=JSON_OBJECT() WHERE o.customer_id=?`,[userId]);
+      await conn.execute(`UPDATE payment_attempts p JOIN orders o ON o.id=p.order_id
+        SET p.raw_response_json=NULL WHERE o.customer_id=? AND p.provider='RAZORPAY'`,[userId]);
       await conn.execute('DELETE FROM user_favorites WHERE user_id = ?', [userId]);
       await conn.execute('DELETE FROM push_tokens WHERE user_id = ?', [userId]);
       await conn.execute(
@@ -144,7 +162,6 @@ export class AccountService {
           action: 'CUSTOMER_ACCOUNT_DELETED',
           entityType: 'user',
           entityId: userId,
-          ipAddress: meta?.ip,
           requestId: meta?.requestId,
         },
         conn,
@@ -163,7 +180,7 @@ export class AccountService {
 
     await this.db.withTransaction(async (conn) => {
       const [rows] = await conn.query<RowDataPacket[]>(
-        'SELECT id, email, email_verified_at, full_name, role, preferred_locale, diet_preference, preferred_city, preferred_locality_id, preferred_address, preferred_lat, preferred_lng, notifications_enabled FROM users WHERE id = ? LIMIT 1 FOR UPDATE',
+        'SELECT id, email, email_verified_at, full_name, role, preferred_locale, diet_preference, preferred_city, preferred_locality_id, preferred_address, preferred_lat, preferred_lng, notifications_enabled FROM users WHERE id = ? AND deleted_at IS NULL LIMIT 1 FOR UPDATE',
         [userId],
       );
       const current = rows[0];
@@ -171,6 +188,13 @@ export class AccountService {
         throw Errors.notFound('USER_NOT_FOUND', 'User not found');
       }
 
+      if (input.noticeVersion) await conn.execute(
+        "INSERT INTO consent_events (user_id,purpose,version,granted) VALUES (?,'PRIVACY_NOTICE',?,1)",[userId,input.noticeVersion]);
+      if (input.notificationsEnabled !== undefined) {
+        await conn.execute("INSERT INTO consent_events (user_id,purpose,version,granted) VALUES (?,'ALERTS',?,?)",
+          [userId,PRIVACY_NOTICE_VERSION,input.notificationsEnabled]);
+        if (!input.notificationsEnabled) await conn.execute('DELETE FROM push_tokens WHERE user_id=?',[userId]);
+      }
       const prevEmail = String(current.email);
       const nextEmail =
         input.email !== undefined
@@ -233,7 +257,7 @@ export class AccountService {
           ? input.notificationsEnabled
             ? 1
             : 0
-          : Number(current.notifications_enabled ?? 1);
+          : Number(current.notifications_enabled ?? 0);
 
       await conn.execute(
         `UPDATE users

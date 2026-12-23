@@ -2,6 +2,7 @@ import { insertId, insertOnce, retryUnique } from '../../database/identifiers';
 import { Inject, Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import { RowDataPacket } from 'mysql2/promise';
+import { Errors } from '../../common/errors';
 import { AppConfig } from '../../config/env';
 import { APP_CONFIG, DatabaseService, SqlExecutor } from '../../database/database.service';
 import { ObservabilityService } from '../observability/observability.service';
@@ -54,14 +55,14 @@ export class NotificationsService {
 
     const id = await insertId('notifications', id => exec.execute(
       `INSERT INTO notifications (id, user_id, type, title, body, metadata_json)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+       SELECT ?, ?, ?, ?, ?, ? FROM users WHERE id=? AND deleted_at IS NULL`,
       [
         id,
         input.userId,
         input.type,
         input.title,
         input.body,
-        input.metadata ? JSON.stringify(input.metadata) : null,
+        input.metadata ? JSON.stringify(input.metadata) : null, input.userId,
       ],
     ));
     return id;
@@ -107,25 +108,32 @@ export class NotificationsService {
     userId: string,
     input: { expoPushToken: string; platform: 'ios' | 'android' | 'web'; deviceName?: string },
   ) {
-    const existing = await this.db.query<RowDataPacket[]>(
-      'SELECT id FROM push_tokens WHERE expo_push_token = ? LIMIT 1',
-      [input.expoPushToken],
-    );
-    if (existing[0]) {
-      await this.db.execute(
-        `UPDATE push_tokens
-         SET user_id = ?, platform = ?, device_name = ?, is_active = 1, failed_count = 0, last_error = NULL, last_seen_at = NOW(3)
-         WHERE id = ?`,
-        [userId, input.platform, input.deviceName ?? null, existing[0].id],
+    return this.db.withTransaction(async conn=>{
+      const [[account]] = await conn.query<RowDataPacket[]>(
+        "SELECT role,notifications_enabled FROM users WHERE id=? AND deleted_at IS NULL AND status='ACTIVE' FOR UPDATE",[userId]);
+      if (!account || (account.role==='CUSTOMER' && !account.notifications_enabled)) {
+        throw Errors.forbidden('ALERTS_DISABLED','Enable optional alerts before registering a device.');
+      }
+      const [existing] = await conn.query<RowDataPacket[]>(
+        'SELECT id FROM push_tokens WHERE expo_push_token = ? LIMIT 1',
+        [input.expoPushToken],
       );
-      return { id: String(existing[0].id), registered: true };
-    }
-    const id = await insertId('push_tokens', id => this.db.execute(
-      `INSERT INTO push_tokens (id, user_id, expo_push_token, platform, device_name, is_active)
-       VALUES (?, ?, ?, ?, ?, 1)`,
-      [id, userId, input.expoPushToken, input.platform, input.deviceName ?? null],
-    ));
-    return { id, registered: true };
+      if (existing[0]) {
+        await conn.execute(
+          `UPDATE push_tokens
+           SET user_id = ?, platform = ?, device_name = ?, is_active = 1, failed_count = 0, last_error = NULL, last_seen_at = NOW(3)
+           WHERE id = ?`,
+          [userId, input.platform, input.deviceName ?? null, existing[0].id],
+        );
+        return { id: String(existing[0].id), registered: true };
+      }
+      const id = await insertId('push_tokens', id => conn.execute(
+        `INSERT INTO push_tokens (id, user_id, expo_push_token, platform, device_name, is_active)
+         VALUES (?, ?, ?, ?, ?, 1)`,
+        [id, userId, input.expoPushToken, input.platform, input.deviceName ?? null],
+      ));
+      return { id, registered: true };
+    });
   }
 
   async deactivatePushToken(userId: string, expoPushToken: string) {
@@ -166,7 +174,9 @@ export class NotificationsService {
     };
     if (!this.config.PUSH_DELIVERY_ENABLED || this.config.NODE_ENV === 'test') return result;
     const tokens = await this.db.query<RowDataPacket[]>(
-      'SELECT id, expo_push_token, last_seen_at FROM push_tokens WHERE user_id = ? AND is_active = 1',
+      `SELECT id, expo_push_token, last_seen_at FROM push_tokens WHERE user_id = ? AND is_active = 1
+       AND EXISTS (SELECT 1 FROM users WHERE users.id=push_tokens.user_id AND status='ACTIVE'
+         AND deleted_at IS NULL AND (role<>'CUSTOMER' OR notifications_enabled=1))`,
       [payload.userId],
     );
 

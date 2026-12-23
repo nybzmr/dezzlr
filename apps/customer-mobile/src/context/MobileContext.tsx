@@ -63,6 +63,7 @@ interface MobileContextValue {
     preferredCity?: string | null;
     preferredLocalityId?: string | null;
     notificationsEnabled?: boolean;
+    noticeVersion?: string;
   }) => Promise<MobileAuthUser | null>;
   logout: () => Promise<void>;
   deleteAccount: () => Promise<void>;
@@ -181,6 +182,7 @@ export function MobileProvider({ children }: { children: React.ReactNode }) {
       preferredCity?: string | null;
       preferredLocalityId?: string | null;
       notificationsEnabled?: boolean;
+    noticeVersion?: string;
     }): Promise<MobileAuthUser | null> => {
       const updated = await mobileFetch<MobileAuthUser>('/auth/me', {
         method: 'PATCH',
@@ -274,14 +276,14 @@ export function MobileProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (session?.user.id) {
-      void registerDevicePushTokenIfPossible();
+      if (session.user.notificationsEnabled) void registerDevicePushTokenIfPossible();
       void refreshFavorites();
       void refreshUnreadCount();
     } else {
       setFavorites([]);
       setUnreadNotificationsCount(0);
     }
-  }, [session?.user.id]);
+  }, [session?.user.id, session?.user.notificationsEnabled]);
 
   const isSimulatedCheckoutAllowed = Boolean(
     __DEV__ &&

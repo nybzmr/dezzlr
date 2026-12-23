@@ -51,6 +51,7 @@ function PolicyShell({
           {children}
         </div>
 
+        <p className="text-sm font-bold">Pilot draft · Lawyer review pending</p>
         {publicConfig?.grievanceOfficer && (
           <footer className="rounded-2xl border border-[#E6DFD1] bg-[#FAF7F2] p-4 text-xs text-stone-700">
             <div className="flex items-center gap-1.5 font-extrabold text-[#18221D]">
@@ -89,7 +90,7 @@ export function PrivacyPolicyPage() {
           2. How Your Data Is Used
         </h2>
         <p>
-          Your information is used strictly to show nearby verified stores, verify your pickup QR code and mobile identity, process online payments and refunds, send order updates or store availability alerts (when opted in), and maintain food-safety traceability.
+          Your information is used strictly to show nearby verified stores, verify your pickup QR code and mobile identity, process online payments and refunds, provide order and security messages in your inbox, deliver optional push and store alerts when enabled, and maintain food-safety traceability.
         </p>
       </section>
 
@@ -98,7 +99,7 @@ export function PrivacyPolicyPage() {
           3. What Stores Can See
         </h2>
         <p>
-          Partner stores only receive your first name and order reservation details needed to prepare and hand over your order during collection. Stores do not have access to your payment card details or personal login credentials.
+          The collection screen shows your first name and order details. Reviews, reports and disputes can also include information you submit. Stores do not have access to your payment card details or personal login credentials.
         </p>
       </section>
 
@@ -107,7 +108,7 @@ export function PrivacyPolicyPage() {
           4. Account Deletion & Financial Record Retention
         </h2>
         <p>
-          You may permanently delete and anonymize your personal account from the Account Deletion page once active orders settle. Anonymized financial ledgers, invoices, refund references, and dispute records are retained as required by applicable tax and payment laws.
+          Account deletion is available once active orders and disputes close. It removes profile contacts, devices, preferences and inbox messages and ends access. Internal IDs, consent history, transaction and case records remain linkable. Backups, service providers and unresolved reports can retain personal data. Contact support to request review.
         </p>
       </section>
     </PolicyShell>
@@ -125,7 +126,7 @@ export function TermsConditionsPage() {
           1. Marketplace Role
         </h2>
         <p>
-          Dezzlr operates an online marketplace connecting customers with FSSAI-verified bakeries, cafes, restaurants, and food stores offering itemized surplus food during scheduled pickup slots.
+          Dezzlr operates an online marketplace connecting customers with participating bakeries, cafes, restaurants, and food stores offering itemized surplus food during scheduled pickup slots.
         </p>
       </section>
 
@@ -146,7 +147,7 @@ export function TermsConditionsPage() {
           3. Confirmed Pickup Slot & Collection
         </h2>
         <p>
-          Each confirmed reservation guarantees the exact product name, itemized food price, and confirmed pickup window shown on your ticket. Present your QR ticket or 6-character code within the pickup slot at the store counter.
+          The ticket records the item, price and pickup window. Present your QR ticket or pickup code within the pickup slot at the store counter.
         </p>
       </section>
 
@@ -191,7 +192,7 @@ export function RefundPolicyPage() {
           3. Store Cancellations & Food-Safety Holds
         </h2>
         <p>
-          If a store cancels your reservation or halts distribution due to a freshness or food-safety issue, 100% of your payment (food price + platform fee) is refunded automatically.
+          If a store cancels your reservation or halts distribution due to a freshness or food-safety issue, the system requests a full refund including fees and applicable tax. Check Orders and contact support if it remains pending or fails.
         </p>
       </section>
 

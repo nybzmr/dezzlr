@@ -250,7 +250,7 @@ export class AuthService {
     return this.db.withTransaction(async (conn) => {
       const userId = await insertId('users', userId => conn.execute(
         `INSERT INTO users (id, email, phone, password_hash, full_name, role, status, preferred_locale, diet_preference, preferred_city, preferred_locality_id, notifications_enabled)
-         VALUES (?, ?, ?, ?, ?, 'CUSTOMER', 'ACTIVE', ?, 'ALL', ?, 'lakhimpur-sadar', 1)`,
+         VALUES (?, ?, ?, ?, ?, 'CUSTOMER', 'ACTIVE', ?, 'ALL', ?, 'lakhimpur-sadar', 0)`,
         [
           userId,
           email,
@@ -261,6 +261,7 @@ export class AuthService {
           this.config.DEFAULT_CITY,
         ],
       ));
+      await conn.execute("INSERT INTO consent_events (user_id,purpose,version,granted) VALUES (?,'PRIVACY_NOTICE',?,1)",[userId,input.noticeVersion]);
       const referralCode = await assignReferral(conn, userId);
 
       await this.audit.record(
@@ -288,7 +289,7 @@ export class AuthService {
         dietPreference: 'ALL',
         preferredCity: this.config.DEFAULT_CITY,
         preferredLocalityId: 'lakhimpur-sadar',
-        notificationsEnabled: true,
+        notificationsEnabled: false,
         referralCode,
         hasPasswordSet: true,
         hasGoogleLinked: false,
@@ -871,6 +872,7 @@ export class AuthService {
 
   async signInWithGoogle(
     idToken: string,
+    noticeVersion: string | undefined,
     meta?: { ip?: string; requestId?: string },
   ): Promise<AuthTokenResponse> {
     const verifier =
@@ -948,12 +950,13 @@ export class AuthService {
         return this.issueTokenPair(conn, sessionUser);
       }
 
+      if (!noticeVersion) throw Errors.badRequest('NOTICE_REQUIRED','Read and acknowledge the privacy notice to sign up.');
       const unguessableHash = hashPassword(crypto.randomBytes(32).toString('hex'));
 
       const userId = await insertId('users', userId => conn.execute(
         `INSERT INTO users
           (id, email, email_verified_at, google_sub, avatar_url, password_hash, has_password_set, full_name, role, status, preferred_locale, diet_preference, preferred_city, preferred_locality_id, notifications_enabled)
-         VALUES (?, ?, NOW(3), ?, ?, ?, 0, ?, 'CUSTOMER', 'ACTIVE', 'en', 'ALL', ?, 'lakhimpur-sadar', 1)`,
+         VALUES (?, ?, NOW(3), ?, ?, ?, 0, ?, 'CUSTOMER', 'ACTIVE', 'en', 'ALL', ?, 'lakhimpur-sadar', 0)`,
         [
           userId,
           identity.email,
@@ -964,6 +967,7 @@ export class AuthService {
           this.config.DEFAULT_CITY,
         ],
       ));
+      await conn.execute("INSERT INTO consent_events (user_id,purpose,version,granted) VALUES (?,'PRIVACY_NOTICE',?,1)",[userId,noticeVersion]);
       const referralCode = await assignReferral(conn, userId);
 
       await this.audit.record(
@@ -991,7 +995,7 @@ export class AuthService {
         dietPreference: 'ALL',
         preferredCity: this.config.DEFAULT_CITY,
         preferredLocalityId: 'lakhimpur-sadar',
-        notificationsEnabled: true,
+        notificationsEnabled: false,
         referralCode,
         hasPasswordSet: false,
         hasGoogleLinked: true,

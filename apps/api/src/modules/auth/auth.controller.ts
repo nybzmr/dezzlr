@@ -163,7 +163,7 @@ export class AuthController {
     @Req() req: RequestWithContext,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const tokens = await this.authService.signInWithGoogle(body.idToken, {
+    const tokens = await this.authService.signInWithGoogle(body.idToken, body.noticeVersion, {
       ip: req.ip,
       requestId: req.requestId,
     });

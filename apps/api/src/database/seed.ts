@@ -2103,7 +2103,7 @@ export async function runSeed(config: AppConfig): Promise<void> {
       `INSERT INTO notifications
         (id, user_id, type, title, body, metadata_json, is_read, created_at)
        VALUES
-        (?, ?, 'ORDER_CONFIRMED', 'Pickup QR ready for Sadar Artisan Bakehouse', 'Your order DZ-20261215-QR01 is confirmed. Show code BAK401 at the Sadar Bazar counter.', ?, 0, ?),
+        (?, ?, 'ORDER_CONFIRMED', 'Pickup QR ready for Sadar Artisan Bakehouse', 'Your order DZ-20261215-QR01 is confirmed. Show your ticket from Orders at the Sadar Bazar counter.', ?, 0, ?),
         (?, ?, 'STORE_BATCH_LIVE', 'Fresh evening cakes live at Civil Lines Outlet', 'Eggless Pineapple Fresh Cream Cake (500g) just went live at 50% off for tonight pickup.', ?, 0, ?),
         (?, ?, 'ORDER_COLLECTED', 'Order DZ-20261212-0902 collected!', 'Thanks for rescuing fresh sourdough loaves. View your food waste savings in Impact.', ?, 1, ?),
         (?, ?, 'DISPUTE_OPENED', 'No-show dispute filed for LRP Chauraha Kitchen', 'Customer Rahul Mishra filed an I_WAS_THERE dispute on DZ-20261215-0909.', ?, 0, ?)`,
@@ -2164,6 +2164,9 @@ export async function runSeed(config: AppConfig): Promise<void> {
       ],
     );
 
+    for (const userId of [SEED_IDS.customerUser, SEED_IDS.customer2User, SEED_IDS.customer3User]) {
+      await conn.execute("INSERT INTO consent_events (user_id,purpose,version,granted) VALUES (?,'PRIVACY_NOTICE','pilot-1',1)",[userId]);
+    }
     await conn.commit();
     console.log(
       'Lakhimpur development fixture seed inserted successfully (13 users, 5 merchants, 6 locations, 12 products, 14 listings, 16 orders, 2 payout batches, disputes, tickets, incidents, jobs).',

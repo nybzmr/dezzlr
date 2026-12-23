@@ -70,6 +70,7 @@ interface AuthCartContextValue {
     preferredLat?: number | null;
     preferredLng?: number | null;
     notificationsEnabled?: boolean;
+    noticeVersion?: string;
   }) => Promise<StoredUserProfile | null>;
   locale: SupportedLocale;
   setLocale: (l: SupportedLocale) => void;
@@ -310,6 +311,7 @@ export function AuthCartProvider({ children }: { children: React.ReactNode }) {
     preferredLat?: number | null;
     preferredLng?: number | null;
     notificationsEnabled?: boolean;
+    noticeVersion?: string;
   }): Promise<StoredUserProfile | null> => {
     const updated = await apiFetch<StoredUserProfile>('/auth/me', {
       method: 'PATCH',

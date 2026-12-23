@@ -12,7 +12,7 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
-import { formatInr, formatIstDate } from '@dezzlr/shared';
+import { PRIVACY_NOTICE_VERSION, formatInr, formatIstDate } from '@dezzlr/shared';
 import { AsyncButton, CollapsibleSection, ConfirmDialog, useToast } from '@dezzlr/shared-ui';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { PasswordRecoveryModal } from '../components/PasswordRecoveryModal';
@@ -44,6 +44,7 @@ export function AuthPage() {
   } = useAuthCart();
 
   // Signed-out auth form state
+  const [acknowledged, setAcknowledged] = useState(false);
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -106,7 +107,7 @@ export function AuthPage() {
         const res = await apiFetch<StoredSession>('/auth/google', {
           method: 'POST',
           auth: false,
-          body: JSON.stringify({ idToken }),
+          body: JSON.stringify({ idToken, noticeVersion:acknowledged ? PRIVACY_NOTICE_VERSION : undefined }),
         });
         setSession(res);
         await refreshProfile();
@@ -122,7 +123,7 @@ export function AuthPage() {
         setGoogleBusy(false);
       }
     },
-    [setSession, refreshProfile, navigate, redirectTo, toast],
+    [setSession, refreshProfile, navigate, redirectTo, toast, acknowledged],
   );
 
   useEffect(() => {
@@ -165,12 +166,14 @@ export function AuthPage() {
           navigate(redirectTo, { replace: true });
         }
       } else {
+        if (!acknowledged) { setError('Read and acknowledge the privacy notice to sign up.'); return; }
         const res = await apiFetch<StoredSession>('/auth/register/customer', {
           method: 'POST',
           auth: false,
           body: JSON.stringify({
             email: email.trim(),
             password,
+            noticeVersion: PRIVACY_NOTICE_VERSION,
             fullName: fullName.trim(),
             ...(phone.trim() ? { phone: phone.trim() } : {}),
           }),
@@ -192,7 +195,7 @@ export function AuthPage() {
 
   const handleToggleNotifications = async () => {
     if (!session || savingNotifs) return;
-    const next = !(session.user.notificationsEnabled ?? true);
+    const next = !(session.user.notificationsEnabled ?? false);
     setSavingNotifs(true);
     setError('');
     setNotice('');
@@ -312,6 +315,11 @@ export function AuthPage() {
             </div>
           )}
 
+          {(mode==='register' || publicConfig?.googleAuth?.enabled) && (
+            <label className="mt-4 block text-sm">
+              <input type="checkbox" checked={acknowledged} onChange={e=>setAcknowledged(e.target.checked)}/>
+              {' '}I have read the <Link className="underline" to="/legal/privacy" target="_blank">privacy notice</Link> for account creation and ordering. Optional alerts start off.
+            </label>)}
           <form onSubmit={(e) => void handleAuthSubmit(e)} className="mt-4 space-y-3">
             {mode === 'register' && (
               <>
@@ -436,7 +444,7 @@ export function AuthPage() {
   const memberSince = user.createdAt
     ? formatIstDate(user.createdAt, { includeYear: true })
     : 'recently';
-  const notificationsOn = user.notificationsEnabled ?? true;
+  const notificationsOn = user.notificationsEnabled ?? false;
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 px-4 pt-4 md:px-0 md:pt-0">
@@ -549,6 +557,13 @@ export function AuthPage() {
           <ChevronRight className="h-4 w-4 shrink-0 text-stone-400" />
         </Link>
 
+        <div className="px-5 py-4 text-sm">
+          <Link to="/legal/privacy" target="_blank" className="underline">Read privacy notice</Link>
+          <button className="ml-4 font-bold" onClick={()=>void updateProfile({noticeVersion:PRIVACY_NOTICE_VERSION})
+            .then(()=>toast.success('Notice acknowledged.')).catch(()=>toast.error('Could not record acknowledgement.'))}>
+            Acknowledge notice for ordering
+          </button>
+        </div>
         <div className="flex items-center justify-between gap-4 px-5 py-4">
           <div className="flex items-center gap-3.5">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#FAF7F2] text-[#0B5D3B]">

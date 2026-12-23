@@ -1,8 +1,8 @@
 import { TaskScreen } from '../../src/components/TaskScreen';
-import { CANCELLATION_POLICY, MISSED_PICKUP_POLICY, PAYMENT_EXCEPTIONS } from '@dezzlr/shared';
+import { PRIVACY_NOTICE_VERSION, CANCELLATION_POLICY, MISSED_PICKUP_POLICY, PAYMENT_EXCEPTIONS } from '@dezzlr/shared';
 import { useEffect, useState } from 'react';
 import {
-  ActivityIndicator,
+  ActivityIndicator, Linking,
   Alert,
   Pressable,
   ScrollView,
@@ -33,7 +33,7 @@ import {
 import { PhoneVerificationGate } from '../../src/components/PhoneVerificationGate';
 import { useMobile } from '../../src/context/MobileContext';
 import { t } from '../../src/i18n/translations';
-import { MobileApiError, mobileFetch } from '../../src/lib/api';
+import { ASSET_BASE_URL, MobileApiError, mobileFetch } from '../../src/lib/api';
 import { promptLiveMobileGoogleIdToken } from '../../src/lib/googleAuth';
 import { MobileAuthSession } from '../../src/lib/storage';
 
@@ -68,6 +68,11 @@ export default function YouAccountScreen() {
   const { width } = useWindowDimensions();
   const maxWidth = Math.min(width, 900);
 
+  const policies = (page:string) => {
+    const origin = ASSET_BASE_URL.replace('://staging-api.', '://staging.').replace('://api.', '://').replace(':3001',':5173');
+    void Linking.openURL(origin+'/legal/'+page).catch(()=>Alert.alert('Unable to open policy.'));
+  };
+  const [acknowledged, setAcknowledged] = useState(false);
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -106,7 +111,7 @@ export default function YouAccountScreen() {
         method: 'POST',
         auth: false,
         headers: { 'X-Client-Platform': 'mobile' },
-        body: JSON.stringify({ idToken }),
+        body: JSON.stringify({ idToken, noticeVersion:acknowledged ? PRIVACY_NOTICE_VERSION : undefined }),
       });
       await setSession(res);
       await refreshProfile();
@@ -153,6 +158,7 @@ export default function YouAccountScreen() {
         setPassword('');
         await setSession(res);
       } else {
+        if (!acknowledged) { Alert.alert('Read and acknowledge the privacy notice to sign up.'); return; }
         const res = await mobileFetch<MobileAuthSession>('/auth/register/customer', {
           method: 'POST',
           auth: false,
@@ -160,6 +166,7 @@ export default function YouAccountScreen() {
           body: JSON.stringify({
             email: email.trim(),
             password,
+            noticeVersion: PRIVACY_NOTICE_VERSION,
             fullName: fullName.trim(),
             ...(phone.trim() ? { phone: phone.trim() } : {}),
           }),
@@ -404,6 +411,11 @@ export default function YouAccountScreen() {
               </Pressable>
             ) : null}
 
+            {(mode==='register' || publicConfig?.googleAuth?.enabled) && <View>
+              <Text accessibilityRole="link" style={styles.rowTitle} onPress={()=>policies('privacy')}>Read privacy notice</Text>
+              <Text style={styles.rowSub}>I have read the notice for account creation and ordering. Optional alerts start off.</Text>
+              <Switch accessibilityLabel="Acknowledge privacy notice" value={acknowledged} onValueChange={setAcknowledged}/>
+            </View>}
             <Pressable
               onPress={() => void handleAuth()}
               disabled={submitting}
@@ -469,7 +481,7 @@ export default function YouAccountScreen() {
     : 'recently';
   const currentDiet: UserDietPreference = user.dietPreference ?? 'ALL';
   const dietLabel = t(locale, `dietPref_${currentDiet}`);
-  const notificationsOn = user.notificationsEnabled ?? true;
+  const notificationsOn = user.notificationsEnabled ?? false;
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
@@ -1139,6 +1151,12 @@ export default function YouAccountScreen() {
 
       <TaskScreen visible={activeModal === 'TERMS'} onClose={() => setActiveModal(null)}>
         <Text style={styles.modalTitle}>{t(locale, 'termsPrivacyRefunds')}</Text>
+        {['privacy','terms','refunds'].map(page=><Text key={page} accessibilityRole="link" onPress={()=>policies(page)}
+          style={styles.rowTitle}>Read {page}</Text>)}
+        <Pressable onPress={()=>void updateProfile({noticeVersion:PRIVACY_NOTICE_VERSION})
+          .then(()=>Alert.alert('Notice acknowledged.')).catch(()=>Alert.alert('Unable to save acknowledgement.'))}>
+          <Text style={styles.rowTitle}>Acknowledge privacy notice for ordering</Text>
+        </Pressable>
         <Text style={styles.rowTitle}>Cancellation Policy</Text>
         <Text style={styles.rowSub}>
           {CANCELLATION_POLICY}

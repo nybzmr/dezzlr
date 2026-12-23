@@ -74,6 +74,7 @@ async function recoverAndRelist(page) {
 
 async function checkout(page, db) {
   await page.getByText('Create Account', { exact: true }).click();
+  await page.getByRole('checkbox',{name:/privacy notice/}).check();
   await page.locator('input[type=text]').first().fill('Test Buyer');
   await page.locator('input[type=email]').fill('buyer@example.invalid');
   await page.locator('input[type=password]').fill(randomUUID() + 'Aa1!');

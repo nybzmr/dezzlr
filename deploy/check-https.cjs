@@ -51,7 +51,7 @@ async function checkRegistration() {
     });
     req.on('error', reject).on('timeout', () => req.destroy(new Error('Registration timeout')));
     req.end(JSON.stringify({
-      email: 'proxy-check@example.invalid', fullName: 'Test Customer',
+      noticeVersion:'pilot-1', email: 'proxy-check@example.invalid', fullName: 'Test Customer',
       password: randomBytes(24).toString('hex'),
     }));
   });

@@ -91,8 +91,8 @@ export function AccountDeletePage() {
                   : 'Your login access, saved address, phone number, email, notification tokens, and store follow preferences will be removed immediately.'}
               </li>
               <li>
-                {hi ? 'हिसाब और दुकानदारों से मिलान के लिए पहचान हटाकर बिल, भुगतान के संदर्भ, रिफंड और विवादों के रिकॉर्ड रखे जाएँगे।'
-                  : 'Anonymized order invoices, payment references, refund logs, and dispute history remain preserved for accounting and merchant reconciliation.'}
+                {hi ? 'हिसाब और दुकानदारों से मिलान के लिए खाते के आईडी के साथ बिल, भुगतान के संदर्भ, रिफंड और विवादों के रिकॉर्ड रखे जाएँगे।'
+                  : 'Order invoices linked to an internal ID, payment references, refund logs, and dispute history remain preserved for accounting and merchant reconciliation.'}
               </li>
             </ul>
           </div>
@@ -106,8 +106,8 @@ export function AccountDeletePage() {
             className="mt-0.5 h-4 w-4 accent-red-700"
           />
           <span>
-            {hi ? 'मैं समझता हूँ कि मेरी प्रोफ़ाइल से पहचान हमेशा के लिए हट जाएगी, खाते की पहुँच बंद हो जाएगी और पुराने वित्तीय रिकॉर्ड रखे जाएँगे।'
-              : 'I understand my profile will be permanently anonymized, I will lose access to this account, and historical financial records remain preserved.'}
+            {hi ? 'मैं समझता हूँ कि मेरी प्रोफ़ाइल के संपर्क विवरण हट जाएँगे, खाते की पहुँच बंद हो जाएगी और पुराने वित्तीय रिकॉर्ड रखे जाएँगे।'
+              : 'I understand my profile contact details will be removed, I will lose access to this account, and historical financial records remain preserved.'}
           </span>
         </label>
 
@@ -148,8 +148,8 @@ export function AccountDeletePage() {
       <ConfirmDialog
         open={dialogOpen}
         title={hi ? 'अपना Dezzlr खाता हमेशा के लिए हटाएँ?' : 'Permanently delete your Dezzlr account?'}
-        message={hi ? 'इसे वापस नहीं लिया जा सकता। आप तुरंत लॉग आउट हो जाएँगे और आपकी पहचान हटा दी जाएगी।'
-          : 'This action cannot be undone. You will be signed out immediately and your personal details will be anonymized.'}
+        message={hi ? 'इसे वापस नहीं लिया जा सकता। आप तुरंत लॉग आउट हो जाएँगे और आपके संपर्क विवरण हटा दिए जाएँगे।'
+          : 'This action cannot be undone. You will be signed out immediately and your profile contact details will be removed.'}
         error={dialogError}
         confirmLabel={hi ? 'हाँ, खाता हटाएँ' : 'Yes, Delete Account'}
         cancelLabel={t(locale, 'cancel')}
