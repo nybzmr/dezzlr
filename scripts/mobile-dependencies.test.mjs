@@ -29,3 +29,25 @@ test('React Native SVG can match paths with the updated selector parser', () => 
   node.attribs.hidden = '';
   assert.equal(match(node), false);
 });
+
+test('React Native SVG can select XML descendants through the default export', () => {
+  const select = svg('css-select').default;
+  const gradient = { type: 'tag', name: 'linearGradient', attribs: { id: 'fill' }, children: [] };
+  const root = { type: 'tag', name: 'svg', attribs: {}, children: [gradient] };
+  gradient.parent = root;
+  assert.deepEqual(select('linearGradient#fill', root, { xmlMode: true }), [gradient]);
+  assert.deepEqual(select('lineargradient', root, { xmlMode: true }), []);
+});
+
+test('Expo Xcode tooling can round-trip XML and binary property lists', () => {
+  const plugins = createRequire(expo.resolve('@expo/config-plugins'));
+  const xcode = createRequire(plugins.resolve('xcode'));
+  const plist = xcode('simple-plist');
+  const settings = {
+    CFBundleDisplayName: 'Dezzlr & Partners',
+    UIBackgroundModes: ['remote-notification'],
+    UIRequiresFullScreen: true,
+  };
+  assert.deepEqual(plist.parse(plist.stringify(settings)), settings);
+  assert.deepEqual(plist.parse(plist.bplistCreator(settings)), settings);
+});

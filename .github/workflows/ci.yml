@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, hardening]
+    branches: [main]
   pull_request:
 
 permissions:
@@ -11,22 +11,6 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-
-    services:
-      mysql:
-        image: mysql:8.4
-        env:
-          MYSQL_ROOT_PASSWORD: root_test_password
-          MYSQL_DATABASE: dezzlr_test
-          MYSQL_USER: dezzlr
-          MYSQL_PASSWORD: dezzlr_dev_password
-        ports:
-          - 3306:3306
-        options: >-
-          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot_test_password"
-          --health-interval=5s
-          --health-timeout=5s
-          --health-retries=20
 
     steps:
       - name: Checkout repository
@@ -64,15 +48,10 @@ jobs:
       - name: Run unit tests
         run: npm run test:unit
 
+      # Use the same readiness check and disposable MySQL 8.4 as local runs.
+      # Finish teardown before starting Chrome, recovery or load tests.
       - name: Run integration tests
-        env:
-          NODE_ENV: test
-          DB_HOST: 127.0.0.1
-          DB_PORT: 3306
-          DB_USER: dezzlr
-          DB_PASSWORD: dezzlr_dev_password
-          DB_NAME: dezzlr_test
-        run: npm run test:integration
+        run: bash scripts/test-mysql.sh npm run test:integration
 
       - name: Check deployment and mobile contracts
         run: node --test scripts/{domains,ops,mobile-dependencies}.test.mjs apps/api/test/benchmarks/bundle.test.mjs
@@ -94,8 +73,9 @@ jobs:
         run: |
           if ! command -v mysqlbinlog; then
             sudo apt-get update
-            sudo apt-get install -y mysql-client-core-8.0
+            sudo apt-get install -y mysql-client
           fi
+          mysqlbinlog --version
           node scripts/production.test.mjs --boot --replay
 
       - name: Run isolated benchmark

@@ -40,14 +40,17 @@ The [customer site](http://localhost:5173), [merchant portal](http://localhost:5
 
 ## Verify changes
 
+Run the registry audit after a fresh `npm ci`. An offline install alone cannot check for newly published advisories. The [CI workflow](.github/workflows/ci.yml) lists the full release checks, including exports, restore and benchmark.
+
 ```sh
+npm audit --omit=dev --audit-level=high
 npm run lint
 npm run check:dependencies
 npm run check:links
 npm run build
 npm run typecheck
 npm run test:unit
-bash scripts/test-mysql.sh npm run test:integration -w @dezzlr/api --
+bash scripts/test-mysql.sh npm run test:integration
 npm run test:coverage
 npm run test:e2e
 ```

@@ -137,7 +137,7 @@ node scripts/production.test.mjs --boot --replay
 
 ## Release and rollback
 
-CI packages pushes to hardening and main. The release engineer checks the commit and verifies the artifact checksum before extraction into an empty directory. A rollback requires the prior release, image IDs, migration list and configuration. Staging rehearsal covers migration compatibility.
+CI runs on pull requests and pushes to main. Only a successful main push produces a release archive and SHA-256 checksum. The release engineer checks the commit and verifies the artifact checksum before extraction into an empty directory. A rollback requires the prior release, image IDs, migration list and configuration. Staging rehearsal covers migration compatibility.
 
 ```sh
 sha256sum -c release.sha256
