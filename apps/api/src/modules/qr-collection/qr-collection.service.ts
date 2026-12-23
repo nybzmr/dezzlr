@@ -48,6 +48,13 @@ export class QrCollectionService {
     return decoded;
   }
 
+  private assertSafe(rows: RowDataPacket[]) {
+    if (!rows.length || rows.some(row => row.status === 'MODERATED_BLOCKED' || row.safety_blocked_at ||
+        new Date(row.best_before).getTime() <= Date.now())) {
+      throw Errors.conflict('UNSAFE_PICKUP','Do not hand over this batch. Contact support immediately.');
+    }
+  }
+
   private assertPickupWindowValid(order: RowDataPacket, items: RowDataPacket[]): void {
     const startMs = order.pickup_slot_start
       ? new Date(order.pickup_slot_start).getTime()
@@ -84,12 +91,12 @@ export class QrCollectionService {
     const decoded = this.decodeAndCheckMerchant(actorMerchantId, input.qrToken);
 
     const lookupSql = decoded
-      ? `SELECT o.*, u.full_name AS customer_name, u.phone AS customer_phone, ml.name AS location_name
+      ? `SELECT o.*, u.full_name AS customer_name, ml.name AS location_name
          FROM orders o
          JOIN users u ON u.id = o.customer_id
          JOIN merchant_locations ml ON ml.id = o.location_id
          WHERE o.id = ? LIMIT 1`
-      : `SELECT o.*, u.full_name AS customer_name, u.phone AS customer_phone, ml.name AS location_name
+      : `SELECT o.*, u.full_name AS customer_name, ml.name AS location_name
          FROM orders o
          JOIN users u ON u.id = o.customer_id
          JOIN merchant_locations ml ON ml.id = o.location_id
@@ -157,7 +164,7 @@ export class QrCollectionService {
 
     const items = await this.db.query<RowDataPacket[]>(
       `SELECT oi.listing_id, oi.title_snapshot, oi.quantity, oi.line_total_paise, oi.food_safety_snapshot_json,
-              fl.pickup_start, fl.pickup_end
+              fl.pickup_start, fl.pickup_end, fl.status, fl.safety_blocked_at, fl.best_before
        FROM order_items oi
        JOIN food_listings fl ON fl.id = oi.listing_id
        WHERE oi.order_id = ?`,
@@ -165,6 +172,7 @@ export class QrCollectionService {
     );
 
     this.assertPickupWindowValid(order, items);
+    this.assertSafe(items);
 
     const foodSubtotalPaise = Number(order.food_subtotal_paise || order.subtotal_paise);
     const platformFeePaise = Number(
@@ -178,8 +186,7 @@ export class QrCollectionService {
       orderNumber: String(order.order_number),
       status: String(order.status),
       locationName: String(order.location_name),
-      customerName: String(order.customer_name),
-      customerPhone: order.customer_phone ? String(order.customer_phone) : null,
+      customerName: String(order.customer_name).trim().split(/\s+/)[0],
       prepaid: true,
       paymentStatusLabel: 'Prepaid, hand over',
       foodSubtotalPaise,
@@ -187,7 +194,6 @@ export class QrCollectionService {
       amountChargedPaise,
       reservationFeePaidPaise: Number(order.reservation_fee_paise) + Number(order.reservation_fee_tax_paise),
       dezzlrReceiptNumber: order.dezzlr_receipt_number,
-      pickupCode: order.pickup_code,
       pickupSlotStart: order.pickup_slot_start ? new Date(order.pickup_slot_start).toISOString() : null,
       pickupSlotEnd: order.pickup_slot_end ? new Date(order.pickup_slot_end).toISOString() : null,
       items: items.map((i) => ({
@@ -314,10 +320,13 @@ export class QrCollectionService {
       if (items.length > 0) {
         const listingIds = items.map((i) => String(i.listing_id));
         const placeholders = listingIds.map(() => '?').join(',');
-        await conn.query(
-          `SELECT id FROM food_listings WHERE id IN (${placeholders}) ORDER BY id ASC FOR UPDATE`,
+        const [locked] = await conn.query<RowDataPacket[]>(
+          `SELECT id,status,safety_blocked_at,best_before FROM food_listings WHERE id IN (${placeholders}) ORDER BY id ASC FOR UPDATE`,
           listingIds,
         );
+        if (locked.length !== listingIds.length) throw Errors.conflict('UNSAFE_PICKUP','Missing listing. Contact support.');
+        this.assertSafe(locked);
+        this.assertPickupWindowValid(order, items);
 
         for (const item of items) {
           await conn.execute(
@@ -424,7 +433,7 @@ export class QrCollectionService {
         prepaid: true,
         paymentStatusLabel: 'Prepaid, hand over',
         collectedAt: now.toISOString(),
-        customerName: String(order.customer_name),
+        customerName: String(order.customer_name).trim().split(/\s+/)[0],
         foodSubtotalPaise,
         platformFeePaise,
         amountChargedPaise,

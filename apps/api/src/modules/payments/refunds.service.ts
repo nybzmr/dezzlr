@@ -519,6 +519,10 @@ export class RefundsService {
       ],
     ));
 
+    if (order.safety_cancelled_at && newOrderRefunded < amountCharged) {
+      await this.requestRefundInTx(conn,{orderId,kind:'FULL',reason:'Food safety recall balance'});
+    }
+
     const amountDisplay = formatRupees(refundAmount);
     const orderNumber = String(order.order_number);
     const customerId = String(order.customer_id);

@@ -293,7 +293,7 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
       // Serialize the inbox write with collection and competing deliveries.
       await this.db.withTransaction(async conn => {
         const [rows] = await conn.query<RowDataPacket[]>(
-          `SELECT customer_id, order_number, pickup_code FROM orders
+          `SELECT customer_id, order_number FROM orders
            WHERE id = ? AND status = 'CONFIRMED' AND pickup_slot_end > NOW(3) FOR UPDATE`,
           [payload.orderId],
         );
@@ -308,8 +308,8 @@ export class JobsWorkerService implements OnModuleInit, OnModuleDestroy {
           userId: String(order.customer_id),
           type: 'PICKUP_REMINDER',
           title: `Pickup reminder: ${order.order_number}`,
-          body: `Your pickup window ends soon! Show QR/code ${order.pickup_code} at the store counter.`,
-          metadata: { orderId: String(payload.orderId), pickupCode: order.pickup_code },
+          body: `Your pickup window ends soon! Show your ticket from Orders at the store counter.`,
+          metadata: { orderId: String(payload.orderId) },
         };
         const notificationId = await this.notifications.create(message, conn);
         await this.notifications.enqueueNotifyUserJob({

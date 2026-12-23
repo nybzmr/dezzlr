@@ -25,7 +25,7 @@ export async function ensureSettlementStock(
   if (listingIds.length > 0) {
     const placeholders = listingIds.map(() => '?').join(',');
     const [listingRows] = await conn.query<RowDataPacket[]>(
-      `SELECT id, status, archived_at, available_qty, reserved_qty, pickup_end, best_before
+      `SELECT id, status, safety_blocked_at, archived_at, available_qty, reserved_qty, pickup_end, best_before
        FROM food_listings
        WHERE id IN (${placeholders})
        ORDER BY id ASC
@@ -41,7 +41,7 @@ export async function ensureSettlementStock(
       const listing = listingMap.get(String(item.listing_id));
       if (
         !listing ||
-        listing.archived_at ||
+        listing.archived_at || listing.safety_blocked_at ||
         (listing.status !== 'ACTIVE' && listing.status !== 'SOLD_OUT') ||
         new Date(listing.pickup_end).getTime() <= nowMs ||
         new Date(listing.best_before).getTime() <= nowMs ||

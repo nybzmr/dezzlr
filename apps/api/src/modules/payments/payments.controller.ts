@@ -162,7 +162,13 @@ export class PaymentsController {
       signature,
       eventId,
       body ?? {},
-    );
+    ).then(result => {
+      // A signed delivery authorizes settlement only. Tickets belong to the buyer.
+      const response = { ...result };
+      Reflect.deleteProperty(response, 'pickupCode');
+      Reflect.deleteProperty(response, 'qrToken');
+      return response;
+    });
   }
 
   @ApiBearerAuth()

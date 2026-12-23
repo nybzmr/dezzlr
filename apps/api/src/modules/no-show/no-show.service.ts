@@ -113,10 +113,11 @@ export class NoShowService {
       if (items.length > 0) {
         const listingIds = [...new Set(items.map((i) => String(i.listing_id)))].sort();
         const placeholders = listingIds.map(() => '?').join(',');
-        await conn.query(
-          `SELECT id FROM food_listings WHERE id IN (${placeholders}) ORDER BY id ASC FOR UPDATE`,
+        const [locked] = await conn.query<RowDataPacket[]>(
+          `SELECT id,status,safety_blocked_at FROM food_listings WHERE id IN (${placeholders}) ORDER BY id ASC FOR UPDATE`,
           listingIds,
         );
+        if (locked.some(row => row.safety_blocked_at || row.status === 'MODERATED_BLOCKED')) return false;
 
         for (const item of items) {
           const [stock] = await conn.execute<ResultSetHeader>(

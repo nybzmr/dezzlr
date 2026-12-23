@@ -1353,7 +1353,8 @@ export class PaymentsService {
       const shouldMoveToRefundRequired =
         currentStatus === 'EXPIRED' ||
         currentStatus === 'CANCELLED' ||
-        currentStatus === 'MERCHANT_CANCELLED';
+        currentStatus === 'MERCHANT_CANCELLED' ||
+        currentStatus === 'FOOD_SAFETY_BLOCKED';
       const nextStatus: OrderStatus = shouldMoveToRefundRequired
         ? 'REFUND_REQUIRED'
         : currentStatus;
@@ -1484,8 +1485,8 @@ export class PaymentsService {
       dateStyle: 'medium',
       timeStyle: 'short',
     });
-    const customerNotificationBody = `Paid Rs ${paidRupees}. Show code ${pickupCode} at the store before ${windowEndFormatted}. No cancellation after payment. Missed pickups are not refunded.`;
-    const merchantNotificationBody = `New prepaid order. Hand over against code ${pickupCode}.`;
+    const customerNotificationBody = `Paid Rs ${paidRupees}. Show your ticket from Orders at the store before ${windowEndFormatted}. No cancellation after payment. Missed pickups are not refunded.`;
+    const merchantNotificationBody = `New prepaid order. Hand over against code or QR presented by the customer only.`;
 
     const custConfirmNotifId = await this.notifications.create(
       {
@@ -1493,7 +1494,7 @@ export class PaymentsService {
         type: 'RESERVATION_CONFIRMED',
         title: `Pickup ticket ready (${order.order_number})`,
         body: customerNotificationBody,
-        metadata: { orderId, pickupCode, receiptNumber },
+        metadata: { orderId, receiptNumber },
       },
       conn,
     );
@@ -1504,7 +1505,7 @@ export class PaymentsService {
         type: 'RESERVATION_CONFIRMED',
         title: `Pickup ticket ready (${order.order_number})`,
         body: customerNotificationBody,
-        metadata: { orderId, pickupCode, receiptNumber },
+        metadata: { orderId, receiptNumber },
         dedupeKey: `notify:confirm_cust:${orderId}`,
         notificationId: custConfirmNotifId,
       },
@@ -1517,7 +1518,7 @@ export class PaymentsService {
         type: 'NEW_RESERVATION_CONFIRMED',
         title: `New prepaid order ${order.order_number}`,
         body: merchantNotificationBody,
-        metadata: { orderId, pickupCode },
+        metadata: { orderId },
       },
       conn,
     );
@@ -1528,7 +1529,7 @@ export class PaymentsService {
         type: 'NEW_RESERVATION_CONFIRMED',
         title: `New prepaid order ${order.order_number}`,
         body: merchantNotificationBody,
-        metadata: { orderId, pickupCode },
+        metadata: { orderId },
         dedupeKey: `notify:confirm_merch:${orderId}`,
         notificationId: merchConfirmNotifId,
       },
@@ -1548,7 +1549,6 @@ export class PaymentsService {
             orderId,
             userId: String(order.customer_id),
             orderNumber: String(order.order_number),
-            pickupCode,
           }),
           new Date(reminderAtMs),
         ],
