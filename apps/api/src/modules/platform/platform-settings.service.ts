@@ -1,3 +1,4 @@
+import { checkShopLimit } from './pilot';
 import { Inject, Injectable } from '@nestjs/common';
 import { RowDataPacket } from 'mysql2/promise';
 import {
@@ -16,6 +17,11 @@ import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../auth/auth.types';
 
 export interface PlatformSettingsView extends ReservationFeeConfig {
+  maxOrderValuePaise: number;
+  maxDailyOrders: number;
+  maxActiveShops: number;
+  reservationsPaused: boolean;
+  inviteOnly: boolean;
   payoutHoldHours: number;
   maxOpenHoldsPerUser: number;
   cancellationPolicyText: string;
@@ -47,6 +53,8 @@ export class PlatformSettingsService {
     if (!r) {
       return {
         ...DEFAULT_RESERVATION_FEE_CONFIG,
+        maxOrderValuePaise: 30000, maxDailyOrders: 15, maxActiveShops: 5,
+        reservationsPaused: true, inviteOnly: true,
         payoutHoldHours: 24,
         maxOpenHoldsPerUser: 1,
         cancellationPolicyText: CANCELLATION_POLICY,
@@ -70,6 +78,11 @@ export class PlatformSettingsService {
       feeRoundingMode: 'NEAREST_RUPEE',
       taxMode: String(r.tax_mode) as TaxMode,
       taxRateBps: Number(r.tax_rate_bps),
+      maxOrderValuePaise: Number(r.max_order_value_paise),
+      maxDailyOrders: Number(r.max_daily_orders),
+      maxActiveShops: Number(r.max_active_shops),
+      reservationsPaused: Boolean(r.reservations_paused),
+      inviteOnly: Boolean(r.invite_only),
       payoutHoldHours: Number(r.payout_hold_hours ?? 24),
       maxOpenHoldsPerUser: Number(r.max_open_holds_per_user ?? 1),
       cancellationPolicyText: CANCELLATION_POLICY,
@@ -112,7 +125,10 @@ export class PlatformSettingsService {
         cancellationPolicyText: s.cancellationPolicyText,
         noShowPolicyText: s.noShowPolicyText,
       },
-      grievanceOfficer: {
+      grievanceOfficer: !s.grievanceOfficerEmail || /\.(local|invalid|test|example)$/i.test(s.grievanceOfficerEmail)
+        || !s.grievanceOfficerName || /pending/i.test(s.grievanceOfficerName)
+        || !/^(?:91)?[6-9]\d{9}$/.test(s.grievanceOfficerPhone?.replace(/\D/g,'') ?? '')
+        ? null : {
         name: s.grievanceOfficerName,
         email: s.grievanceOfficerEmail,
         phone: s.grievanceOfficerPhone,
@@ -154,9 +170,14 @@ export class PlatformSettingsService {
   ) {
     const before = await this.getSettings();
     const sets: string[] = ['updated_by_admin_id = ?'];
-    const params: unknown[] = [admin.id];
+    const params: (string | number | null)[] = [admin.id];
 
     const colMap: Array<[keyof typeof input, string]> = [
+      ['maxOrderValuePaise','max_order_value_paise'],
+      ['maxDailyOrders','max_daily_orders'],
+      ['maxActiveShops','max_active_shops'],
+      ['reservationsPaused','reservations_paused'],
+      ['inviteOnly','invite_only'],
       ['feePercentBps', 'fee_percent_bps'],
       ['feeMinPaise', 'fee_min_paise'],
       ['feeMaxPaise', 'fee_max_paise'],
@@ -183,10 +204,15 @@ export class PlatformSettingsService {
     }
 
     params.push('default');
-    await this.db.execute(
-      `UPDATE platform_settings SET ${sets.join(', ')} WHERE id = ?`,
-      params,
-    );
+    const sql = `UPDATE platform_settings SET ${sets.join(', ')} WHERE id = ?`;
+    if (input.maxActiveShops !== undefined) {
+      await this.db.withTransaction(async conn => {
+        await conn.execute(sql, params);
+        await checkShopLimit(conn, input.maxActiveShops!);
+      });
+    } else {
+      await this.db.execute(sql, params);
+    }
 
     const after = await this.getSettings();
     await this.audit.record({

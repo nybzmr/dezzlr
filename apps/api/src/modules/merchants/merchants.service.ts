@@ -1,3 +1,5 @@
+import { lockPilot, checkShopLimit } from '../platform/pilot';
+import { PoolConnection } from 'mysql2/promise';
 import { insertId } from '../../database/identifiers';
 import { Inject, Injectable } from '@nestjs/common';
 import { RowDataPacket } from 'mysql2/promise';
@@ -115,6 +117,10 @@ export class MerchantsService {
 
   async getMerchantDashboardProfile(user: AuthUser) {
     const merchantId = await this.resolveMerchantIdForUser(user);
+    const owner = user.role === 'MERCHANT_OWNER';
+    const [pilot] = await this.db.query<RowDataPacket[]>(`SELECT s.*,COALESCE(d.reservations,0) AS used
+      FROM platform_settings s LEFT JOIN pilot_daily_usage d ON d.ist_day=DATE(UTC_TIMESTAMP()+INTERVAL 330 MINUTE)
+      WHERE s.id='default'`);
     const [merchantRows, locations, documents, staff, profileRequests] = await Promise.all([
       this.db.query<RowDataPacket[]>(
         'SELECT * FROM merchants WHERE id = ? LIMIT 1',
@@ -151,31 +157,36 @@ export class MerchantsService {
       ),
     ]);
 
+    const membership = staff.find(row=>row.user_id===user.id && row.is_active);
+    if (!owner && !membership) throw Errors.forbidden('STAFF_ACCESS_DENIED','Inactive or missing staff membership');
     const m = merchantRows[0];
     if (!m) throw Errors.notFound('MERCHANT_NOT_FOUND', 'Merchant profile not found');
 
     return {
+      staffRole:membership?.staff_role,
+      pilot: pilot && {paused:Boolean(pilot.reservations_paused),daily:Number(pilot.max_daily_orders),
+        used:Number(pilot.used),maxPaise:Number(pilot.max_order_value_paise),shops:Number(pilot.max_active_shops)},
       merchant: {
         id: m.id,
         businessName: m.business_name,
-        legalName: m.legal_name,
+        legalName: owner ? m.legal_name : undefined,
         businessType: m.business_type,
         publicDescription: m.public_description ?? null,
         logoUrl: m.logo_url ?? null,
         coverImageUrl: m.cover_image_url ?? null,
         openingHoursText: m.opening_hours_text ?? null,
-        publicContactPhone: m.public_contact_phone ?? m.contact_phone ?? null,
-        fssaiLicenseNo: m.fssai_license_no,
+        publicContactPhone: m.public_contact_phone ?? (owner ? m.contact_phone : null) ?? null,
+        fssaiLicenseNo: owner ? m.fssai_license_no : undefined,
         fssaiValidUntil: m.fssai_valid_until,
         fssaiStatus: m.fssai_status,
-        gstNo: m.gst_no,
-        contactPhone: m.contact_phone,
+        gstNo: owner ? m.gst_no : undefined,
+        contactPhone: owner ? m.contact_phone : undefined,
         verificationStatus: m.verification_status,
-        verificationNotes: m.verification_notes,
+        verificationNotes: owner ? m.verification_notes : undefined,
         verifiedAt: m.verified_at,
         createdAt: m.created_at,
       },
-      locations: locations.map((l) => ({
+      locations: locations.filter(l=>owner || !membership?.location_id || l.id===membership.location_id).map((l) => ({
         id: l.id,
         name: l.name,
         addressLine1: l.address_line1,
@@ -191,7 +202,7 @@ export class MerchantsService {
         avgRating: Number(l.avg_rating),
         reviewCount: Number(l.review_count),
       })),
-      documents: documents.map((d) => ({
+      documents: (owner ? documents : []).map((d) => ({
         id: d.id,
         docType: d.doc_type,
         documentNumber: d.document_number,
@@ -204,7 +215,7 @@ export class MerchantsService {
         reviewedAt: d.reviewed_at,
         createdAt: d.created_at,
       })),
-      staff: staff.map((s) => ({
+      staff: (owner ? staff : []).map((s) => ({
         id: s.id,
         userId: s.user_id,
         fullName: s.full_name,
@@ -215,7 +226,7 @@ export class MerchantsService {
         locationName: s.location_name,
         isActive: Boolean(s.is_active),
       })),
-      profileRequests: profileRequests.map((pr) => ({
+      profileRequests: (owner ? profileRequests : []).map((pr) => ({
         id: String(pr.id),
         businessName: pr.business_name ? String(pr.business_name) : null,
         publicDescription: pr.public_description ? String(pr.public_description) : null,
@@ -368,13 +379,22 @@ export class MerchantsService {
     };
   }
 
+  private async changeActiveShops<T>(write: (conn: PoolConnection) => Promise<T>, activating: boolean) {
+    return this.db.withTransaction(async conn => {
+      const limits = await lockPilot(conn, true);
+      const result = await write(conn);
+      if (activating) await checkShopLimit(conn, Number(limits.max_active_shops));
+      return result;
+    });
+  }
+
   async createLocation(
     user: AuthUser,
     input: z.infer<typeof createLocationSchema>,
     meta?: { ip?: string; requestId?: string },
   ) {
     const merchantId = await this.resolveMerchantIdForUser(user);
-    const locationId = await insertId('merchant_locations', locationId => this.db.execute(
+    const locationId = await this.changeActiveShops(conn => insertId('merchant_locations', locationId => conn.execute(
       `INSERT INTO merchant_locations
         (id, merchant_id, name, address_line1, neighborhood, city, postal_code, lat, lng, location, phone, pickup_instructions, pickup_slots_json, is_active)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ST_GeomFromText(?, 4326, 'axis-order=long-lat'), ?, ?, ?, 1)`,
@@ -393,7 +413,7 @@ export class MerchantsService {
         input.pickupInstructions,
         JSON.stringify([...DEFAULT_STORE_PICKUP_SLOTS]),
       ],
-    ));
+    )), true);
 
     await this.audit.record({
       actorUserId: user.id,
@@ -439,11 +459,11 @@ export class MerchantsService {
     const nextActive =
       input.isActive !== undefined ? (input.isActive ? 1 : 0) : Number(existing.is_active);
 
-    await this.db.execute(
+    const write = (executor: Pick<DatabaseService | PoolConnection, 'execute'>) => executor.execute(
       `UPDATE merchant_locations
        SET name = ?, address_line1 = ?, neighborhood = ?, city = ?, postal_code = ?,
            lat = ?, lng = ?, location = ST_GeomFromText(?, 4326, 'axis-order=long-lat'),
-           phone = ?, pickup_instructions = ?, pickup_slots_json = ?, is_active = ?
+           phone = ?, pickup_instructions = ?, pickup_slots_json = ?, is_active = COALESCE(?, is_active)
        WHERE id = ? AND merchant_id = ?`,
       [
         nextName,
@@ -457,11 +477,14 @@ export class MerchantsService {
         nextPhone,
         nextInstructions,
         JSON.stringify(nextSlots),
-        nextActive,
+        input.isActive === undefined ? null : nextActive,
         locationId,
         merchantId,
       ],
     );
+
+    if (input.isActive === undefined) await write(this.db);
+    else await this.changeActiveShops(async conn => { await write(conn); }, input.isActive);
 
     await this.audit.record({
       actorUserId: user.id,
@@ -489,10 +512,10 @@ export class MerchantsService {
   ) {
     const merchantId = await this.resolveMerchantIdForUser(user);
     await this.assertLocationBelongsToMerchant(merchantId, locationId);
-    await this.db.execute(
+    await this.changeActiveShops(conn => conn.execute(
       'UPDATE merchant_locations SET is_active = ? WHERE id = ? AND merchant_id = ?',
       [isActive ? 1 : 0, locationId, merchantId],
-    );
+    ), isActive);
     return { id: locationId, isActive };
   }
 

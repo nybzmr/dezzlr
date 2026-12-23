@@ -2,6 +2,8 @@ import {
   Inject,
   Injectable,
 } from '@nestjs/common';
+import { ReservationsService } from '../reservations/reservations.service';
+import { lockPilot, checkShopLimit } from '../platform/pilot';
 import { RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
 import {
@@ -34,11 +36,13 @@ export const resolveTicketSchema = z.object({
 });
 
 export const updateUserStatusSchema = z.object({
-  status: z.enum(['ACTIVE', 'SUSPENDED']),
+  status: z.enum(['ACTIVE', 'SUSPENDED']).optional(),
+  pilotInvited: z.boolean().optional(),
 });
 
 @Injectable()
 export class AdminService {
+  @Inject(ReservationsService) private readonly reservations!: ReservationsService;
   constructor(
     @Inject(DatabaseService) private readonly db: DatabaseService,
     @Inject(AuditService) private readonly audit: AuditService,
@@ -442,6 +446,7 @@ export class AdminService {
     meta?: { ip?: string; requestId?: string },
   ) {
     return this.db.withTransaction(async (conn) => {
+      const limits = await lockPilot(conn, true);
       const [rows] = await conn.query<RowDataPacket[]>(
         'SELECT * FROM merchants WHERE id = ? FOR UPDATE',
         [merchantId],
@@ -476,6 +481,7 @@ export class AdminService {
         ],
       );
 
+      if (input.status === 'VERIFIED') await checkShopLimit(conn, Number(limits.max_active_shops));
       if (input.status === 'VERIFIED' || input.status === 'REJECTED') {
         await conn.execute(
           `UPDATE merchant_documents
@@ -562,6 +568,7 @@ export class AdminService {
       collectedQty: Number(r.collected_qty),
       batchCode: r.batch_code,
       status: String(r.status),
+      safetyBlocked: Boolean(r.safety_blocked_at),
       moderationReason: r.moderation_reason,
       archivedAt: r.archived_at ?? null,
       pickupEnd: r.pickup_end,
@@ -576,6 +583,7 @@ export class AdminService {
     meta?: { ip?: string; requestId?: string },
   ) {
     return this.db.withTransaction(async (conn) => {
+      if (input.action === 'BLOCK') await this.reservations.recallListing(conn,listingId,admin,input.reason);
       const [rows] = await conn.query<RowDataPacket[]>(
         `SELECT fl.*, m.owner_user_id FROM food_listings fl
          JOIN merchants m ON m.id = fl.merchant_id
@@ -585,6 +593,9 @@ export class AdminService {
       const listing = rows[0];
       if (!listing) throw Errors.notFound('LISTING_NOT_FOUND', 'Listing not found');
 
+      if (input.action === 'RESTORE' && listing.safety_blocked_at) {
+        throw Errors.conflict('SAFETY_RECALL','A recalled batch cannot be reopened. Publish a new, safe batch.');
+      }
       const nextStatus =
         input.action === 'BLOCK'
           ? 'MODERATED_BLOCKED'
@@ -694,7 +705,7 @@ export class AdminService {
 
   async listUsers() {
     const rows = await this.db.query<RowDataPacket[]>(
-      `SELECT id, email, phone, phone_verified_at, preferred_locale, full_name, role, status, created_at
+      `SELECT id, email, phone, phone_verified_at, preferred_locale, full_name, role, status, pilot_invited, created_at
        FROM users ORDER BY created_at DESC LIMIT 100`,
     );
     return rows.map((r) => ({
@@ -702,6 +713,7 @@ export class AdminService {
       email: String(r.email),
       phone: r.phone,
       phoneVerified: r.phone_verified_at !== null,
+      pilotInvited: Boolean(r.pilot_invited),
       preferredLocale: r.preferred_locale,
       fullName: String(r.full_name),
       role: String(r.role),
@@ -713,31 +725,27 @@ export class AdminService {
   async updateUserStatus(
     admin: AuthUser,
     userId: string,
-    status: 'ACTIVE' | 'SUSPENDED',
+    input: z.infer<typeof updateUserStatusSchema>,
     meta?: { ip?: string; requestId?: string },
   ) {
     if (admin.id === userId) {
       throw Errors.badRequest('CANNOT_SUSPEND_SELF', 'Admin cannot suspend own account');
     }
-    const rows = await this.db.query<RowDataPacket[]>(
-      'SELECT status FROM users WHERE id = ? LIMIT 1',
-      [userId],
-    );
-    if (!rows[0]) throw Errors.notFound('USER_NOT_FOUND', 'User not found');
-
-    await this.db.execute('UPDATE users SET status = ? WHERE id = ?', [status, userId]);
-    await this.audit.record({
-      actorUserId: admin.id,
-      actorRole: admin.role,
-      action: `USER_STATUS_${status}`,
-      entityType: 'user',
-      entityId: userId,
-      before: { status: rows[0].status },
-      after: { status },
-      ipAddress: meta?.ip,
-      requestId: meta?.requestId,
+    const {status, pilotInvited} = input;
+    if (!status && pilotInvited === undefined) throw Errors.badRequest('EMPTY_CHANGE','Select a change.');
+    return this.db.withTransaction(async conn => {
+      const [rows] = await conn.query<RowDataPacket[]>(
+        'SELECT status, role, pilot_invited FROM users WHERE id=? AND deleted_at IS NULL FOR UPDATE',[userId]);
+      const current = rows[0];
+      if (!current) throw Errors.notFound('USER_NOT_FOUND','User not found');
+      if (pilotInvited !== undefined && current.role !== 'CUSTOMER') throw Errors.forbidden();
+      const after = {status:status ?? current.status, pilotInvited:pilotInvited ?? Boolean(current.pilot_invited)};
+      await conn.execute('UPDATE users SET status=?, pilot_invited=? WHERE id=?',[after.status,after.pilotInvited,userId]);
+      await this.audit.record({actorUserId:admin.id,actorRole:admin.role,
+        action:status ? 'USER_STATUS_'+status : 'PILOT_INVITATION', entityType:'user',entityId:userId,
+        before:current,after,ipAddress:meta?.ip,requestId:meta?.requestId},conn);
+      return {id:userId,...after};
     });
-    return { id: userId, status };
   }
 
   async listTickets() {
@@ -856,13 +864,13 @@ export class AdminService {
         [input.status, input.actionTaken, admin.id, incidentId],
       );
 
-      if (input.blockListing && incident.listing_id) {
-        await conn.execute(
-          `UPDATE food_listings
-           SET status = 'MODERATED_BLOCKED', moderation_reason = ?
-           WHERE id = ?`,
-          [`Food safety incident: ${input.actionTaken}`, incident.listing_id],
-        );
+      if (input.blockListing) {
+        const [links] = await conn.query<RowDataPacket[]>(
+          `SELECT id FROM food_listings WHERE id=? AND merchant_id=? AND
+            (? IS NULL OR EXISTS(SELECT 1 FROM order_items WHERE order_id=? AND listing_id=?))`,
+          [incident.listing_id,incident.merchant_id,incident.order_id,incident.order_id,incident.listing_id]);
+        if (!links.length) throw Errors.conflict('INCIDENT_SCOPE','Verify the affected listing before blocking.');
+        await this.reservations.recallListing(conn,String(incident.listing_id),admin,input.actionTaken.slice(0,300));
       }
 
       await this.audit.record(

@@ -41,7 +41,9 @@ export const indianPhoneSchema = z
     }
   });
 
+export const PRIVACY_NOTICE_VERSION = 'pilot-1';
 export const registerCustomerSchema = z.object({
+  noticeVersion: z.literal(PRIVACY_NOTICE_VERSION),
   email: z.string().email().max(190),
   password: z.string().min(8).max(128),
   fullName: z.string().trim().min(2).max(120),
@@ -80,6 +82,7 @@ export const loginSchema = z.object({
 });
 
 export const googleSignInSchema = z.object({
+  noticeVersion: z.literal(PRIVACY_NOTICE_VERSION).optional(),
   idToken: z.string().trim().min(8).max(4096),
 });
 export type GoogleSignInInput = z.infer<typeof googleSignInSchema>;
@@ -742,6 +745,7 @@ export function resolveListingDietary(input: {
 }
 
 export const updateProfileSchema = z.object({
+  noticeVersion: z.literal(PRIVACY_NOTICE_VERSION).optional(),
   fullName: z.string().trim().min(2).max(120).optional(),
   email: z.string().email().max(190).optional(),
   preferredLocale: z.enum(SUPPORTED_LOCALES).optional(),
@@ -1037,6 +1041,7 @@ export const confirmQrCollectionSchema = z
 
 export const merchantCancelOrderSchema = z.object({
   reason: z.string().trim().min(4).max(300),
+  listingId: z.string().uuid().optional(),
   unsafeFood: z.boolean().default(false),
 });
 
@@ -1055,6 +1060,11 @@ export const createSupportTicketSchema = z.object({
 
 export const updatePlatformSettingsSchema = z
   .object({
+    maxOrderValuePaise: z.number().int().min(1).max(2147483647).optional(),
+    maxDailyOrders: z.number().int().min(1).max(1000000).optional(),
+    maxActiveShops: z.number().int().min(1).max(10000).optional(),
+    reservationsPaused: z.boolean().optional(),
+    inviteOnly: z.boolean().optional(),
     feePercentBps: z.number().int().min(0).max(5000).optional(),
     feeMinPaise: z.number().int().min(0).max(50000).optional(),
     feeMaxPaise: z.number().int().min(0).max(50000).optional(),

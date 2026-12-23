@@ -110,7 +110,7 @@ export class AdminController {
     res.setHeader('Content-Type', file.mimeType);
     res.setHeader(
       'Content-Disposition',
-      `inline; filename="${file.fileName.replace(/"/g, '')}"`,
+      `attachment; filename="${file.fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}"`,
     );
     res.send(file.buffer);
   }
@@ -166,7 +166,7 @@ export class AdminController {
     body: z.infer<typeof updateUserStatusSchema>,
     @Req() req: RequestWithContext,
   ) {
-    return this.admin.updateUserStatus(user, id, body.status, {
+    return this.admin.updateUserStatus(user, id, body, {
       ip: req.ip,
       requestId: req.requestId,
     });

@@ -119,7 +119,7 @@ export class MerchantsController {
     res.setHeader('Content-Type', file.mimeType);
     res.setHeader(
       'Content-Disposition',
-      `inline; filename="${file.fileName.replace(/"/g, '')}"`,
+      `attachment; filename="${file.fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}"`,
     );
     res.send(file.buffer);
   }

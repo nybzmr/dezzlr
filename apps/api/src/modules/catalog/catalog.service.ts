@@ -512,9 +512,12 @@ export class CatalogService {
        FROM food_listings fl
        JOIN merchant_locations ml ON ml.id = fl.location_id
        WHERE fl.merchant_id = ?
+         AND (? = 'MERCHANT_OWNER' OR EXISTS(SELECT 1 FROM merchant_staff ms
+           WHERE ms.merchant_id=fl.merchant_id AND ms.user_id=? AND ms.is_active=1
+             AND (ms.location_id IS NULL OR ms.location_id=fl.location_id)))
          ${archiveClause}
        ORDER BY fl.created_at DESC`,
-      [merchantId],
+      [merchantId,user.role,user.id],
     );
     return rows.map(mapListingRow);
   }
@@ -1264,6 +1267,7 @@ export class CatalogService {
       if (!existing) {
         throw Errors.notFound('LISTING_NOT_FOUND', 'Listing not found');
       }
+      await this.merchants.assertStaffCanOperateLocation(user, merchantId, String(existing.location_id));
       this.assertListingMutable(
         existing,
         'Blocked listings cannot be activated by merchants',

@@ -1,9 +1,11 @@
+import { lockPilot, countReservation, checkShopLimit } from '../platform/pilot';
 import { insertId, retryUnique } from '../../database/identifiers';
 import { parseDateRange } from '../../common/date-range';
 import crypto from 'node:crypto';
 import { forwardRef, Inject, Injectable } from '@nestjs/common';
 import { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import {
+  PRIVACY_NOTICE_VERSION,
   calculateOrderTotals,
   canOrderTransition,
   CreateReservationInput,
@@ -44,6 +46,18 @@ export class ReservationsService {
     private readonly refunds: RefundsService,
   ) {}
 
+  // 024 quarantines previously blocked listings. Reconcile their outstanding
+  // tickets before listening, using the same transaction and refund keys.
+  async onModuleInit() {
+    const blocked = await this.db.query<RowDataPacket[]>(`SELECT DISTINCT fl.id
+      FROM food_listings fl JOIN order_items i ON i.listing_id=fl.id JOIN orders o ON o.id=i.order_id
+      WHERE fl.safety_blocked_at IS NOT NULL AND o.safety_cancelled_at IS NULL
+      AND o.collected_at IS NULL AND o.status <> 'COLLECTED'`);
+    for (const row of blocked) {
+      await this.db.withTransaction(conn=>this.recallListing(conn,row.id,null,'Food safety stop before upgrade'));
+    }
+  }
+
   async createReservation(customerId: string, input: CreateReservationInput) {
     const qtyByListing = new Map<string, number>();
     for (const item of input.items) {
@@ -68,10 +82,13 @@ export class ReservationsService {
 
     try {
       const created = await this.db.withTransaction(async (conn) => {
+        const limits = await lockPilot(conn);
+        if (limits.reservations_paused) throw Errors.conflict('RESERVATIONS_PAUSED', 'New reservations are paused. Existing orders are still available.');
+        await checkShopLimit(conn, Number(limits.max_active_shops));
         // Lock customer row first (global lock order: orders -> payment_attempts -> users -> food_listings)
         // to serialize concurrent reservations from the same user and enforce phone/hold gates before listing locks.
         const [userRows] = await conn.query<RowDataPacket[]>(
-          'SELECT verified_phone, reservation_blocked_until FROM users WHERE id = ? FOR UPDATE',
+          'SELECT verified_phone, pilot_invited, reservation_blocked_until FROM users WHERE id = ? FOR UPDATE',
           [customerId],
         );
         const customer = userRows[0];
@@ -80,6 +97,13 @@ export class ReservationsService {
             'PHONE_NOT_VERIFIED',
             'Verify your phone number via OTP before making a reservation',
           );
+        }
+        const [notice] = await conn.query<RowDataPacket[]>(
+          "SELECT granted,version FROM consent_events WHERE user_id=? AND purpose='PRIVACY_NOTICE' ORDER BY id DESC LIMIT 1",[customerId]);
+        if (!notice[0]?.granted || notice[0].version !== PRIVACY_NOTICE_VERSION)
+          throw Errors.forbidden('NOTICE_REQUIRED','Review the privacy notice in Account before ordering.');
+        if (limits.invite_only && !customer.pilot_invited) {
+          throw Errors.forbidden('PILOT_INVITE_REQUIRED', 'This pilot is invite only. Ask support for an invitation.');
         }
         if (
           customer.reservation_blocked_until &&
@@ -295,6 +319,10 @@ export class ReservationsService {
         if (totals.totalPayablePaise > 2_147_483_647) {
           throw Errors.badRequest('ORDER_TOTAL_OUT_OF_RANGE', 'Order total exceeds the supported amount');
         }
+        if (totals.totalPayablePaise > Number(limits.max_order_value_paise)) {
+          throw Errors.conflict('ORDER_VALUE_LIMIT', 'Pilot orders are limited to ₹' +
+            (Number(limits.max_order_value_paise)/100).toFixed(2) + ' including fees and tax. Reduce your basket.');
+        }
         const platformFeeAndTaxPaise =
           totals.platformFeePaise + totals.platformFeeTaxPaise;
 
@@ -392,6 +420,7 @@ export class ReservationsService {
           ],
         ));
 
+        await countReservation(conn, orderId, Number(limits.max_daily_orders));
         this.obs.inc('dezzlr_reservations_created_total');
 
         return {
@@ -645,15 +674,67 @@ export class ReservationsService {
     });
   }
 
+  // Freeze new admissions while enumerating the affected orders. Take their
+  // locks before listing locks, like settlement and handover. No provider I/O.
+  async recallListing(conn: PoolConnection, listingId: string, actor: AuthUser | null, reason: string) {
+    await lockPilot(conn, true);
+    const [orders] = await conn.query<RowDataPacket[]>(
+      `SELECT o.* FROM orders o JOIN order_items i ON i.order_id=o.id
+       WHERE i.listing_id=? AND o.collected_at IS NULL AND o.status <> 'COLLECTED'
+       ORDER BY o.id FOR UPDATE OF o`, [listingId],
+    );
+    await conn.execute(
+      `UPDATE food_listings SET status='MODERATED_BLOCKED', moderation_reason=?,
+       safety_blocked_at=COALESCE(safety_blocked_at,NOW(3)), version=version+1 WHERE id=?`,
+      [reason, listingId],
+    );
+    const role = !actor ? 'SYSTEM' : actor.role === 'ADMIN' ? 'ADMIN' : 'MERCHANT';
+    for (const order of orders) {
+      const id = String(order.id);
+      if (order.safety_cancelled_at) continue;
+      const paid = ['PAID','REFUND_PENDING','REFUNDED'].includes(order.reservation_fee_payment_status);
+      const live = ['CONFIRMED','RESERVED','FEE_PENDING','PAYMENT_PENDING'].includes(order.status);
+      await conn.execute('UPDATE orders SET safety_cancelled_at=NOW(3) WHERE id=?',[id]);
+      if (live) {
+        // Already blocked inventory cannot return to sale. Other basket lines can.
+        await this.releaseReservationInTx(conn,id,'FOOD_SAFETY_BLOCKED',role,actor?.id ?? null,reason);
+      } else {
+        // Expiry and no-show already consumed/released stock. Never release it twice.
+        await conn.execute(`UPDATE orders SET cancelled_at=COALESCE(cancelled_at,NOW(3)),
+          cancellation_reason=?, status=IF(status IN ('EXPIRED','CANCELLED','MERCHANT_CANCELLED'),'FOOD_SAFETY_BLOCKED',status) WHERE id=?`,[reason,id]);
+        await insertId('order_events', eventId => conn.execute(
+          `INSERT INTO order_events (id,order_id,from_status,to_status,actor_type,actor_id,reason)
+           VALUES (?,?,?,'FOOD_SAFETY_BLOCKED',?,?,?)`,[eventId,id,order.status,role,actor?.id ?? null,reason],
+        ));
+      }
+      if (paid && Number(order.refunded_paise)<Number(order.amount_charged_paise || order.total_paise)) {
+        const [pending] = await conn.query<RowDataPacket[]>(
+          "SELECT id FROM refunds WHERE order_id=? AND status IN ('PENDING','FAILED')",[id],
+        );
+        // The processed callback finishes any remaining balance after a partial.
+        if (!pending.length) await this.refunds.requestRefundInTx(conn,{orderId:id,kind:'FULL',reason,actor});
+      }
+      const notice = {
+        userId:String(order.customer_id), type:'MERCHANT_CANCELLED_REFUND',
+        title:'Food safety stop ('+order.order_number+')',
+        body:'Do not collect this order. Any charge will be refunded in full.',
+        metadata:{orderId:id},
+      };
+      const notificationId = await this.notifications.create(notice,conn);
+      await this.notifications.enqueueNotifyUserJob({...notice,notificationId,dedupeKey:'notify:safety:'+id},conn);
+    }
+  }
+
   async merchantCancelReservation(
     user: AuthUser,
     orderId: string,
-    input: { reason: string; unsafeFood: boolean },
+    input: { reason: string; unsafeFood: boolean; listingId?: string },
     meta?: { ip?: string; requestId?: string },
   ) {
     const actorMerchantId = await this.merchants.resolveMerchantIdForUser(user);
 
     return this.db.withTransaction(async (conn) => {
+      if (input.unsafeFood) await lockPilot(conn,true);
       const [rows] = await conn.query<RowDataPacket[]>(
         'SELECT * FROM orders WHERE id = ? FOR UPDATE',
         [orderId],
@@ -669,6 +750,20 @@ export class ReservationsService {
         String(order.location_id),
       );
 
+      if (input.unsafeFood) {
+        const [lines] = await conn.query<RowDataPacket[]>('SELECT listing_id FROM order_items WHERE order_id=?',[orderId]);
+        const target = input.listingId ?? (lines.length === 1 ? String(lines[0]!.listing_id) : null);
+        if (!target || !lines.some(line => line.listing_id === target)) {
+          throw Errors.badRequest('SAFETY_LISTING_REQUIRED','Select the unsafe item in this order.');
+        }
+        await this.recallListing(conn,target,user,input.reason);
+        await this.audit.record({actorUserId:user.id,actorRole:user.role,action:'RESERVATION_STOPPED_FOOD_SAFETY',
+          entityType:'food_listing',entityId:target,after:{orderId},requestId:meta?.requestId},conn);
+        const [updated] = await conn.query<RowDataPacket[]>('SELECT status FROM orders WHERE id=?',[orderId]);
+        const status = String(updated[0]!.status);
+        return {id:orderId,status,displayStatus:status==='COLLECTED'?status:'FOOD_SAFETY_BLOCKED',
+          refundQueued:status==='REFUND_REQUIRED'};
+      }
       if (
         order.status !== 'CONFIRMED' &&
         order.status !== 'FEE_PENDING' &&
@@ -682,31 +777,8 @@ export class ReservationsService {
       }
 
       const wasPaid = order.reservation_fee_payment_status === 'PAID';
-      const targetStatus = input.unsafeFood
-        ? 'FOOD_SAFETY_BLOCKED'
-        : 'MERCHANT_CANCELLED';
-
-      await this.releaseReservationInTx(
-        conn,
-        orderId,
-        targetStatus,
-        'MERCHANT',
-        user.id,
-        input.reason,
-        input.unsafeFood,
-      );
-
-      if (input.unsafeFood) {
-        await conn.execute(
-          `UPDATE food_listings fl
-           JOIN order_items oi ON oi.listing_id = fl.id
-           SET fl.status = 'MODERATED_BLOCKED',
-               fl.moderation_reason = ?
-           WHERE oi.order_id = ?`,
-          [input.reason, orderId],
-        );
-      }
-
+      const targetStatus = 'MERCHANT_CANCELLED';
+      await this.releaseReservationInTx(conn,orderId,targetStatus,'MERCHANT',user.id,input.reason);
       if (wasPaid) {
         await this.refunds.requestRefundInTx(conn, {
           orderId,
@@ -716,9 +788,7 @@ export class ReservationsService {
         });
       }
 
-      const cancelNotifTitle = input.unsafeFood
-        ? `Order ${order.order_number} stopped for food safety`
-        : `Order ${order.order_number} cancelled by partner`;
+      const cancelNotifTitle = `Order ${order.order_number} cancelled by partner`;
       const cancelNotifBody = wasPaid
         ? `The store cancelled this order (${input.reason}). A full refund of your payment has been initiated automatically.`
         : `The store cancelled this order (${input.reason}). No payment was charged.`;
@@ -751,9 +821,7 @@ export class ReservationsService {
         {
           actorUserId: user.id,
           actorRole: user.role,
-          action: input.unsafeFood
-            ? 'RESERVATION_STOPPED_FOOD_SAFETY'
-            : 'RESERVATION_MERCHANT_CANCELLED',
+          action: 'RESERVATION_MERCHANT_CANCELLED',
           entityType: 'order',
           entityId: orderId,
           after: { targetStatus, reason: input.reason, refundQueued: wasPaid },
@@ -916,7 +984,8 @@ export class ReservationsService {
         'SELECT location_id FROM merchant_staff WHERE user_id = ? AND merchant_id = ? AND is_active = 1 LIMIT 1',
         [user.id, merchantId],
       );
-      if (staffRows[0]?.location_id) {
+      if (!staffRows[0]) throw Errors.forbidden('STAFF_ACCESS_DENIED','Inactive staff membership');
+      if (staffRows[0].location_id) {
         where.push('o.location_id = ?');
         params.push(String(staffRows[0].location_id));
       }
@@ -953,8 +1022,8 @@ export class ReservationsService {
     }
     if (filters.q && filters.q.trim()) {
       const like = `%${filters.q.trim()}%`;
-      where.push('(o.order_number LIKE ? OR o.pickup_code LIKE ? OR u.full_name LIKE ?)');
-      params.push(like, like, like);
+      where.push(" (o.order_number LIKE ? OR SUBSTRING_INDEX(TRIM(u.full_name),' ',1) LIKE ?)");
+      params.push(like, like);
     }
     const { start: fromBoundary, end: toBoundary } = parseDateRange(filters.fromDate, filters.toDate);
     if (fromBoundary) {
@@ -978,7 +1047,7 @@ export class ReservationsService {
                  AND oe.to_status IN ('MERCHANT_CANCELLED', 'FOOD_SAFETY_BLOCKED', 'CANCELLED')
                ORDER BY oe.created_at DESC
                LIMIT 1) AS origin_status,
-              u.full_name AS customer_name, u.phone AS customer_phone
+              u.full_name AS customer_name
        FROM orders o
        JOIN merchants m ON m.id = o.merchant_id
        JOIN merchant_locations ml ON ml.id = o.location_id
@@ -1010,8 +1079,7 @@ export class ReservationsService {
 
     return orders.map((o) => ({
       ...this.serializeOrder(o, itemsByOrder.get(String(o.id)) ?? [], false),
-      customerName: String(o.customer_name),
-      customerPhone: o.customer_phone ? String(o.customer_phone) : null,
+      customerName: String(o.customer_name).trim().split(/\s+/)[0],
     }));
   }
 
@@ -1118,7 +1186,7 @@ export class ReservationsService {
     return {
       id: String(o.id),
       orderNumber: String(o.order_number),
-      customerId: String(o.customer_id),
+      ...(includeQrForCustomer ? {customerId: String(o.customer_id)} : {}),
       merchantId: String(o.merchant_id),
       businessName: String(o.business_name),
       fssaiLicenseNo: o.fssai_license_no ? String(o.fssai_license_no) : null,
@@ -1194,9 +1262,7 @@ export class ReservationsService {
       canDispute: disputeEligibility.canDispute,
       disputeDeadlineAt: disputeEligibility.disputeDeadlineAt,
       disputeAllowedKinds: disputeEligibility.allowedKinds,
-      pickupCode:
-        includeQrForCustomer && status === 'CONFIRMED' ? o.pickup_code : null,
-      qrToken,
+      ...(includeQrForCustomer ? {pickupCode:status === 'CONFIRMED' ? o.pickup_code : null, qrToken} : {}),
       hasReview: Boolean(Number(o.has_review ?? 0)),
       createdAt: o.created_at,
       items: items.map((i) => {
