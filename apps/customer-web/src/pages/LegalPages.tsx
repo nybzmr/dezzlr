@@ -147,7 +147,7 @@ export function TermsConditionsPage() {
           3. Confirmed Pickup Slot & Collection
         </h2>
         <p>
-          The ticket records the item, price and pickup window. Present your QR ticket or pickup code within the pickup slot at the store counter.
+          The ticket records the item, price and confirmed pickup window. Present your QR ticket or pickup code within the pickup slot at the store counter.
         </p>
       </section>
 
