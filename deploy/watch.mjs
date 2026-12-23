@@ -1,8 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-const query = `SELECT
- (SELECT COUNT(*) FROM payment_attempts WHERE status='FAILED' AND updated_at >= @since),
+export const query = `SELECT
+ (SELECT COUNT(*) FROM payment_attempts WHERE status='FAILED' AND updated_at >= @since) +
+ (SELECT COUNT(*) FROM payment_webhook_events WHERE event_type='payment.failed' AND signature_valid=1
+    AND processing_status='PROCESSED' AND created_at >= @since),
  (SELECT COUNT(*) FROM refunds WHERE status='FAILED' OR (status='PENDING' AND created_at < @since)) +
  (SELECT COUNT(*) FROM duplicate_payment_refunds WHERE status='FAILED' OR (status='PENDING' AND created_at < @since)),
  (SELECT COUNT(*) FROM background_jobs WHERE status IN ('FAILED','DEAD_LETTER')

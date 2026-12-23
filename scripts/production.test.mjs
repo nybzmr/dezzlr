@@ -1,3 +1,4 @@
+import { query as watchQuery, summarize } from '../deploy/watch.mjs';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -132,8 +133,17 @@ if (process.argv.includes('--boot')) {
       assert.equal(exec('cat', '/proc/1/stat').split(' ')[21], started);
       const sql = command => compose('exec', '-T', 'mysql', 'sh', '-ec',
         'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" "$MYSQL_DATABASE" -Nse "$1"', 'sh', command);
+      // Run the actual monitor query on MySQL, including a retryable signed
+      // decline, a failed signature and a replay. Only one should count.
+      sql(`INSERT INTO payment_webhook_events
+          (id,provider,provider_event_id,event_type,signature_valid,processing_status,payload_json)
+        VALUES (UUID(),'RAZORPAY','decline','payment.failed',1,'PROCESSED',JSON_OBJECT()),
+               (UUID(),'RAZORPAY','invalid','payment.failed',0,'FAILED',JSON_OBJECT()),
+               (UUID(),'RAZORPAY','duplicate','payment.failed',1,'DUPLICATE_IGNORED',JSON_OBJECT())`);
+      assert.equal(summarize(sql('SET @since=UTC_TIMESTAMP()-INTERVAL 10 MINUTE; '+watchQuery).toString(),'').payments,1);
       sql('CREATE TABLE replay_probe (id INT PRIMARY KEY); INSERT INTO replay_probe VALUES (42)');
       recovery('binlog');
+      recovery('verify');
       const source = recovery('extract', 'latest', 'source').toString();
       const server = recovery('extract', 'latest', 'server').toString().split('\t')[0];
       assert.match(server, /^[0-9a-f-]{36}$/);

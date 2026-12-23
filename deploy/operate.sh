@@ -5,7 +5,7 @@ set -euo pipefail
 [[ $COMPOSE_ENV_FILES == /* && -f $COMPOSE_ENV_FILES ]] || exit 2
 case "${1:-}" in
   watch) exec node deploy/watch.mjs ;;
-  backup|hourly|release) lock=operations ;;
+  verify|backup|hourly|release) lock=operations ;;
   binlog) lock=binlog ;;
   *) exit 2 ;;
 esac

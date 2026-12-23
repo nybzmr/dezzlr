@@ -75,13 +75,31 @@ jobs:
         run: npm run test:integration
 
       - name: Check deployment and mobile contracts
-        run: node --test scripts/{domains,ops,mobile-dependencies}.test.mjs
+        run: node --test scripts/{domains,ops,mobile-dependencies}.test.mjs apps/api/test/benchmarks/bundle.test.mjs
 
       - name: Browser journeys
         run: npm run test:e2e
 
-      - name: Verify images, local TLS and encrypted restore
-        run: node scripts/production.test.mjs --boot
+      - name: Export both customer apps
+        env:
+          EXPO_PUBLIC_API_URL: https://staging-api.dezzlr.com/api/v1
+          EXPO_OFFLINE: '1'
+          EXPO_NO_TELEMETRY: '1'
+        run: |
+          for platform in android ios; do
+            npm run export:$platform -w @dezzlr/customer-mobile -- --max-workers 2 --output-dir "$RUNNER_TEMP/preview-$platform"
+          done
+
+      - name: Verify images, local TLS, encrypted restore and replay
+        run: |
+          if ! command -v mysqlbinlog; then
+            sudo apt-get update
+            sudo apt-get install -y mysql-client-core-8.0
+          fi
+          node scripts/production.test.mjs --boot --replay
+
+      - name: Run isolated benchmark
+        run: npm run test:bench
 
       - name: Package checked release
         if: github.event_name == 'push'

@@ -80,6 +80,13 @@ case "${1:-}" in
       --entrypoint cp "$image" "${logs[@]}" /snapshot/
     restic backup --tag binlog --host "$COMPOSE_PROJECT_NAME" /snapshot
     ;;
+  verify)
+    ids=$(restic snapshots --json --host "$COMPOSE_PROJECT_NAME" | node deploy/verify-chain.mjs ids)
+    read -r full logs <<<"$ids"
+    source=$(restic dump "$full" /snapshot/source)
+    server=$(restic dump "$logs" /snapshot/server)
+    restic ls --json "$logs" | node deploy/verify-chain.mjs "$source" "$server"
+    ;;
   extract)
     [[ ! -t 1 ]] || { echo 'Redirect to a protected file' >&2; exit 2; }
     case "${3:?source, server or binlog filename required}" in
@@ -100,5 +107,5 @@ case "${1:-}" in
     scratch 'cat /snapshot/db.sql' | database mysql
     scratch 'cat /snapshot/files.tar' | files tar xf -
     ;;
-  *) echo 'Expected init, hourly, binlog, backup, extract ID FILE, snapshots, check or restore ID' >&2; exit 2 ;;
+  *) echo 'Expected init, hourly, binlog, backup, verify, extract ID FILE, snapshots, check or restore ID' >&2; exit 2 ;;
 esac
