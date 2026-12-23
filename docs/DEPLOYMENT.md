@@ -62,7 +62,7 @@ docker compose --env-file .env.production exec -T -e ADMIN_EMAIL -e ADMIN_FULL_N
 unset ADMIN_EMAIL ADMIN_FULL_NAME ADMIN_PASSWORD
 ```
 
-Open each portal and fetch `/api/v1/config/public` on all four hosts. Check for Razorpay mode and disabled Google auth. This deployment uses existing email/password credentials with SMS verification and SMS recovery for eligible verified phones. Email OTP and Google sign-in are off. Forgot-password screens default to phone and use the public email availability flag. Some signed-in account screens still show unavailable options.
+Open each portal and fetch `/api/v1/config/public` on all four hosts. Check for Razorpay mode and disabled Google auth. This deployment uses existing email/password credentials with SMS verification and SMS recovery for eligible verified phones. Email OTP and Google sign-in are off. Forgot-password screens default to phone and use the public email availability flag. The reviewed signed-in account controls also use the availability flag. Test the signed mobile build separately.
 
 Inside the API container, use `/health` for liveness and `/ready` for database readiness on port 3001. Send X-Metrics-Token to `/ready` and `/metrics` when METRICS_TOKEN is set. These probe endpoints are internal. Caddy proxies API paths and food illustrations. It serves Vite assets and SPA routes on the web origins.
 

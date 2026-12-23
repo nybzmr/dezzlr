@@ -2,7 +2,7 @@
 
 Developers and finance operators use this policy to calculate checkout totals, refunds and merchant earnings.
 
-Dezzlr operates a full online prepay model where food price, platform fee, and applicable fee tax are collected at checkout and settled cleanly between customers, merchants, and the platform.
+The full online prepay model charges the food price, platform fee and applicable fee tax at checkout. The ledger records merchant liabilities. External transfer execution and [permission to operate the payment arrangement](PILOT.md#payment-decision) require independent verification.
 
 ---
 
@@ -23,7 +23,7 @@ No balance is collected at the pickup counter.
 
 **No cancellation after payment.** Customers can release an unpaid hold. Expiry also returns held stock after the configured hold and expiry grace. Releasing a hold closes it. A capture arriving after release is refunded in full.
 
-If a store cancels or cannot fulfil an order, including a food safety stop, refund the full amount charged, including the platform fee and applicable tax.
+If a store cancels or cannot fulfil an order, including a food safety stop, refund the full amount charged, including the platform fee and applicable tax. This is the required outcome. [A listing block alone does not protect all paid orders](REGULATORY_COMPLIANCE.md#food-listings).
 
 After expiry, the API checks the booked slot and every listing under lock. It can confirm only if the food is still valid and every quantity is available. If recovery fails, leave an authorization uncaptured or queue a full refund of a captured charge. Replaying the same capture changes nothing. A distinct verified capture for the same order is refunded once in full.
 

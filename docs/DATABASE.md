@@ -14,7 +14,7 @@ MySQL 8.4 uses InnoDB transactions and UTC connections. The [schema diagram](../
 
 ## Migrations
 
-The [migrator](../apps/api/src/database/migrator.ts) sorts [SQL files](../apps/api/migrations/) by filename and records completed files in `schema_migrations`. Applied files are immutable. One migrator runs per database. The local command uses the configured target.
+The [migrator](../apps/api/src/database/migrator.ts) sorts [SQL files](../apps/api/migrations/) by filename and records completed files in `schema_migrations`. Applied files are immutable. Operators must serialize migrators per database. The code does not acquire a migration lock. The local command uses the configured target.
 
 ```sh
 npm run db:migrate

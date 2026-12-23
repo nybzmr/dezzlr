@@ -91,7 +91,7 @@ The dump requires InnoDB and a brief global read lock for log coordinates. Schem
 
 The operator reserves space for the dump, upload archive and 16 log files. Scratch volumes hold temporary plaintext. An interrupted job requires checks for orphaned storage and a stopped API.
 
-Independent monitoring tracks remote completion and continuous numbering per source server UUID. A missing heartbeat, log gap, failed job or missed deadline triggers an alert. Weekly integrity and growth checks complement monthly recovery drills. Retention must preserve each full snapshot with its log chain. No automatic pruning runs.
+Operators must provision independent monitoring for remote completion and continuous numbering per source server UUID. Configure and test alerts for a missing heartbeat, log gap, failed job or missed deadline. Weekly integrity and growth checks complement monthly recovery drills. Retention must preserve each full snapshot with its log chain. No automatic pruning runs.
 
 ## Restore drill and disaster recovery
 
@@ -158,7 +158,7 @@ docker compose up --build --wait
 
 The five-minute monitor checks readiness, gateway state, SQL counts and ten minutes of structured logs. Overlapping windows can repeat alerts. The receiver groups them by environment and category. Exit status 1 indicates an incident. Status 2 indicates notification failure.
 
-External checks cover cron and all four public configuration URLs. Local log rotation retains the observation window. The following commands inspect counts and restricted logs without sending alerts.
+Provision external checks for cron and all four public configuration URLs. Configure local log rotation to retain the observation window. The bundled monitor counts FAILED attempts. A retryable decline can leave an attempt CREATED with a failure code. Compare gateway declines separately and check [alert coverage](review/FINDINGS.md#phase-9-open-register). The following commands inspect counts and restricted logs without sending alerts.
 
 ```sh
 node deploy/watch.mjs check

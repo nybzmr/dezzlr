@@ -101,7 +101,8 @@ Common paths through [reservations](apps/api/src/modules/reservations/reservatio
 ```mermaid
 stateDiagram-v2
     [*] --> CREATED : gateway order saved
-    CREATED --> FAILED : failure or unusable authorization
+    CREATED --> CREATED : retryable decline
+    CREATED --> FAILED : unusable authorization
     CREATED --> CAPTURED : verified charge
     FAILED --> CAPTURED : late verified charge
     CAPTURED --> PARTIALLY_REFUNDED : processed partial amount

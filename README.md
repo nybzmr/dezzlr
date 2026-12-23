@@ -6,6 +6,8 @@ Dezzlr is a pickup-only marketplace for surplus food in Lakhimpur. A verified sh
 
 Customers can release an unpaid hold. **No cancellation after payment.** If the shop cannot fulfil a paid order, the full charge is refundable. A missed pickup after grace earns the merchant the food price, subject to the payout hold and disputes. See [settlement policy](docs/PRICING_AND_SETTLEMENT.md).
 
+**Paid pilot on hold.** See the [Phase 9 decision](docs/review/PHASE9.md), [owner checklist](docs/PILOT.md), [staging tests](docs/STAGING_TESTS.md) and [launch-day sheet](docs/LAUNCH_DAY.md).
+
 ## Run locally
 
 The local stack uses Node 22, npm workspaces and Docker. A dedicated MySQL instance listens on port 3307. The development environment uses simulated Razorpay, console SMS and disabled push delivery. Existing environment files take precedence over the template.
@@ -24,7 +26,7 @@ npm run db:migrate
 npm run db:seed
 ```
 
-Each process runs in a separate terminal at the repository root. The API reads the local environment file. Separate browser profiles keep the [test accounts](DEV_ACCOUNTS.md) independent.
+Each process runs in a separate terminal at the repository root. The API reads the local environment file. Set PUSH_DELIVERY_ENABLED=false in the API terminal too, since the template enables push. Separate browser profiles keep the [test accounts](DEV_ACCOUNTS.md) independent.
 
 ```sh
 npm run dev:api

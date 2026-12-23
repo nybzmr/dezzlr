@@ -23,7 +23,7 @@ All currency amounts use **integer paise**. The [API modules](../apps/api/src/mo
 | `POST /auth/referral/redeem` | `CUSTOMER` | Redeem an invite code prior to placing an active or paid order |
 | `POST /auth/phone/request-otp` | Any auth | Issue a 6-digit phone verification OTP (`console` in dev/test; MSG91 in production) |
 | `POST /auth/phone/verify-otp` | Any auth | Verify phone OTP and set `verified_phone` and `phone_verified_at` |
-| `DELETE /auth/me` | `CUSTOMER` | Anonymize customer PII and deactivate account (returns `409` while active holds, confirmed pickups, or open disputes exist) |
+| `DELETE /auth/me` | `CUSTOMER` | Clear selected customer profile fields, revoke sessions and suspend the account. [Linked records remain](review/PHASE9.md#claims-checked-against-implementation) (returns `409` while active holds, confirmed pickups, or open disputes exist) |
 
 ---
 
@@ -51,11 +51,11 @@ All currency amounts use **integer paise**. The [API modules](../apps/api/src/mo
 | `POST /orders/:id/cancel` | `CUSTOMER` | Release an unpaid hold. Paid orders return 409. |
 | `POST /orders/:orderId/payment/initiate` | `CUSTOMER` | Create or reuse a `payment_attempts` row and return Razorpay order payload or hosted mobile checkout URL |
 | `POST /orders/:orderId/payment/verify` | `CUSTOMER` | Verify checkout signature and payment details, then settle under [stock and refund rules](CONSISTENCY.md) |
-| `POST /orders/:orderId/payment/simulate` | `CUSTOMER` | Non-production outcome simulator (`success`, `failure`, `duplicate_webhook`, `delayed_after_expiry`) |
+| `POST /orders/:orderId/payment/simulate` | `CUSTOMER` | Development or test with simulated provider only. Outcome simulator (`success`, `failure`, `duplicate_webhook`, `delayed_after_expiry`) |
 | `GET /checkout/:attemptId` | Public (signed query) | Hosted checkout HTML view for native mobile fallback/redirect flows |
 | `POST /checkout/:attemptId/complete` | Public (signed payload) | Finalize hosted checkout attempt callback |
 | `POST /payments/webhooks/razorpay` | Public (HMAC verified) | Idempotent Razorpay webhook receiver (`payment_webhook_events` deduplication) |
-| `POST /orders/:id/dispute` | `CUSTOMER` | Submit dispute within 24 hours (`I_WAS_THERE`, `STORE_CLOSED`, `WRONG_FOOD`, `OTHER`) |
+| `POST /orders/:id/dispute` | `CUSTOMER` | Submit dispute within 24 hours (`I_WAS_THERE`, `STORE_CLOSED`, `WRONG_FOOD`, `UNSAFE_FOOD`, `OTHER`) |
 | `POST /reviews` | `CUSTOMER` | Submit 1–5 star rating and feedback for a `COLLECTED` order |
 
 ---
@@ -72,9 +72,9 @@ All currency amounts use **integer paise**. The [API modules](../apps/api/src/mo
 | `POST /merchant/locations` · `PATCH /merchant/locations/:locationId/status` | Shop manager | Create locations or toggle active status |
 | `POST /merchant/staff` | Shop manager | Add store counter staff member |
 | `GET /merchant/analytics` | `MERCHANT_*` | Store revenue, rescued units, and order status breakdown |
-| `GET /merchant/listings` · `POST /merchant/listings` · `PATCH /merchant/listings/:id` | `MERCHANT_*` | Manage itemized food listings with mandatory `dietaryType` (`VEG\|EGG\|NON_VEG`) |
+| `GET /merchant/listings` · `POST /merchant/listings` · `PATCH /merchant/listings/:id` | `MERCHANT_*` | Manage itemized food listings with resolved `dietaryType` (`VEG\|EGG\|NON_VEG`) |
 | `POST /merchant/listings/:id/pause` · `/resume` · `/withdraw` | `MERCHANT_*` | Listing availability transitions |
-| `GET /merchant/orders` · `POST /merchant/orders/:id/cancel` | `MERCHANT_*` | List or cancel store orders. Paid cancellations refund the complete charge, including the fee. Unsafe food also blocks the listing. |
+| `GET /merchant/orders` · `POST /merchant/orders/:id/cancel` | `MERCHANT_*` | List or cancel store orders. Paid cancellations request a full refund including fees and tax. Unsafe food also blocks the listing. [Other confirmed tickets remain at risk](REGULATORY_COMPLIANCE.md#food-listings). |
 | `POST /merchant/qr/inspect` · `/collect` · `/verify` | `MERCHANT_*` | Inspect displays the order. Collect and verify recheck the QR or pickup code and atomically mark the order `COLLECTED` |
 | `GET /merchant/no-shows` | Shop manager, staff | Read-only missed pickup history scoped to the merchant and assigned location. |
 | `GET /merchant/payout-account` · `PUT /merchant/payout-account` | Shop manager | Read masked or update UPI VPA / AES-256-GCM encrypted bank payout details |

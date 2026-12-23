@@ -20,7 +20,7 @@ The [Compose deployment](../docker-compose.yml) trusts the host, its operators a
 The global guard checks identity and role. Handlers must also bind each record to its customer, merchant or permitted location. See the [guard implementation](../apps/api/src/modules/auth/auth.guard.ts).
 
 - Visitors can browse published inventory. Customers need verified phones to reserve. Production Compose uses SMS verification, disables email delivery and supplies no Google client IDs. Existing password login remains available.
-- Shop managers manage their shop, staff and payout destination. Staff collect within their assigned scope. [Collection](../apps/api/src/modules/qr-collection) checks merchant, location, time and order state. QR verification also checks signature, nonce and stored token hash. Keep both QR and manual code private. Someone who sees a valid credential could present it first.
+- Shop managers manage their shop, staff and payout destination. Staff collect within their assigned scope. [Collection](../apps/api/src/modules/qr-collection) checks merchant, location, time and order state. QR verification also checks signature, nonce and stored token hash. Keep both QR and manual code private. **Open blocker 68** in the [launch register](review/FINDINGS.md#phase-9-open-register) records that the merchant notification currently contains the buyer's manual code. Someone who sees a valid credential could present it first.
 - Admins inspect private documents, resolve disputes and record refunds and payouts. Audit records support investigation. Role checks alone cannot establish cross-account isolation for every handler.
 
 ## Data and abuse controls

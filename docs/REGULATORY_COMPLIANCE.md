@@ -4,7 +4,9 @@ Developers and operations staff use this guide to identify food safety, billing 
 
 ## Food listings
 
-The merchant supplies licence details and verification documents. An administrator checks the documents and validity dates. Each listing describes portions, dietary tags, allergens, handling instructions and pickup times. A safety stop blocks handover and requires a full refund for affected paid orders. Support records preserve incident details.
+Require a documented outlet and validity check before approval. A verified flag alone cannot establish that check. Review portions, dietary tags, allergens, handling instructions and pickup times manually. Portion labels are optional in the schema.
+
+**Launch blocker.** A merchant safety cancellation blocks the listing and requests a refund for the selected paid order. Other confirmed tickets can still be collected. An incident and a listing block do not establish a batch recall. See the [two-order failure](review/PHASE9.md#additional-failure-outside-the-shipped-suite) and [required controls](PILOT.md#pause-and-rollback).
 
 ## Payments and taxes
 
