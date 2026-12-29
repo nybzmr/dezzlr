@@ -4,9 +4,6 @@ Parameters:
   GitHubProviderArn:
     Type: String
     AllowedPattern: 'arn:aws:iam::[0-9]{12}:oidc-provider/token.actions.githubusercontent.com'
-  OwnerEmail: {Type: String}
-  BackupEmail: {Type: String}
-  MonthlyUSD: {Type: Number, Default: 27, MinValue: 1}
 Resources:
   Api:
     Type: AWS::ECR::Repository
@@ -49,31 +46,5 @@ Resources:
                 Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability,
                   ecr:CompleteLayerUpload, ecr:InitiateLayerUpload, ecr:PutImage, ecr:UploadLayerPart]
                 Resource: [!GetAtt Api.Arn, !GetAtt Web.Arn]
-  Spend:
-    Type: AWS::Budgets::Budget
-    Properties:
-      Budget:
-        BudgetName: DezzlrAccountMonthlyGross
-        BudgetType: COST
-        TimeUnit: MONTHLY
-        BudgetLimit: {Amount: !Ref MonthlyUSD, Unit: USD}
-        CostTypes: {IncludeCredit: false, IncludeRefund: false}
-      NotificationsWithSubscribers:
-        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 50, ThresholdType: PERCENTAGE}
-          Subscribers:
-            - {SubscriptionType: EMAIL, Address: !Ref OwnerEmail}
-            - {SubscriptionType: EMAIL, Address: !Ref BackupEmail}
-        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 80, ThresholdType: PERCENTAGE}
-          Subscribers:
-            - {SubscriptionType: EMAIL, Address: !Ref OwnerEmail}
-            - {SubscriptionType: EMAIL, Address: !Ref BackupEmail}
-        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE}
-          Subscribers:
-            - {SubscriptionType: EMAIL, Address: !Ref OwnerEmail}
-            - {SubscriptionType: EMAIL, Address: !Ref BackupEmail}
-        - Notification: {NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE}
-          Subscribers:
-            - {SubscriptionType: EMAIL, Address: !Ref OwnerEmail}
-            - {SubscriptionType: EMAIL, Address: !Ref BackupEmail}
 Outputs:
   PublisherArn: {Value: !GetAtt Publisher.Arn}

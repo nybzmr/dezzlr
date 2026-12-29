@@ -6,8 +6,7 @@ Parameters:
   PublicSubnet: {Type: AWS::EC2::Subnet::Id}
   UbuntuArm64: {Type: AWS::EC2::Image::Id, Description: Reviewed Ubuntu 24.04 arm64 AMI with SSM agent}
   Ingress: {Type: String, Default: closed, AllowedValues: [closed, web]}
-  OwnerEmail: {Type: String}
-  BackupEmail: {Type: String}
+  OwnerEmail: {Type: String, NoEcho: true}
 Conditions:
   PublicWeb: !Equals [!Ref Ingress, web]
   Production: !Equals [!Ref Stage, production]
@@ -128,7 +127,6 @@ Resources:
     Properties:
       Subscription:
         - {Protocol: email, Endpoint: !Ref OwnerEmail}
-        - {Protocol: email, Endpoint: !Ref BackupEmail}
   ProbeRole:
     Type: AWS::IAM::Role
     Properties:
