@@ -115,7 +115,7 @@ describe('Core Cryptography, Config Hardening, Storage, QR & Cache Unit Tests', 
     const validProd = validateEnvObject({
       NODE_ENV: 'production',
       DB_PASSWORD: 'prod_strong_mysql_password_9876',
-      CORS_ORIGINS: 'https://dezzlr.in,https://merchant.dezzlr.in',
+      CORS_ORIGINS: 'https://dezzlr.com,https://merchant.dezzlr.com',
       PAYMENT_PROVIDER: 'razorpay',
       RAZORPAY_KEY_ID: 'rzp_live_actualkey123456',
       RAZORPAY_KEY_SECRET: 'actual_razorpay_live_secret_9876543210',
@@ -139,7 +139,7 @@ describe('Core Cryptography, Config Hardening, Storage, QR & Cache Unit Tests', 
       validateEnvObject({
         NODE_ENV: 'production',
         DB_PASSWORD: 'prod_strong_mysql_password_9876',
-        CORS_ORIGINS: 'https://dezzlr.in',
+        CORS_ORIGINS: 'https://dezzlr.com',
         PAYMENT_PROVIDER: 'razorpay',
         RAZORPAY_KEY_ID: 'rzp_live_actualkey123456',
         RAZORPAY_KEY_SECRET: 'actual_razorpay_live_secret_9876543210',
@@ -160,7 +160,7 @@ describe('Core Cryptography, Config Hardening, Storage, QR & Cache Unit Tests', 
       validateEnvObject({
         NODE_ENV: 'production',
         DB_PASSWORD: 'prod_strong_mysql_password_9876',
-        CORS_ORIGINS: 'https://dezzlr.in',
+        CORS_ORIGINS: 'https://dezzlr.com',
         PAYMENT_PROVIDER: 'razorpay',
         RAZORPAY_KEY_ID: 'rzp_live_actualkey123456',
         RAZORPAY_KEY_SECRET: 'actual_razorpay_live_secret_9876543210',
@@ -179,7 +179,7 @@ describe('Core Cryptography, Config Hardening, Storage, QR & Cache Unit Tests', 
       validateEnvObject({
         NODE_ENV: 'production',
         DB_PASSWORD: 'prod_strong_mysql_password_9876',
-        CORS_ORIGINS: 'https://dezzlr.in',
+        CORS_ORIGINS: 'https://dezzlr.com',
         PAYMENT_PROVIDER: 'razorpay',
         RAZORPAY_KEY_ID: 'rzp_live_actualkey123456',
         RAZORPAY_KEY_SECRET: 'actual_razorpay_live_secret_9876543210',
@@ -200,7 +200,7 @@ describe('Core Cryptography, Config Hardening, Storage, QR & Cache Unit Tests', 
       validateEnvObject({
         NODE_ENV: 'production',
         DB_PASSWORD: 'prod_strong_mysql_password_9876',
-        CORS_ORIGINS: 'https://dezzlr.in',
+        CORS_ORIGINS: 'https://dezzlr.com',
         PAYMENT_PROVIDER: 'razorpay',
         RAZORPAY_KEY_ID: 'rzp_live_actualkey123456',
         RAZORPAY_KEY_SECRET: 'actual_razorpay_live_secret_9876543210',
@@ -299,6 +299,9 @@ describe('Core Cryptography, Config Hardening, Storage, QR & Cache Unit Tests', 
       expect(saved.mimeType).toBe('application/pdf');
       expect(saved.storageKey.endsWith('.pdf')).toBe(true);
 
+      const filePath = path.join(tmpDir, saved.storageKey);
+      expect((await fs.stat(filePath)).mode & 0o777).toBe(0o600);
+      expect((await fs.stat(path.dirname(filePath))).mode & 0o777).toBe(0o700);
       const loaded = await storage.readPrivateDocument(saved.storageKey);
       expect(loaded.equals(pdfBuf)).toBe(true);
 

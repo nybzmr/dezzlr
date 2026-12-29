@@ -1,3 +1,4 @@
+import { insertId, retryUnique } from '../../database/identifiers';
 import crypto from 'node:crypto';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import jwt from 'jsonwebtoken';
@@ -16,7 +17,6 @@ import {
   RequestPhoneChangeOtpInput,
   ResetPasswordInput,
   SupportedLocale,
-  UpdateProfileInput,
   UserDietPreference,
   UserRole,
   VerifyPasswordOtpInput,
@@ -34,7 +34,7 @@ import {
 } from '../../common/crypto';
 import { ConsoleEmailProvider, maskEmailAddress } from '../../common/email/console-email.provider';
 import { EMAIL_PROVIDER, EmailProvider } from '../../common/email/email-provider.interface';
-import { Errors } from '../../common/errors';
+import { DomainError, Errors } from '../../common/errors';
 import { SMS_PROVIDER, SmsProvider } from '../../common/sms/sms-provider.interface';
 import { AppConfig } from '../../config/env';
 import {
@@ -46,6 +46,7 @@ import {
 import { AuditService } from '../audit/audit.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ObservabilityService } from '../observability/observability.service';
+import { AccountService, assignReferral } from './account.service';
 import { GoogleTokenVerifier } from './google-token.verifier';
 import { JwtAccessClaims, JwtRefreshClaims } from './auth.types';
 
@@ -80,6 +81,8 @@ export interface AuthTokenResponse {
 
 @Injectable()
 export class AuthService {
+  readonly accounts: AccountService;
+
   constructor(
     @Inject(DatabaseService) private readonly db: DatabaseService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -89,7 +92,9 @@ export class AuthService {
     @Optional() @Inject(NotificationsService) private readonly notifications?: NotificationsService,
     @Optional() @Inject(GoogleTokenVerifier) private readonly googleVerifier?: GoogleTokenVerifier,
     @Optional() @Inject(EMAIL_PROVIDER) private readonly emailProvider?: EmailProvider,
-  ) {}
+  ) {
+    this.accounts = new AccountService(db, audit, notifications, this.sendSecurityNoticeBestEffort.bind(this));
+  }
 
   private resolveEmailProvider(): EmailProvider {
     return this.emailProvider ?? new ConsoleEmailProvider(this.config, this.obs);
@@ -154,16 +159,9 @@ export class AuthService {
     if (!provider.sendSecurityNotice) return;
     void provider
       .sendSecurityNotice(email, { fullName, title, body })
-      .catch((err) => {
-        this.obs?.log('warn', 'security_notice_email_failed', {
-          email: maskEmailAddress(email),
-          error: err instanceof Error ? err.message : String(err),
-        });
+      .catch(() => {
+        this.obs?.log('warn', 'security_notice_email_failed');
       });
-  }
-
-  private generateReferralCode(userId: string): string {
-    return `DZ${crypto.createHash('sha256').update(userId).digest('hex').slice(0, 8).toUpperCase()}`;
   }
 
   private mapSessionUser(row: RowDataPacket): AuthTokenResponse['user'] {
@@ -200,7 +198,7 @@ export class AuthService {
           : Boolean(Number(row.notifications_enabled)),
       referralCode: row.referral_code
         ? String(row.referral_code)
-        : this.generateReferralCode(String(row.id)),
+        : null,
       hasPasswordSet:
         row.has_password_set === undefined
           ? true
@@ -243,8 +241,6 @@ export class AuthService {
       throw Errors.conflict('EMAIL_EXISTS', 'An account with this email already exists');
     }
 
-    const userId = crypto.randomUUID();
-    const referralCode = this.generateReferralCode(userId);
     const passwordHash = hashPassword(input.password);
     const preferredLocale: SupportedLocale = input.preferredLocale ?? 'en';
     const normalizedPhone = input.phone
@@ -252,9 +248,9 @@ export class AuthService {
       : null;
 
     return this.db.withTransaction(async (conn) => {
-      await conn.execute(
-        `INSERT INTO users (id, email, phone, password_hash, full_name, role, status, preferred_locale, diet_preference, preferred_city, preferred_locality_id, notifications_enabled, referral_code)
-         VALUES (?, ?, ?, ?, ?, 'CUSTOMER', 'ACTIVE', ?, 'ALL', ?, 'lakhimpur-sadar', 1, ?)`,
+      const userId = await insertId('users', userId => conn.execute(
+        `INSERT INTO users (id, email, phone, password_hash, full_name, role, status, preferred_locale, diet_preference, preferred_city, preferred_locality_id, notifications_enabled)
+         VALUES (?, ?, ?, ?, ?, 'CUSTOMER', 'ACTIVE', ?, 'ALL', ?, 'lakhimpur-sadar', 0)`,
         [
           userId,
           email,
@@ -263,9 +259,10 @@ export class AuthService {
           input.fullName,
           preferredLocale,
           this.config.DEFAULT_CITY,
-          referralCode,
         ],
-      );
+      ));
+      await conn.execute("INSERT INTO consent_events (user_id,purpose,version,granted) VALUES (?,'PRIVACY_NOTICE',?,1)",[userId,input.noticeVersion]);
+      const referralCode = await assignReferral(conn, userId);
 
       await this.audit.record(
         {
@@ -292,7 +289,7 @@ export class AuthService {
         dietPreference: 'ALL',
         preferredCity: this.config.DEFAULT_CITY,
         preferredLocalityId: 'lakhimpur-sadar',
-        notificationsEnabled: true,
+        notificationsEnabled: false,
         referralCode,
         hasPasswordSet: true,
         hasGoogleLinked: false,
@@ -317,20 +314,17 @@ export class AuthService {
       throw Errors.conflict('EMAIL_EXISTS', 'An account with this email already exists');
     }
 
-    const userId = crypto.randomUUID();
-    const merchantId = crypto.randomUUID();
-    const locationId = crypto.randomUUID();
-    const staffId = crypto.randomUUID();
     const passwordHash = hashPassword(input.password);
 
     return this.db.withTransaction(async (conn) => {
-      await conn.execute(
+      const userId = await insertId('users', userId => conn.execute(
         `INSERT INTO users (id, email, phone, password_hash, full_name, role, status, preferred_locale)
          VALUES (?, ?, ?, ?, ?, 'MERCHANT_OWNER', 'ACTIVE', 'en')`,
         [userId, email, input.phone, passwordHash, input.fullName],
-      );
+      ));
 
-      await conn.execute(
+      const referralCode = await assignReferral(conn, userId);
+      const merchantId = await insertId('merchants', merchantId => conn.execute(
         `INSERT INTO merchants
           (id, owner_user_id, business_name, legal_name, business_type, fssai_license_no, fssai_valid_until, fssai_status, gst_no, contact_phone, verification_status, commission_bps)
          VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, 'PENDING', 0)`,
@@ -345,9 +339,9 @@ export class AuthService {
           input.gstNo ?? null,
           input.contactPhone ?? input.phone,
         ],
-      );
+      ));
 
-      await conn.execute(
+      await insertId('merchant_locations', locationId => conn.execute(
         `INSERT INTO merchant_locations
           (id, merchant_id, name, address_line1, neighborhood, city, postal_code, lat, lng, location, phone, pickup_instructions, is_active)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ST_GeomFromText(?, 4326, 'axis-order=long-lat'), ?, ?, 1)`,
@@ -365,13 +359,13 @@ export class AuthService {
           input.location.phone ?? input.phone,
           input.location.pickupInstructions,
         ],
-      );
+      ));
 
-      await conn.execute(
+      await insertId('merchant_staff', staffId => conn.execute(
         `INSERT INTO merchant_staff (id, merchant_id, location_id, user_id, staff_role, is_active)
          VALUES (?, ?, NULL, ?, 'MANAGER', 1)`,
         [staffId, merchantId, userId],
-      );
+      ));
 
       await this.audit.record(
         {
@@ -403,7 +397,7 @@ export class AuthService {
         preferredCity: input.location.city,
         preferredLocalityId: null,
         notificationsEnabled: true,
-        referralCode: this.generateReferralCode(userId),
+        referralCode,
         hasPasswordSet: true,
         hasGoogleLinked: false,
         role: 'MERCHANT_OWNER',
@@ -590,11 +584,9 @@ export class AuthService {
 
     try {
       await this.smsProvider.sendOtp(normalizedPhone, otp);
-    } catch (err) {
-      this.obs?.log('error', 'sms_otp_delivery_failed', {
-        userId,
-        error: err instanceof Error ? err.message : String(err),
-      });
+    } catch (error) {
+      if (error instanceof DomainError && error.getStatus() === 429) throw error;
+      this.obs?.log('error', 'sms_otp_delivery_failed');
       throw Errors.badGateway(
         'SMS_DELIVERY_FAILED',
         'Unable to send verification OTP via SMS; please try again shortly',
@@ -607,11 +599,11 @@ export class AuthService {
        WHERE user_id = ? AND phone = ? AND verified_at IS NULL AND expires_at > NOW(3)`,
       [userId, normalizedPhone],
     );
-    await this.db.execute(
+    await insertId('phone_verification_otps', rowId => this.db.execute(
       `INSERT INTO phone_verification_otps (id, user_id, phone, otp_hash, expires_at)
        VALUES (?, ?, ?, ?, ?)`,
-      [crypto.randomUUID(), userId, normalizedPhone, otpHash, expiresAt],
-    );
+      [rowId, userId, normalizedPhone, otpHash, expiresAt],
+    ));
 
     return {
       sent: true,
@@ -878,496 +870,9 @@ export class AuthService {
     return { phone: outcome.phone, phoneVerified: true as const };
   }
 
-  async updatePreferences(userId: string, preferredLocale: SupportedLocale) {
-    await this.db.execute('UPDATE users SET preferred_locale = ? WHERE id = ?', [
-      preferredLocale,
-      userId,
-    ]);
-    return { preferredLocale };
-  }
-
-  async deleteCustomerAccount(
-    userId: string,
-    meta?: { ip?: string; requestId?: string },
-  ): Promise<{ deleted: true; userId: string }> {
-    return this.db.withTransaction(async (conn) => {
-      const [userRows] = await conn.query<RowDataPacket[]>(
-        'SELECT id, role, status FROM users WHERE id = ? LIMIT 1 FOR UPDATE',
-        [userId],
-      );
-      const user = userRows[0];
-      if (!user) {
-        throw Errors.notFound('USER_NOT_FOUND', 'User not found');
-      }
-      if (String(user.role) !== 'CUSTOMER') {
-        throw Errors.forbidden(
-          'FORBIDDEN',
-          'Only customer accounts can be deleted via this endpoint',
-        );
-      }
-
-      const [blockingOrderRows] = await conn.query<RowDataPacket[]>(
-        `SELECT id, status, dispute_status
-         FROM orders
-         WHERE customer_id = ?
-           AND (
-             status IN ('FEE_PENDING', 'PAYMENT_PENDING', 'CONFIRMED', 'NO_SHOW')
-             OR dispute_status = 'OPEN'
-           )
-         LIMIT 1
-         FOR UPDATE`,
-        [userId],
-      );
-      if (blockingOrderRows.length > 0) {
-        throw Errors.conflict(
-          'ACCOUNT_DELETE_BLOCKED',
-          'Cannot delete your account while you have active holds, confirmed pickups, pending no-show decisions, or an open dispute.',
-        );
-      }
-
-      const [openDisputeRows] = await conn.query<RowDataPacket[]>(
-        `SELECT id FROM order_disputes
-         WHERE customer_id = ? AND status = 'OPEN'
-         LIMIT 1
-         FOR UPDATE`,
-        [userId],
-      );
-      if (openDisputeRows.length > 0) {
-        throw Errors.conflict(
-          'ACCOUNT_DELETE_BLOCKED',
-          'Cannot delete your account while you have an open dispute.',
-        );
-      }
-
-      const anonymizedEmail = `deleted+${userId}@invalid`;
-      await conn.execute(
-        `UPDATE users
-         SET full_name = 'Deleted user',
-             email = ?,
-             email_verified_at = NULL,
-             google_sub = NULL,
-             avatar_url = NULL,
-             phone = NULL,
-             verified_phone = NULL,
-             phone_verified_at = NULL,
-             preferred_city = NULL,
-             preferred_locality_id = NULL,
-             preferred_address = NULL,
-             preferred_lat = NULL,
-             preferred_lng = NULL,
-             notifications_enabled = 0,
-             password_hash = '!DELETED_ACCOUNT',
-             status = 'SUSPENDED'
-         WHERE id = ?`,
-        [anonymizedEmail, userId],
-      );
-
-      await conn.execute('DELETE FROM user_favorites WHERE user_id = ?', [userId]);
-      await conn.execute('DELETE FROM push_tokens WHERE user_id = ?', [userId]);
-      await conn.execute(
-        'DELETE FROM phone_verification_otps WHERE user_id = ?',
-        [userId],
-      );
-      await conn.execute(
-        'DELETE FROM email_verification_otps WHERE user_id = ?',
-        [userId],
-      );
-      await conn.execute(
-        'DELETE FROM password_reset_otps WHERE user_id = ?',
-        [userId],
-      );
-      await conn.execute(
-        'DELETE FROM password_reset_tokens WHERE user_id = ?',
-        [userId],
-      );
-      await conn.execute(
-        'UPDATE refresh_tokens SET revoked_at = NOW(3) WHERE user_id = ? AND revoked_at IS NULL',
-        [userId],
-      );
-
-      await this.audit.record(
-        {
-          actorUserId: userId,
-          actorRole: 'CUSTOMER',
-          action: 'CUSTOMER_ACCOUNT_DELETED',
-          entityType: 'user',
-          entityId: userId,
-          ipAddress: meta?.ip,
-          requestId: meta?.requestId,
-        },
-        conn,
-      );
-
-      return { deleted: true as const, userId };
-    });
-  }
-
-  async updateProfile(
-    userId: string,
-    input: UpdateProfileInput,
-    meta?: { ip?: string; requestId?: string },
-  ) {
-    let previousVerifiedEmail: { email: string; fullName: string; nextEmail: string } | null = null;
-
-    await this.db.withTransaction(async (conn) => {
-      const [rows] = await conn.query<RowDataPacket[]>(
-        'SELECT id, email, email_verified_at, full_name, role, preferred_locale, diet_preference, preferred_city, preferred_locality_id, preferred_address, preferred_lat, preferred_lng, notifications_enabled FROM users WHERE id = ? LIMIT 1 FOR UPDATE',
-        [userId],
-      );
-      const current = rows[0];
-      if (!current) {
-        throw Errors.notFound('USER_NOT_FOUND', 'User not found');
-      }
-
-      const prevEmail = String(current.email);
-      const nextEmail =
-        input.email !== undefined
-          ? input.email.toLowerCase().trim()
-          : prevEmail;
-      const emailChanged = nextEmail !== prevEmail;
-
-      if (emailChanged) {
-        const [dup] = await conn.query<RowDataPacket[]>(
-          'SELECT id FROM users WHERE email = ? AND id <> ? LIMIT 1 FOR UPDATE',
-          [nextEmail, userId],
-        );
-        if (dup.length > 0) {
-          throw Errors.conflict('EMAIL_EXISTS', 'An account with this email already exists');
-        }
-      }
-
-      const nextFullName =
-        input.fullName !== undefined ? input.fullName.trim() : String(current.full_name);
-      const nextLocale =
-        input.preferredLocale !== undefined
-          ? input.preferredLocale
-          : String(current.preferred_locale || 'en');
-      const nextDiet =
-        input.dietPreference !== undefined
-          ? input.dietPreference
-          : String(current.diet_preference || 'ALL');
-      const nextCity =
-        input.preferredCity !== undefined
-          ? input.preferredCity
-          : current.preferred_city
-            ? String(current.preferred_city)
-            : null;
-      const nextLocalityId =
-        input.preferredLocalityId !== undefined
-          ? input.preferredLocalityId
-          : current.preferred_locality_id
-            ? String(current.preferred_locality_id)
-            : null;
-      const nextAddress =
-        input.preferredAddress !== undefined
-          ? input.preferredAddress
-          : current.preferred_address
-            ? String(current.preferred_address)
-            : null;
-      const nextLat =
-        input.preferredLat !== undefined
-          ? input.preferredLat
-          : current.preferred_lat !== null && current.preferred_lat !== undefined
-            ? Number(current.preferred_lat)
-            : null;
-      const nextLng =
-        input.preferredLng !== undefined
-          ? input.preferredLng
-          : current.preferred_lng !== null && current.preferred_lng !== undefined
-            ? Number(current.preferred_lng)
-            : null;
-      const nextNotifications =
-        input.notificationsEnabled !== undefined
-          ? input.notificationsEnabled
-            ? 1
-            : 0
-          : Number(current.notifications_enabled ?? 1);
-
-      await conn.execute(
-        `UPDATE users
-         SET full_name = ?,
-             email = ?,
-             email_verified_at = CASE WHEN ? = 1 THEN NULL ELSE email_verified_at END,
-             preferred_locale = ?,
-             diet_preference = ?,
-             preferred_city = ?,
-             preferred_locality_id = ?,
-             preferred_address = ?,
-             preferred_lat = ?,
-             preferred_lng = ?,
-             notifications_enabled = ?
-         WHERE id = ?`,
-        [
-          nextFullName,
-          nextEmail,
-          emailChanged ? 1 : 0,
-          nextLocale,
-          nextDiet,
-          nextCity,
-          nextLocalityId,
-          nextAddress,
-          nextLat,
-          nextLng,
-          nextNotifications,
-          userId,
-        ],
-      );
-
-      if (emailChanged && current.email_verified_at !== null) {
-        previousVerifiedEmail = {
-          email: prevEmail,
-          fullName: nextFullName,
-          nextEmail,
-        };
-      }
-
-      await this.audit.record(
-        {
-          actorUserId: userId,
-          actorRole: String(current.role || 'CUSTOMER'),
-          action: 'USER_PROFILE_UPDATED',
-          entityType: 'user',
-          entityId: userId,
-          after: {
-            fullName: nextFullName,
-            email: nextEmail,
-            emailChanged,
-            preferredLocale: nextLocale,
-            dietPreference: nextDiet,
-            preferredCity: nextCity,
-            preferredLocalityId: nextLocalityId,
-            notificationsEnabled: Boolean(nextNotifications),
-          },
-          ipAddress: meta?.ip,
-          requestId: meta?.requestId,
-        },
-        conn,
-      );
-    });
-
-    if (previousVerifiedEmail) {
-      const info = previousVerifiedEmail as { email: string; fullName: string; nextEmail: string };
-      this.sendSecurityNoticeBestEffort(
-        info.email,
-        info.fullName,
-        'Account email address updated',
-        `Your Dezzlr account email was changed from ${info.email} to ${info.nextEmail}. Please verify the new email address.`,
-      );
-    }
-
-    return this.getProfile(userId);
-  }
-
-  async redeemReferralCode(
-    userId: string,
-    code: string,
-    meta?: { ip?: string; requestId?: string },
-  ) {
-    const cleanCode = code.trim().toUpperCase();
-    return this.db.withTransaction(async (conn) => {
-      const [userRows] = await conn.query<RowDataPacket[]>(
-        'SELECT id, full_name, referred_by_user_id FROM users WHERE id = ? LIMIT 1 FOR UPDATE',
-        [userId],
-      );
-      const user = userRows[0];
-      if (!user) {
-        throw Errors.notFound('USER_NOT_FOUND', 'User not found');
-      }
-      if (user.referred_by_user_id) {
-        throw Errors.conflict(
-          'REFERRAL_ALREADY_APPLIED',
-          'You have already applied an invite code to your account',
-        );
-      }
-
-      const [orderRows] = await conn.query<RowDataPacket[]>(
-        `SELECT COUNT(*) AS cnt
-         FROM orders
-         WHERE customer_id = ?
-           AND status IN ('CONFIRMED', 'COLLECTED', 'NO_SHOW', 'NO_SHOW_FORFEITED')`,
-        [userId],
-      );
-      if (Number(orderRows[0]?.cnt ?? 0) > 0) {
-        throw Errors.conflict(
-          'REFERRAL_BEFORE_FIRST_ORDER_ONLY',
-          'Invite codes can only be added before your first confirmed order',
-        );
-      }
-
-      const [referrerRows] = await conn.query<RowDataPacket[]>(
-        `SELECT id, full_name, status
-         FROM users
-         WHERE UPPER(referral_code) = ?
-         LIMIT 1`,
-        [cleanCode],
-      );
-      const referrer = referrerRows[0];
-      if (!referrer || referrer.status !== 'ACTIVE') {
-        throw Errors.notFound('REFERRAL_NOT_FOUND', 'Invite code not found');
-      }
-      if (String(referrer.id) === userId) {
-        throw Errors.badRequest(
-          'SELF_REFERRAL_FORBIDDEN',
-          'You cannot redeem your own invite code',
-        );
-      }
-
-      const now = new Date();
-      await conn.execute(
-        'UPDATE users SET referred_by_user_id = ?, referred_at = ? WHERE id = ?',
-        [referrer.id, now, userId],
-      );
-
-      const userFirstName = String(user.full_name).trim().split(/\s+/)[0] || 'A friend';
-      const referrerFirstName =
-        String(referrer.full_name).trim().split(/\s+/)[0] || 'Friend';
-
-      await this.notifications?.create(
-        {
-          userId: String(referrer.id),
-          type: 'REFERRAL_ACCEPTED',
-          title: `${userFirstName} accepted your Dezzlr invite`,
-          body: `${userFirstName} joined Dezzlr using your invite code ${cleanCode}.`,
-          metadata: { referredUserId: userId },
-        },
-        conn,
-      );
-
-      await this.audit.record(
-        {
-          actorUserId: userId,
-          actorRole: 'CUSTOMER',
-          action: 'REFERRAL_REDEEMED',
-          entityType: 'user',
-          entityId: userId,
-          after: { code: cleanCode, referrerUserId: referrer.id },
-          ipAddress: meta?.ip,
-          requestId: meta?.requestId,
-        },
-        conn,
-      );
-
-      return {
-        redeemed: true as const,
-        code: cleanCode,
-        referrerFirstName,
-        referredAt: now.toISOString(),
-      };
-    });
-  }
-
-  async getProfile(userId: string) {
-    const rows = await this.db.query<RowDataPacket[]>(
-      `SELECT u.id, u.email, u.email_verified_at, u.google_sub, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale,
-              u.diet_preference, u.preferred_city, u.preferred_locality_id, u.preferred_address, u.preferred_lat, u.preferred_lng, u.notifications_enabled,
-              u.referral_code, u.referred_by_user_id, u.referred_at, u.has_password_set,
-              u.full_name, u.role, u.status, u.created_at,
-              ref_u.full_name AS referred_by_name,
-              COALESCE(m.id, ms.merchant_id) AS merchant_id,
-              COALESCE(m.business_name, m2.business_name) AS business_name,
-              COALESCE(m.verification_status, m2.verification_status) AS merchant_verification_status
-       FROM users u
-       LEFT JOIN users ref_u ON ref_u.id = u.referred_by_user_id
-       LEFT JOIN merchants m ON m.owner_user_id = u.id
-       LEFT JOIN merchant_staff ms ON ms.user_id = u.id AND ms.is_active = 1
-       LEFT JOIN merchants m2 ON m2.id = ms.merchant_id
-       WHERE u.id = ?
-       LIMIT 1`,
-      [userId],
-    );
-    const r = rows[0];
-    if (!r) throw Errors.notFound('USER_NOT_FOUND', 'User not found');
-
-    let referralCode = r.referral_code ? String(r.referral_code) : null;
-    if (!referralCode) {
-      referralCode = this.generateReferralCode(userId);
-      await this.db.execute(
-        'UPDATE users SET referral_code = ? WHERE id = ? AND referral_code IS NULL',
-        [referralCode, userId],
-      );
-    }
-
-    const [referralCountRows, orderStatRows, itemStatRows] = await Promise.all([
-      this.db.query<RowDataPacket[]>(
-        'SELECT COUNT(*) AS cnt FROM users WHERE referred_by_user_id = ?',
-        [userId],
-      ),
-      this.db.query<RowDataPacket[]>(
-        `SELECT COUNT(*) AS total_orders,
-                SUM(CASE WHEN status = 'COLLECTED' THEN 1 ELSE 0 END) AS collected_orders
-         FROM orders
-         WHERE customer_id = ?`,
-        [userId],
-      ),
-      this.db.query<RowDataPacket[]>(
-        `SELECT COALESCE(SUM(oi.quantity), 0) AS rescued_units,
-                COALESCE(SUM(GREATEST(0, (oi.unit_original_price_paise * oi.quantity) - oi.line_total_paise)), 0) AS saved_paise
-         FROM order_items oi
-         JOIN orders o ON o.id = oi.order_id
-         WHERE o.customer_id = ? AND o.status = 'COLLECTED'`,
-        [userId],
-      ),
-    ]);
-
-    const rescuedUnits = Number(itemStatRows[0]?.rescued_units ?? 0);
-
-    return {
-      id: String(r.id),
-      email: String(r.email),
-      emailVerified: r.email_verified_at !== null && r.email_verified_at !== undefined,
-      phone: r.verified_phone ?? r.phone,
-      verifiedPhone: r.verified_phone ?? null,
-      phoneVerified: r.verified_phone !== null || r.phone_verified_at !== null,
-      preferredLocale: (r.preferred_locale as SupportedLocale) || 'en',
-      dietPreference: (r.diet_preference as UserDietPreference) || 'ALL',
-      preferredCity: r.preferred_city ? String(r.preferred_city) : null,
-      preferredLocalityId: r.preferred_locality_id
-        ? String(r.preferred_locality_id)
-        : null,
-      preferredAddress: r.preferred_address ? String(r.preferred_address) : null,
-      preferredLat:
-        r.preferred_lat !== null && r.preferred_lat !== undefined
-          ? Number(r.preferred_lat)
-          : null,
-      preferredLng:
-        r.preferred_lng !== null && r.preferred_lng !== undefined
-          ? Number(r.preferred_lng)
-          : null,
-      notificationsEnabled:
-        r.notifications_enabled === undefined
-          ? true
-          : Boolean(Number(r.notifications_enabled)),
-      referralCode,
-      hasPasswordSet:
-        r.has_password_set === undefined
-          ? true
-          : Boolean(Number(r.has_password_set)),
-      hasGoogleLinked: Boolean(r.google_sub),
-      hasRedeemedReferral: Boolean(r.referred_by_user_id),
-      referredByFirstName: r.referred_by_name
-        ? String(r.referred_by_name).trim().split(/\s+/)[0] || null
-        : null,
-      referralCount: Number(referralCountRows[0]?.cnt ?? 0),
-      stats: {
-        totalOrders: Number(orderStatRows[0]?.total_orders ?? 0),
-        collectedOrders: Number(orderStatRows[0]?.collected_orders ?? 0),
-        rescuedUnits,
-        moneySavedPaise: Number(itemStatRows[0]?.saved_paise ?? 0),
-        foodSavedKg: Number((rescuedUnits * 0.65).toFixed(1)),
-        co2AvoidedKg: Number((rescuedUnits * 1.6).toFixed(1)),
-      },
-      fullName: String(r.full_name),
-      role: String(r.role),
-      status: String(r.status),
-      merchantId: r.merchant_id ?? null,
-      businessName: r.business_name ?? null,
-      merchantVerificationStatus: r.merchant_verification_status ?? null,
-      createdAt: r.created_at,
-    };
-  }
-
   async signInWithGoogle(
     idToken: string,
+    noticeVersion: string | undefined,
     meta?: { ip?: string; requestId?: string },
   ): Promise<AuthTokenResponse> {
     const verifier =
@@ -1410,17 +915,16 @@ export class AuthService {
         const userId = String(existing.id);
         const referralCode = existing.referral_code
           ? String(existing.referral_code)
-          : this.generateReferralCode(userId);
+          : await assignReferral(conn, userId);
         const emailMatchesGoogle =
           String(existing.email).toLowerCase().trim() === identity.email;
         await conn.execute(
           `UPDATE users
            SET google_sub = COALESCE(google_sub, ?),
                avatar_url = COALESCE(?, avatar_url),
-               referral_code = COALESCE(referral_code, ?),
                email_verified_at = CASE WHEN ? = 1 THEN COALESCE(email_verified_at, NOW(3)) ELSE email_verified_at END
            WHERE id = ?`,
-          [identity.sub, identity.avatarUrl, referralCode, emailMatchesGoogle ? 1 : 0, userId],
+          [identity.sub, identity.avatarUrl, emailMatchesGoogle ? 1 : 0, userId],
         );
 
         await this.audit.record(
@@ -1446,14 +950,13 @@ export class AuthService {
         return this.issueTokenPair(conn, sessionUser);
       }
 
-      const userId = crypto.randomUUID();
-      const referralCode = this.generateReferralCode(userId);
+      if (!noticeVersion) throw Errors.badRequest('NOTICE_REQUIRED','Read and acknowledge the privacy notice to sign up.');
       const unguessableHash = hashPassword(crypto.randomBytes(32).toString('hex'));
 
-      await conn.execute(
+      const userId = await insertId('users', userId => conn.execute(
         `INSERT INTO users
-          (id, email, email_verified_at, google_sub, avatar_url, password_hash, has_password_set, full_name, role, status, preferred_locale, diet_preference, preferred_city, preferred_locality_id, notifications_enabled, referral_code)
-         VALUES (?, ?, NOW(3), ?, ?, ?, 0, ?, 'CUSTOMER', 'ACTIVE', 'en', 'ALL', ?, 'lakhimpur-sadar', 1, ?)`,
+          (id, email, email_verified_at, google_sub, avatar_url, password_hash, has_password_set, full_name, role, status, preferred_locale, diet_preference, preferred_city, preferred_locality_id, notifications_enabled)
+         VALUES (?, ?, NOW(3), ?, ?, ?, 0, ?, 'CUSTOMER', 'ACTIVE', 'en', 'ALL', ?, 'lakhimpur-sadar', 0)`,
         [
           userId,
           identity.email,
@@ -1462,9 +965,10 @@ export class AuthService {
           unguessableHash,
           identity.fullName,
           this.config.DEFAULT_CITY,
-          referralCode,
         ],
-      );
+      ));
+      await conn.execute("INSERT INTO consent_events (user_id,purpose,version,granted) VALUES (?,'PRIVACY_NOTICE',?,1)",[userId,noticeVersion]);
+      const referralCode = await assignReferral(conn, userId);
 
       await this.audit.record(
         {
@@ -1491,7 +995,7 @@ export class AuthService {
         dietPreference: 'ALL',
         preferredCity: this.config.DEFAULT_CITY,
         preferredLocalityId: 'lakhimpur-sadar',
-        notificationsEnabled: true,
+        notificationsEnabled: false,
         referralCode,
         hasPasswordSet: false,
         hasGoogleLinked: true,
@@ -1518,21 +1022,21 @@ export class AuthService {
     userId: string,
     method: PasswordRecoveryMethod,
   ): Promise<{ resetToken: string; expiresAt: Date }> {
-    const rawToken = crypto.randomBytes(32).toString('base64url');
-    const tokenHash = sha256Hex(rawToken);
     const expiresAt = new Date(Date.now() + 10 * 60_000);
 
     await conn.execute(
       'UPDATE password_reset_tokens SET used_at = NOW(3) WHERE user_id = ? AND used_at IS NULL',
       [userId],
     );
-    await conn.execute(
-      `INSERT INTO password_reset_tokens (id, user_id, method, token_hash, expires_at)
-       VALUES (?, ?, ?, ?, ?)`,
-      [crypto.randomUUID(), userId, method, tokenHash, expiresAt],
-    );
-
-    return { resetToken: rawToken, expiresAt };
+    return retryUnique(['password_reset_tokens.PRIMARY', 'password_reset_tokens.token_hash'], async () => {
+      const resetToken = crypto.randomBytes(32).toString('base64url');
+      await conn.execute(
+        `INSERT INTO password_reset_tokens (id, user_id, method, token_hash, expires_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        [crypto.randomUUID(), userId, method, sha256Hex(resetToken), expiresAt],
+      );
+      return { resetToken, expiresAt };
+    });
   }
 
   private async issueEmailVerificationOtp(params: {
@@ -1556,9 +1060,8 @@ export class AuthService {
     );
     this.assertOtpRateLimits(rateRows[0], 'email verification');
 
-    const otpId = crypto.randomUUID();
     const otp = String(crypto.randomInt(100000, 1000000));
-    const otpHash = hashEmailVerificationOtp(
+    const otpHash = (otpId: string) => hashEmailVerificationOtp(
       this.getOtpHmacSecret(),
       otpId,
       userId,
@@ -1573,11 +1076,8 @@ export class AuthService {
         expiresInMinutes: 10,
         purpose: 'EMAIL_VERIFICATION',
       });
-    } catch (err) {
-      this.obs?.log('error', 'email_verification_otp_failed', {
-        userId,
-        error: err instanceof Error ? err.message : String(err),
-      });
+    } catch {
+      this.obs?.log('error', 'email_verification_otp_failed');
       throw Errors.badGateway(
         'EMAIL_DELIVERY_FAILED',
         'Unable to send verification code via email; please try again shortly',
@@ -1590,11 +1090,11 @@ export class AuthService {
        WHERE user_id = ? AND email = ? AND verified_at IS NULL AND expires_at > NOW(3)`,
       [userId, targetEmail],
     );
-    await this.db.execute(
+    await insertId('email_verification_otps', otpId => this.db.execute(
       `INSERT INTO email_verification_otps (id, user_id, email, otp_hash, expires_at)
        VALUES (?, ?, ?, ?, ?)`,
-      [otpId, userId, targetEmail, otpHash, expiresAt],
-    );
+      [otpId, userId, targetEmail, otpHash(otpId), expiresAt],
+    ));
 
     await this.audit.record({
       actorUserId: userId,
@@ -2027,9 +1527,8 @@ export class AuthService {
     );
     this.assertOtpRateLimits(rateRows[0], 'password change');
 
-    const otpId = crypto.randomUUID();
     const otp = String(crypto.randomInt(100000, 1000000));
-    const otpHash = hashPasswordResetOtp(
+    const otpHash = (otpId: string) => hashPasswordResetOtp(
       this.getOtpHmacSecret(),
       otpId,
       userId,
@@ -2047,11 +1546,8 @@ export class AuthService {
           expiresInMinutes: 10,
           purpose: 'PASSWORD_CHANGE',
         });
-      } catch (err) {
-        this.obs?.log('error', 'email_password_change_otp_failed', {
-          userId,
-          error: err instanceof Error ? err.message : String(err),
-        });
+      } catch {
+        this.obs?.log('error', 'email_password_change_otp_failed');
         throw Errors.badGateway(
           'EMAIL_DELIVERY_FAILED',
           'Unable to send password change code via email; please try again shortly',
@@ -2060,11 +1556,9 @@ export class AuthService {
     } else {
       try {
         await this.smsProvider.sendOtp(target, otp);
-      } catch (err) {
-        this.obs?.log('error', 'sms_password_change_otp_failed', {
-          userId,
-          error: err instanceof Error ? err.message : String(err),
-        });
+      } catch (error) {
+        if (error instanceof DomainError && error.getStatus() === 429) throw error;
+        this.obs?.log('error', 'sms_password_change_otp_failed');
         throw Errors.badGateway(
           'SMS_DELIVERY_FAILED',
           'Unable to send password change OTP via SMS; please try again shortly',
@@ -2078,11 +1572,11 @@ export class AuthService {
        WHERE user_id = ? AND purpose = 'PASSWORD_CHANGE' AND channel = ? AND verified_at IS NULL AND expires_at > NOW(3)`,
       [userId, channel],
     );
-    await this.db.execute(
+    await insertId('password_reset_otps', otpId => this.db.execute(
       `INSERT INTO password_reset_otps (id, user_id, purpose, channel, target, otp_hash, expires_at)
        VALUES (?, ?, 'PASSWORD_CHANGE', ?, ?, ?, ?)`,
-      [otpId, userId, channel, target, otpHash, expiresAt],
-    );
+      [otpId, userId, channel, target, otpHash(otpId), expiresAt],
+    ));
 
     await this.audit.record({
       actorUserId: userId,
@@ -2164,9 +1658,8 @@ export class AuthService {
       return genericResponse;
     }
 
-    const otpId = crypto.randomUUID();
     const otp = String(crypto.randomInt(100000, 1000000));
-    const otpHash = hashPasswordResetOtp(
+    const otpHash = (otpId: string) => hashPasswordResetOtp(
       this.getOtpHmacSecret(),
       otpId,
       userId,
@@ -2183,11 +1676,8 @@ export class AuthService {
           expiresInMinutes: 10,
           purpose: 'PASSWORD_RESET',
         });
-      } catch (err) {
-        this.obs?.log('error', 'email_password_reset_otp_failed', {
-          userId,
-          error: err instanceof Error ? err.message : String(err),
-        });
+      } catch {
+        this.obs?.log('error', 'email_password_reset_otp_failed');
         throw Errors.badGateway(
           'EMAIL_DELIVERY_FAILED',
           'Unable to send password reset code via email; please try SMS OTP or Google recovery',
@@ -2196,11 +1686,9 @@ export class AuthService {
     } else {
       try {
         await this.smsProvider.sendOtp(target, otp);
-      } catch (err) {
-        this.obs?.log('error', 'sms_password_reset_otp_failed', {
-          userId,
-          error: err instanceof Error ? err.message : String(err),
-        });
+      } catch (error) {
+        if (error instanceof DomainError && error.getStatus() === 429) throw error;
+        this.obs?.log('error', 'sms_password_reset_otp_failed');
         throw Errors.badGateway(
           'SMS_DELIVERY_FAILED',
           'Unable to send password reset OTP via SMS; please try again shortly',
@@ -2214,11 +1702,11 @@ export class AuthService {
        WHERE user_id = ? AND purpose = 'PASSWORD_RESET' AND channel = ? AND verified_at IS NULL AND expires_at > NOW(3)`,
       [userId, input.channel],
     );
-    await this.db.execute(
+    await insertId('password_reset_otps', otpId => this.db.execute(
       `INSERT INTO password_reset_otps (id, user_id, purpose, channel, target, otp_hash, expires_at)
        VALUES (?, ?, 'PASSWORD_RESET', ?, ?, ?, ?)`,
-      [otpId, userId, input.channel, target, otpHash, expiresAt],
-    );
+      [otpId, userId, input.channel, target, otpHash(otpId), expiresAt],
+    ));
 
     await this.audit.record({
       actorUserId: userId,
@@ -2792,26 +2280,29 @@ export class AuthService {
       expiresIn: this.config.JWT_ACCESS_TTL_SECONDS,
     });
 
-    const refreshId = crypto.randomUUID();
-    const familyId = existingFamilyId ?? crypto.randomUUID();
-    const refreshClaims: JwtRefreshClaims = {
-      sub: user.id,
-      jti: refreshId,
-      familyId,
-      type: 'refresh',
-    };
-    const refreshToken = jwt.sign(refreshClaims, this.config.JWT_REFRESH_SECRET, {
-      expiresIn: this.config.JWT_REFRESH_TTL_SECONDS,
-    });
+    const refreshToken = await retryUnique(['refresh_tokens.PRIMARY', 'refresh_tokens.token_hash'], async () => {
+      const refreshId = crypto.randomUUID();
+      const familyId = existingFamilyId ?? refreshId;
+      const refreshClaims: JwtRefreshClaims = {
+        sub: user.id,
+        jti: refreshId,
+        familyId,
+        type: 'refresh',
+      };
+      const token = jwt.sign(refreshClaims, this.config.JWT_REFRESH_SECRET, {
+        expiresIn: this.config.JWT_REFRESH_TTL_SECONDS,
+      });
 
-    const expiresAt = new Date(
-      Date.now() + this.config.JWT_REFRESH_TTL_SECONDS * 1000,
-    );
-    await conn.execute(
-      `INSERT INTO refresh_tokens (id, user_id, token_family_id, token_hash, expires_at)
-       VALUES (?, ?, ?, ?, ?)`,
-      [refreshId, user.id, familyId, sha256Hex(refreshToken), expiresAt],
-    );
+      const expiresAt = new Date(
+        Date.now() + this.config.JWT_REFRESH_TTL_SECONDS * 1000,
+      );
+      await conn.execute(
+        `INSERT INTO refresh_tokens (id, user_id, token_family_id, token_hash, expires_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        [refreshId, user.id, familyId, sha256Hex(token), expiresAt],
+      );
+      return token;
+    });
 
     return {
       accessToken,

@@ -19,7 +19,7 @@ function getAudioContext(): AudioContext | null {
 /**
  * Plays a short two-tone WebAudio chime when a new prepaid order arrives.
  */
-export function playOrderAlertTone(): boolean {
+function playOrderAlertTone(): boolean {
   try {
     const ctx = getAudioContext();
     if (!ctx) return false;
@@ -50,7 +50,7 @@ export function playOrderAlertTone(): boolean {
   }
 }
 
-export function showBrowserOrderNotification(
+function showBrowserOrderNotification(
   title: string,
   body: string,
 ): boolean {

@@ -272,7 +272,7 @@ export function AccountProfilePage() {
               </div>
               {email.trim().toLowerCase() !== user.email.toLowerCase() && (
                 <span className="mt-1 block text-[11px] font-medium text-amber-800">
-                  Changing your email resets verification until confirmed under Password & Security.
+                  This will change your sign-in email and reset its verification status.
                 </span>
               )}
             </label>

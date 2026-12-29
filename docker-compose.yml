@@ -1,7 +1,6 @@
 services:
   mysql:
     image: mysql:8.4
-    container_name: dezzlr-mysql
     restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set strong MYSQL_ROOT_PASSWORD}
@@ -17,7 +16,7 @@ services:
       - --max-connections=250
       - --default-time-zone=+00:00
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p\"$$MYSQL_ROOT_PASSWORD\""]
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p\"$$MYSQL_ROOT_PASSWORD\""]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -26,7 +25,6 @@ services:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
-    container_name: dezzlr-api
     restart: unless-stopped
     depends_on:
       mysql:
@@ -38,8 +36,9 @@ services:
       TRUST_PROXY: "true"
       COOKIE_SECURE: "true"
       CORS_ORIGINS: ${CORS_ORIGINS:?Set explicit HTTPS CORS_ORIGINS}
-      DB_HOST: mysql
-      DB_PORT: 3306
+      DB_HOST: ${DB_HOST:-mysql}
+      DB_PORT: ${DB_PORT:-3306}
+      DB_SSL_MODE: ${DB_SSL_MODE:-disabled}
       DB_USER: ${DB_USER:-dezzlr}
       DB_PASSWORD: ${DB_PASSWORD:?Set strong DB_PASSWORD}
       DB_NAME: ${DB_NAME:-dezzlr}
@@ -47,6 +46,16 @@ services:
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Set 32+ char JWT_REFRESH_SECRET}
       QR_SIGNING_SECRET: ${QR_SIGNING_SECRET:?Set 32+ char QR_SIGNING_SECRET}
       DOCUMENT_SIGNING_SECRET: ${DOCUMENT_SIGNING_SECRET:?Set 32+ char DOCUMENT_SIGNING_SECRET}
+      CHECKOUT_TOKEN_SECRET: ${CHECKOUT_TOKEN_SECRET:?Set 32+ char CHECKOUT_TOKEN_SECRET}
+      PAYOUT_DATA_KEY: ${PAYOUT_DATA_KEY:?Set PAYOUT_DATA_KEY to 32 random bytes encoded as base64}
+      SMS_PROVIDER: msg91
+      SMS_ALERT_WEBHOOK_URL: ${SMS_ALERT_WEBHOOK_URL:-}
+      SMS_AUTH_KEY: ${SMS_AUTH_KEY:?Set SMS_AUTH_KEY}
+      SMS_TEMPLATE_ID: ${SMS_TEMPLATE_ID:?Set SMS_TEMPLATE_ID}
+      SMS_SENDER_ID: ${SMS_SENDER_ID:?Set SMS_SENDER_ID}
+      OTP_HMAC_SECRET: ${OTP_HMAC_SECRET:-}
+      EMAIL_PROVIDER: disabled
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
       PRIVATE_UPLOAD_DIR: /var/dezzlr/private-uploads
       PAYMENT_PROVIDER: razorpay
       RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:?Set live RAZORPAY_KEY_ID}
@@ -59,9 +68,38 @@ services:
       JOB_WORKER_ENABLED: "true"
     volumes:
       - dezzlr_private_uploads:/var/dezzlr/private-uploads
+      - dezzlr_public_media:/var/dezzlr/public-media
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3001/ready', {headers: {'X-Metrics-Token': process.env.METRICS_TOKEN || ''}}).then(r => process.exit(r.ok ? 0 : 1))"
+      interval: 5s
+      timeout: 4s
+      retries: 15
+
+  web:
+    build:
+      context: .
+      dockerfile: deploy/web.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      CUSTOMER_DOMAIN: ${CUSTOMER_DOMAIN:?Set CUSTOMER_DOMAIN}
+      MERCHANT_DOMAIN: ${MERCHANT_DOMAIN:?Set MERCHANT_DOMAIN}
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN:?Set ADMIN_DOMAIN}
+      API_DOMAIN: ${API_DOMAIN:?Set API_DOMAIN matching the Expo profile}
     ports:
-      - "127.0.0.1:3001:3001"
+      - "80:80"
+      - "443:443"
+    volumes:
+      - dezzlr_caddy_data:/data
 
 volumes:
+  dezzlr_caddy_data:
   dezzlr_mysql_data:
   dezzlr_private_uploads:
+  dezzlr_public_media:

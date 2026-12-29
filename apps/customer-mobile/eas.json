@@ -20,7 +20,7 @@
     "preview": {
       "distribution": "internal",
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://staging-api.dezzlr.in/api/v1"
+        "EXPO_PUBLIC_API_URL": "https://staging-api.dezzlr.com/api/v1"
       },
       "android": {
         "buildType": "apk"
@@ -33,7 +33,7 @@
       "distribution": "store",
       "autoIncrement": true,
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://api.dezzlr.in/api/v1"
+        "EXPO_PUBLIC_API_URL": "https://api.dezzlr.com/api/v1"
       },
       "android": {
         "buildType": "app-bundle"

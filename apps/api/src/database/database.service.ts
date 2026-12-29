@@ -1,3 +1,4 @@
+import { databaseTls } from './database-tls';
 import { Inject, Injectable, OnModuleDestroy, Optional } from '@nestjs/common';
 import mysql, { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { AppConfig, getAppConfig } from '../config/env';
@@ -25,12 +26,7 @@ export class DatabaseService implements OnModuleDestroy {
       dateStrings: false,
       multipleStatements: false,
       allowPublicKeyRetrieval: true,
-      ssl:
-        cfg.DB_SSL_MODE === 'required'
-          ? { rejectUnauthorized: true }
-          : cfg.DB_SSL_MODE === 'preferred'
-            ? { rejectUnauthorized: false }
-            : undefined,
+      ssl: databaseTls(cfg.DB_SSL_MODE),
     });
     this.pool.on('connection', (connection) => {
       connection.query("SET time_zone = '+00:00'");

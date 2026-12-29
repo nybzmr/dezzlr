@@ -109,6 +109,7 @@ export class MerchantsController {
   @Roles('MERCHANT_OWNER')
   @Get('documents/:docId/file')
   @Header('Cache-Control', 'private, no-store')
+  @Header('Cross-Origin-Resource-Policy', 'same-origin')
   async downloadOwnDocument(
     @CurrentUser() user: AuthUser,
     @Param('docId') docId: string,
@@ -118,7 +119,7 @@ export class MerchantsController {
     res.setHeader('Content-Type', file.mimeType);
     res.setHeader(
       'Content-Disposition',
-      `inline; filename="${file.fileName.replace(/"/g, '')}"`,
+      `attachment; filename="${file.fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}"`,
     );
     res.send(file.buffer);
   }

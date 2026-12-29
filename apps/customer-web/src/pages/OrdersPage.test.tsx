@@ -27,6 +27,7 @@ vi.mock('../components/QrCanvas', () => ({
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  mockApiFetch.mockReset();
 });
 
 function baseOrder(overrides: Record<string, unknown> = {}) {
@@ -126,6 +127,7 @@ describe('OrdersPage UX', () => {
     expect(screen.queryByText(/pay food price via UPI\/cash/i)).toBeNull();
     expect(screen.getByText(/DZ-20261215-FDA3DA · Valid for this order only/)).toBeTruthy();
 
+    expect(screen.queryByRole('button', { name: /^(cancel( order| reservation)?|release.*hold)$/i })).toBeNull();
     // Receipt & breakdown starts collapsed
     expect(screen.queryByText('DZ-FEE-20261215-49F778')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /Receipt & breakdown/i }));
@@ -242,6 +244,61 @@ describe('OrdersPage UX', () => {
     await waitFor(() => {
       expect(screen.getByText('Total to pay now')).toBeTruthy();
     });
-    expect(screen.getByRole('button', { name: /Retry Payment · ₹180/i })).toBeTruthy();
+    const pay = screen.getByRole('button', { name: /Retry Payment · ₹180/i });
+    const notice = screen.getByText('No cancellation after payment');
+    expect(notice.compareDocumentPosition(pay) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole('button', { name: /release.*hold/i })).toBeTruthy();
   });
+});
+
+function showUnpaid(simulated: boolean) {
+  mockUseAuthCart.mockReturnValue({
+    session: { user: { id: 'u1' } }, locale: 'en', publicConfig: null,
+    isSimulatedCheckoutAllowed: simulated, refreshProfile: vi.fn(),
+  });
+  const pending = baseOrder({ status: 'PAYMENT_PENDING', displayStatus: 'PAYMENT_PENDING',
+    qrToken: null, pickupCode: null, reservationFeePaymentStatus: 'PENDING' });
+  mockApiFetch.mockResolvedValueOnce([pending]).mockResolvedValueOnce({
+    provider: simulated ? 'SIMULATED_RAZORPAY' : 'RAZORPAY',
+    reservationExpiresAt: pending.reservationExpiresAt, payNowPaise: 27500,
+  });
+  render(<MemoryRouter initialEntries={['/orders?highlight=ord-1&autopay=1']}><OrdersPage /></MemoryRouter>);
+  return pending;
+}
+
+it('keeps a simulated bank decline retryable without contacting live checkout', async () => {
+  const pending = showUnpaid(true);
+  mockApiFetch.mockResolvedValueOnce({ outcome: 'failure' }).mockResolvedValueOnce([pending]);
+  const select = await screen.findByRole('combobox');
+  fireEvent.change(select, { target: { value: 'failure' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm payment' }));
+  expect(await screen.findByText(/Payment failed.*retry/i)).toBeTruthy();
+  expect(screen.queryByText('Unpaid hold released.')).toBeNull();
+  expect(document.querySelector('script[src*="razorpay"]')).toBeNull();
+});
+
+it('does not announce a pickup ticket when verification queues a refund', async () => {
+  let callback: ((response: unknown) => void) | undefined;
+  vi.stubGlobal('Razorpay', class {
+    constructor(options: { handler: (response: unknown) => void }) { callback = options.handler; }
+    open() {}
+  });
+  try {
+    const pending = showUnpaid(false);
+    await waitFor(() => expect(callback).toBeTruthy());
+    mockApiFetch.mockResolvedValueOnce({ status: 'REFUND_REQUIRED' })
+      .mockResolvedValueOnce([{ ...pending, status: 'REFUND_REQUIRED', displayStatus: 'REFUND_REQUIRED' }]);
+    callback?.({});
+    await waitFor(() => expect(mockApiFetch).toHaveBeenCalledTimes(4));
+    expect(screen.queryByText(/Payment confirmed!/)).toBeNull();
+    expect(screen.getAllByText(/refund/i).length).toBeGreaterThan(0);
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('does not report an empty order history when the connection fails', async () => {
+  mockUseAuthCart.mockReturnValue({ session: { user: {} }, locale: 'en' });
+  mockApiFetch.mockRejectedValueOnce(new Error());
+  render(<MemoryRouter><OrdersPage /></MemoryRouter>);
+  expect(await screen.findByRole('alert')).toBeTruthy();
+  expect(screen.queryByText(/No active orders|No orders yet/)).toBeNull();
 });

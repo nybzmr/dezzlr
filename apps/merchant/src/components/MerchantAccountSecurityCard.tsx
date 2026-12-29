@@ -1,3 +1,4 @@
+import { useEmailOtpEnabled } from '../lib/useEmailOtpEnabled';
 import { useEffect, useState } from 'react';
 import {
   AlertCircle,
@@ -139,6 +140,7 @@ export function MerchantAccountSecurityCard({
   const session = getMerchantSession();
   const user = session?.user;
 
+  const emailOtpEnabled = useEmailOtpEnabled();
   const [emailVerified, setEmailVerified] = useState(Boolean(user?.emailVerified));
   const [phoneVerified, setPhoneVerified] = useState(Boolean(user?.phoneVerified));
   const [userEmail, setUserEmail] = useState(user?.email ?? '');
@@ -622,10 +624,10 @@ export function MerchantAccountSecurityCard({
               </div>
               <div className="mt-1 truncate text-sm font-bold text-[#18221D]">{userEmail}</div>
               <p className="mt-0.5 text-[11px] text-stone-500">
-                Used for partner sign-in, security alerts, and Email OTP password recovery.
+                Use this email to sign in to the partner portal.
               </p>
             </div>
-            {emailMode === 'VIEW' && (
+            {emailOtpEnabled && emailMode === 'VIEW' && (
               <div className="flex flex-wrap gap-1.5">
                 {!emailVerified && (
                   <button
@@ -1006,7 +1008,7 @@ export function MerchantAccountSecurityCard({
       {/* Collapsible Password Management */}
       <CollapsibleSection
         title="Password Management"
-        subtitle="Update your password via current password, Email OTP, or Phone OTP."
+        subtitle="Use your current password or an available verification code."
         defaultOpen={false}
       >
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -1022,7 +1024,7 @@ export function MerchantAccountSecurityCard({
             >
               <Lock className="h-3 w-3" /> Old Password
             </button>
-            <button
+            {emailOtpEnabled && (<button
               type="button"
               disabled={pwdBusy}
               onClick={() => switchTab('EMAIL_OTP')}
@@ -1031,7 +1033,7 @@ export function MerchantAccountSecurityCard({
               }`}
             >
               <Mail className="h-3 w-3" /> Email OTP
-            </button>
+            </button>)}
             <button
               type="button"
               disabled={pwdBusy}

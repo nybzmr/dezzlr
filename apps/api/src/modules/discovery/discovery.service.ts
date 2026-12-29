@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { insertOnce } from '../../database/identifiers';
 import { Inject, Injectable } from '@nestjs/common';
 import { RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
@@ -31,6 +31,8 @@ export const discoveryQuerySchema = z.object({
   dietPreference: z.enum(USER_DIET_PREFERENCES).optional(),
   dietary: z.enum(DIETARY_TAGS).optional(),
   excludeAllergen: z.string().trim().optional(),
+  maxTotalPaise: z.coerce.number().int().positive().optional(),
+  pickupEndBy21Ist: z.literal('1').optional(),
   maxPricePaise: z.coerce.number().int().positive().optional(),
   pickupWithinHours: z.coerce.number().min(0.5).max(24).optional(),
   sort: z
@@ -92,16 +94,14 @@ export class DiscoveryService {
       "m.verification_status = 'VERIFIED'",
       "m.fssai_status = 'VERIFIED'",
       '(m.fssai_valid_until IS NULL OR m.fssai_valid_until >= CURDATE())',
-      'ml.is_active = 1',
+      'ml.distance_exact <= ?',
       "fl.status = 'ACTIVE'",
       'fl.archived_at IS NULL',
       'fl.available_qty > 0',
       'fl.pickup_end > NOW(3)',
       'fl.best_before > NOW(3)',
-      "MBRContains(ST_GeomFromText(?, 4326, 'axis-order=long-lat'), ml.location)",
-      "ST_Distance_Sphere(ml.location, ST_GeomFromText(?, 4326, 'axis-order=long-lat')) <= ?",
     ];
-    const params: unknown[] = [polygon, originPoint, radiusMeters];
+    const params: unknown[] = [originPoint, polygon, radiusMeters];
 
     if (query.city && query.city.length > 0) {
       where.push('LOWER(ml.city) = LOWER(?)');
@@ -145,6 +145,9 @@ export class DiscoveryService {
         params.push(JSON.stringify(allergen));
       }
     }
+    if (query.pickupEndBy21Ist) {
+      where.push("TIME(DATE_ADD(fl.pickup_end, INTERVAL 330 MINUTE)) <= '21:00:00'");
+    }
     if (query.maxPricePaise !== undefined) {
       where.push('fl.discounted_price_paise <= ?');
       params.push(query.maxPricePaise);
@@ -154,8 +157,10 @@ export class DiscoveryService {
       params.push(Math.round(query.pickupWithinHours * 60));
     }
 
+    // Materialize nearby locations once so distance is computed per shop
+    // before joining the matching listings. Filter on unrounded metres.
     const rows = await this.db.query<RowDataPacket[]>(
-      `SELECT
+      `SELECT /*+ NO_MERGE(ml) */
          fl.id AS listing_id, fl.category, fl.dietary_type, fl.discounted_price_paise, fl.original_price_paise,
          fl.available_qty, fl.pickup_start, fl.pickup_end, fl.image_url,
          m.id AS merchant_id, m.business_name, m.business_type, m.public_description,
@@ -163,13 +168,20 @@ export class DiscoveryService {
          ml.id AS location_id, ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.city,
          ml.pickup_slots_json, CAST(ml.lat AS DOUBLE) AS lat, CAST(ml.lng AS DOUBLE) AS lng,
          CAST(ml.avg_rating AS DOUBLE) AS avg_rating, ml.review_count,
-         ROUND(ST_Distance_Sphere(ml.location, ST_GeomFromText(?, 4326, 'axis-order=long-lat'))) AS distance_meters
+         ROUND(ml.distance_exact) AS distance_meters
        FROM food_listings fl
        JOIN merchants m ON m.id = fl.merchant_id
-       JOIN merchant_locations ml ON ml.id = fl.location_id
+       JOIN (
+         SELECT id, name, address_line1, neighborhood, city, pickup_slots_json,
+                lat, lng, avg_rating, review_count,
+                ST_Distance_Sphere(location, ST_GeomFromText(?, 4326, 'axis-order=long-lat')) AS distance_exact
+         FROM merchant_locations
+         WHERE is_active = 1
+           AND MBRContains(ST_GeomFromText(?, 4326, 'axis-order=long-lat'), location)
+       ) ml ON ml.id = fl.location_id
        WHERE ${where.join(' AND ')}
        ORDER BY distance_meters ASC, fl.pickup_end ASC`,
-      [originPoint, ...params],
+      params,
     );
 
     const storeMap = new Map<
@@ -205,6 +217,8 @@ export class DiscoveryService {
     >();
 
     for (const r of rows) {
+      if (query.maxTotalPaise !== undefined &&
+          calculateOrderTotals(Number(r.discounted_price_paise), feeConfig).totalPayablePaise > query.maxTotalPaise) continue;
       const locId = String(r.location_id);
       const discPaise = Number(r.discounted_price_paise);
       const origPaise = Number(r.original_price_paise);
@@ -282,6 +296,8 @@ export class DiscoveryService {
         activeListingCount: s.activeListingCount,
         totalAvailableUnits: s.totalAvailableUnits,
         startingFromTotalPaise: startingTotals.totalPayablePaise,
+        startingPlatformFeePaise: startingTotals.platformFeePaise,
+        startingPlatformFeeTaxPaise: startingTotals.platformFeeTaxPaise,
         maxDiscountPercent: s.maxDiscountPercent,
         nextPickupStart: s.nextPickupStart.toISOString(),
         nextPickupEnd: s.nextPickupEnd.toISOString(),
@@ -394,9 +410,17 @@ export class DiscoveryService {
         params.push(JSON.stringify(allergen));
       }
     }
+    if (query.pickupEndBy21Ist) {
+      where.push("TIME(DATE_ADD(fl.pickup_end, INTERVAL 330 MINUTE)) <= '21:00:00'");
+    }
     if (query.maxPricePaise !== undefined) {
       where.push('fl.discounted_price_paise <= ?');
       params.push(query.maxPricePaise);
+    }
+
+    if (query.pickupWithinHours !== undefined) {
+      where.push('fl.pickup_start <= DATE_ADD(NOW(3), INTERVAL ? MINUTE)');
+      params.push(Math.round(query.pickupWithinHours * 60));
     }
 
     const [listingRows, otherLocations, reviews] = await Promise.all([
@@ -487,6 +511,8 @@ export class DiscoveryService {
             Number(r.original_price_paise),
             discountedPaise,
           ),
+          estimatedPlatformFeePaise: totals.platformFeePaise,
+          estimatedPlatformFeeTaxPaise: totals.platformFeeTaxPaise,
           estimatedTotalPayablePaise: totals.totalPayablePaise,
           availableQty: Number(r.available_qty),
           soldTonightCount: Number(r.reserved_qty ?? 0) + Number(r.collected_qty ?? 0),
@@ -496,7 +522,7 @@ export class DiscoveryService {
           allergens: parseJsonArray(r.allergens_json),
           dietaryTags: parseJsonArray(r.dietary_tags_json),
         };
-      }),
+      }).filter(item => query.maxTotalPaise === undefined || item.estimatedTotalPayablePaise <= query.maxTotalPaise),
       reviews: reviews.map((rv) => ({
         id: String(rv.id),
         rating: Number(rv.rating),
@@ -573,6 +599,9 @@ export class DiscoveryService {
         where.push('NOT JSON_CONTAINS(fl.allergens_json, ?)');
         params.push(JSON.stringify(allergen));
       }
+    }
+    if (query.pickupEndBy21Ist) {
+      where.push("TIME(DATE_ADD(fl.pickup_end, INTERVAL 330 MINUTE)) <= '21:00:00'");
     }
     if (query.maxPricePaise !== undefined) {
       where.push('fl.discounted_price_paise <= ?');
@@ -875,12 +904,11 @@ export class DiscoveryService {
       throw Errors.notFound('LOCATION_NOT_FOUND', 'Store counter location not found');
     }
 
-    await this.db.execute(
+    await insertOnce('user_favorites', 'uq_user_favorite_loc', rowId => this.db.execute(
       `INSERT INTO user_favorites (id, user_id, location_id)
-       VALUES (?, ?, ?)
-       ON DUPLICATE KEY UPDATE location_id = VALUES(location_id)`,
-      [crypto.randomUUID(), userId, locationId],
-    );
+       VALUES (?, ?, ?)`,
+      [rowId, userId, locationId],
+    ));
 
     return { locationId, favorited: true };
   }

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import {
   Clock,
   Leaf,
@@ -11,6 +11,7 @@ import {
   calculateOrderTotals,
   DEFAULT_RESERVATION_FEE_CONFIG,
   formatInr,
+  includedFees,
 } from '@dezzlr/shared';
 import { ToastProvider } from '@dezzlr/shared-ui';
 import {
@@ -24,23 +25,50 @@ import {
 } from 'react-router-dom';
 import { AuthCartProvider, useAuthCart } from './context/AuthCartContext';
 import { t } from './lib/translations';
-import { AccountDeletePage } from './pages/AccountDeletePage';
-import { AccountLocationPage } from './pages/AccountLocationPage';
-import { AccountProfilePage } from './pages/AccountProfilePage';
-import { AccountSecurityPage } from './pages/AccountSecurityPage';
-import { AuthPage } from './pages/AuthPage';
-import { CheckoutPage } from './pages/CheckoutPage';
 import { DiscoverPage } from './pages/DiscoverPage';
-import { ImpactPage } from './pages/ImpactPage';
-import { InboxSupportPage } from './pages/InboxSupportPage';
-import {
-  PrivacyPolicyPage,
-  RefundPolicyPage,
-  TermsConditionsPage,
-} from './pages/LegalPages';
-import { OrdersPage } from './pages/OrdersPage';
-import { ProductDetailPage } from './pages/ProductDetailPage';
-import { StoreDetailPage } from './pages/StoreDetailPage';
+
+const AccountDeletePage = lazy(() =>
+  import('./pages/AccountDeletePage').then(m => ({ default: m.AccountDeletePage })),
+);
+const AccountLocationPage = lazy(() =>
+  import('./pages/AccountLocationPage').then(m => ({ default: m.AccountLocationPage })),
+);
+const AccountProfilePage = lazy(() =>
+  import('./pages/AccountProfilePage').then(m => ({ default: m.AccountProfilePage })),
+);
+const AccountSecurityPage = lazy(() =>
+  import('./pages/AccountSecurityPage').then(m => ({ default: m.AccountSecurityPage })),
+);
+const AuthPage = lazy(() =>
+  import('./pages/AuthPage').then(m => ({ default: m.AuthPage })),
+);
+const CheckoutPage = lazy(() =>
+  import('./pages/CheckoutPage').then(m => ({ default: m.CheckoutPage })),
+);
+const ImpactPage = lazy(() =>
+  import('./pages/ImpactPage').then(m => ({ default: m.ImpactPage })),
+);
+const InboxSupportPage = lazy(() =>
+  import('./pages/InboxSupportPage').then(m => ({ default: m.InboxSupportPage })),
+);
+const OrdersPage = lazy(() =>
+  import('./pages/OrdersPage').then(m => ({ default: m.OrdersPage })),
+);
+const ProductDetailPage = lazy(() =>
+  import('./pages/ProductDetailPage').then(m => ({ default: m.ProductDetailPage })),
+);
+const StoreDetailPage = lazy(() =>
+  import('./pages/StoreDetailPage').then(m => ({ default: m.StoreDetailPage })),
+);
+const PrivacyPolicyPage = lazy(() =>
+  import('./pages/LegalPages').then(m => ({ default: m.PrivacyPolicyPage })),
+);
+const RefundPolicyPage = lazy(() =>
+  import('./pages/LegalPages').then(m => ({ default: m.RefundPolicyPage })),
+);
+const TermsConditionsPage = lazy(() =>
+  import('./pages/LegalPages').then(m => ({ default: m.TermsConditionsPage })),
+);
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -52,7 +80,7 @@ function ScrollToTop() {
 
 function FloatingBasketBar() {
   const location = useLocation();
-  const { cart, publicConfig } = useAuthCart();
+  const { cart, publicConfig, locale } = useAuthCart();
 
   if (
     !cart ||
@@ -70,7 +98,7 @@ function FloatingBasketBar() {
   );
   const totals = calculateOrderTotals(
     foodSubtotal,
-    publicConfig?.feeRule ?? DEFAULT_RESERVATION_FEE_CONFIG,
+    cart.feeRule ?? publicConfig?.feeRule ?? DEFAULT_RESERVATION_FEE_CONFIG,
   );
 
   return (
@@ -81,14 +109,17 @@ function FloatingBasketBar() {
       >
         <div className="min-w-0">
           <div className="text-xs font-extrabold">
-            {totalQty} item{totalQty === 1 ? '' : 's'} · {formatInr(totals.totalPayablePaise)}
+            {totalQty} {locale === 'hi' ? 'आइटम' : totalQty === 1 ? 'item' : 'items'} · {formatInr(totals.totalPayablePaise)}
+          </div>
+          <div className="text-xs">
+            {includedFees(locale, totals.platformFeePaise, totals.platformFeeTaxPaise)}
           </div>
           <div className="truncate text-[11px] text-emerald-100">
             {cart.businessName} · {cart.locationName}
           </div>
         </div>
         <span className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#F3C64F] px-3.5 py-2 text-xs font-extrabold text-[#18221D]">
-          <ShoppingBag className="h-3.5 w-3.5" /> Checkout
+          <ShoppingBag className="h-3.5 w-3.5" /> {locale === 'hi' ? 'चेकआउट' : 'Checkout'}
         </span>
       </Link>
     </div>
@@ -254,25 +285,27 @@ function Shell() {
             Restoring your Dezzlr session...
           </div>
         ) : (
-          <Routes>
-            <Route path="/" element={<DiscoverPage />} />
-            <Route path="/stores/:locationId" element={<StoreDetailPage />} />
-            <Route path="/listings/:id" element={<ProductDetailPage />} />
-            <Route path="/checkout" element={<CheckoutPage />} />
-            <Route path="/orders" element={<OrdersPage />} />
-            <Route path="/impact" element={<ImpactPage />} />
-            <Route path="/help" element={<InboxSupportPage />} />
-            <Route path="/inbox" element={<InboxSupportPage />} />
-            <Route path="/account" element={<AuthPage />} />
-            <Route path="/account/profile" element={<AccountProfilePage />} />
-            <Route path="/account/security" element={<AccountSecurityPage />} />
-            <Route path="/account/location" element={<AccountLocationPage />} />
-            <Route path="/account/delete" element={<AccountDeletePage />} />
-            <Route path="/legal/privacy" element={<PrivacyPolicyPage />} />
-            <Route path="/legal/terms" element={<TermsConditionsPage />} />
-            <Route path="/legal/refunds" element={<RefundPolicyPage />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
+          <Suspense fallback={<div role="status" className="p-6">{locale === 'hi' ? 'लोड हो रहा है…' : 'Loading…'}</div>}>
+            <Routes>
+              <Route path="/" element={<DiscoverPage />} />
+              <Route path="/stores/:locationId" element={<StoreDetailPage />} />
+              <Route path="/listings/:id" element={<ProductDetailPage />} />
+              <Route path="/checkout" element={<CheckoutPage />} />
+              <Route path="/orders" element={<OrdersPage />} />
+              <Route path="/impact" element={<ImpactPage />} />
+              <Route path="/help" element={<InboxSupportPage />} />
+              <Route path="/inbox" element={<InboxSupportPage />} />
+              <Route path="/account" element={<AuthPage />} />
+              <Route path="/account/profile" element={<AccountProfilePage />} />
+              <Route path="/account/security" element={<AccountSecurityPage />} />
+              <Route path="/account/location" element={<AccountLocationPage />} />
+              <Route path="/account/delete" element={<AccountDeletePage />} />
+              <Route path="/legal/privacy" element={<PrivacyPolicyPage />} />
+              <Route path="/legal/terms" element={<TermsConditionsPage />} />
+              <Route path="/legal/refunds" element={<RefundPolicyPage />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </Suspense>
         )}
       </main>
 

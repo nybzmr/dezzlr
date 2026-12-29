@@ -1,7 +1,7 @@
 import { SupportedLocale } from '@dezzlr/shared';
 import { t, TranslationKey } from '../lib/translations';
 
-export interface OrderStatusMeta {
+interface OrderStatusMeta {
   status: string;
   label: string;
   badgeClass: string;
@@ -17,7 +17,6 @@ const STATUS_STYLE_MAP: Record<string, string> = {
   CANCELLED: 'bg-stone-200 text-stone-700',
   MERCHANT_CANCELLED: 'bg-red-100 text-red-800',
   FOOD_SAFETY_BLOCKED: 'bg-red-100 text-red-800',
-  NO_SHOW: 'bg-orange-100 text-orange-900',
   NO_SHOW_FORFEITED: 'bg-rose-100 text-rose-900',
   REFUND_REQUIRED: 'bg-sky-100 text-sky-900',
   REFUNDED: 'bg-sky-100 text-sky-900',
@@ -33,7 +32,6 @@ const KNOWN_STATUS_KEYS = new Set<string>([
   'CANCELLED',
   'MERCHANT_CANCELLED',
   'FOOD_SAFETY_BLOCKED',
-  'NO_SHOW',
   'NO_SHOW_FORFEITED',
   'REFUND_REQUIRED',
   'REFUNDED',

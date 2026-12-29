@@ -24,16 +24,14 @@ export function resolveEmailProvider(
     disabled: DisabledEmailProvider;
   },
 ): EmailProvider {
-  if (config.EMAIL_PROVIDER === 'disabled') return providers.disabled;
-  if (config.EMAIL_PROVIDER === 'resend') return providers.resend;
-  if (config.EMAIL_PROVIDER === 'smtp') return providers.smtp;
-  if (config.EMAIL_PROVIDER === 'console') return providers.console;
+  return providers[effectiveEmailProvider(config)];
+}
 
-  // auto mode: prefer configured live email providers, fallback to console in non-prod
-  if (config.RESEND_API_KEY) return providers.resend;
-  if (config.SMTP_HOST && config.SMTP_USER && config.SMTP_PASS) return providers.smtp;
-  if (config.NODE_ENV !== 'production') return providers.console;
-  return providers.disabled;
+export function effectiveEmailProvider(config: AppConfig) {
+  if (config.EMAIL_PROVIDER !== 'auto') return config.EMAIL_PROVIDER;
+  if (config.RESEND_API_KEY) return 'resend';
+  if (config.SMTP_HOST && config.SMTP_USER && config.SMTP_PASS) return 'smtp';
+  return config.NODE_ENV === 'production' ? 'disabled' : 'console';
 }
 
 @Module({

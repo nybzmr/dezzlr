@@ -2,7 +2,7 @@ import { Clock } from 'lucide-react';
 import { formatIstDate, formatIstTime, SupportedLocale } from '@dezzlr/shared';
 import { t } from '../lib/translations';
 
-export function formatSlotWindow(
+function formatSlotWindow(
   startIso?: string | null,
   endIso?: string | null,
   locale: SupportedLocale = 'en',

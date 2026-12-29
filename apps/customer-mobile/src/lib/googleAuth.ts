@@ -2,23 +2,6 @@ import * as Linking from 'expo-linking';
 import * as WebBrowser from 'expo-web-browser';
 import { PublicConfigResponse } from './api';
 
-export function buildSimulatedMobileGoogleToken(
-  email: string,
-  fullName?: string,
-): string {
-  const json = JSON.stringify({
-    email: email.trim(),
-    ...(fullName?.trim() ? { fullName: fullName.trim() } : {}),
-  });
-  const bytes = new TextEncoder().encode(json);
-  let bin = '';
-  bytes.forEach((b) => {
-    bin += String.fromCharCode(b);
-  });
-  const encoded = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  return `dev-google:${encoded}`;
-}
-
 export async function promptLiveMobileGoogleIdToken(
   googleAuth: NonNullable<PublicConfigResponse['googleAuth']>,
 ): Promise<{ status: 'success'; idToken: string } | { status: 'cancelled' } | { status: 'error'; message: string }> {

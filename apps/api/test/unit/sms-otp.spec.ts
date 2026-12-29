@@ -6,6 +6,7 @@ import { sha256Hex, verifyPhoneOtpHash } from '../../src/common/crypto';
 import { getAppConfig } from '../../src/config/env';
 import { DatabaseService } from '../../src/database/database.service';
 import { AuditService } from '../../src/modules/audit/audit.service';
+import { ObservabilityService } from '../../src/modules/observability/observability.service';
 import { AuthService } from '../../src/modules/auth/auth.service';
 
 describe('SMS Provider & OTP Hardening Unit Tests', () => {
@@ -68,6 +69,8 @@ describe('SMS Provider & OTP Hardening Unit Tests', () => {
     const execute = jest.fn().mockResolvedValue({ affectedRows: 1 });
     const db = { query, execute } as unknown as DatabaseService;
     const audit = { record: jest.fn() } as unknown as AuditService;
+    const obs = new ObservabilityService();
+    const log = jest.spyOn(obs, 'log').mockImplementation(() => {});
     const smsProvider: SmsProvider = {
       sendOtp: jest.fn().mockRejectedValue(new Error('MSG91 timeout')),
     };
@@ -77,6 +80,7 @@ describe('SMS Provider & OTP Hardening Unit Tests', () => {
       { ...baseConfig, NODE_ENV: 'development' },
       audit,
       smsProvider,
+      obs,
     );
 
     let thrown: unknown;
@@ -89,6 +93,8 @@ describe('SMS Provider & OTP Hardening Unit Tests', () => {
     expect(thrown).toBeInstanceOf(HttpException);
     expect((thrown as HttpException).getStatus()).toBe(HttpStatus.BAD_GATEWAY);
     expect(execute).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith('error', 'sms_otp_delivery_failed');
+    expect(JSON.stringify(log.mock.calls)).not.toContain('MSG91 timeout');
   });
 
   test('AuthService.requestPhoneOtp enforces 30s cooldown, 3/hour, and 8/day limits', async () => {
@@ -140,7 +146,7 @@ describe('SMS Provider & OTP Hardening Unit Tests', () => {
         SMS_AUTH_KEY: 'test-msg91-key',
         SMS_TEMPLATE_ID: 'tmpl-123',
         SMS_SENDER_ID: 'DEZZLR',
-      });
+      }, { execute: jest.fn().mockResolvedValue({ affectedRows: 1 }) } as unknown as DatabaseService);
 
       fetchMock.mockResolvedValueOnce({
         ok: true,
@@ -171,6 +177,9 @@ describe('SMS Provider & OTP Hardening Unit Tests', () => {
         /Invalid template id/,
       );
 
+      fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+      await expect(provider.sendOtp('+919876543210', '654321')).rejects.toThrow(/acceptance/);
+
       fetchMock.mockResolvedValueOnce({
         ok: false,
         status: 401,
@@ -189,4 +198,26 @@ describe('SMS Provider & OTP Hardening Unit Tests', () => {
     const prodProvider = new ConsoleSmsProvider({ ...baseConfig, NODE_ENV: 'production' });
     await expect(prodProvider.sendOtp('+919876543210', '123456')).rejects.toThrow(/production/);
   });
+});
+
+it('does not wait for an alert receiver or send to an insecure destination', async () => {
+  const transport = jest.spyOn(globalThis, 'fetch').mockImplementation(async target =>
+    String(target).includes('alerts.example.invalid') ? new Promise<Response>(() => {})
+      : Response.json({ type: 'success' }));
+  try {
+    for (const url of [undefined, 'http://alerts.example.invalid', 'https://alerts.example.invalid']) {
+      const settings = { ...getAppConfig(true), SMS_AUTH_KEY: 'fixture', SMS_TEMPLATE_ID: 'fixture',
+        SMS_SENDER_ID: 'fixture', SMS_ALERT_WEBHOOK_URL: url };
+      const provider = new Msg91Provider(settings, {
+        execute: jest.fn().mockResolvedValue({ affectedRows: 1, insertId: 150 }),
+      } as unknown as DatabaseService);
+      await provider.sendOtp('+919000000000', '000000');
+    }
+    const hooks = transport.mock.calls.filter(([target]) => String(target).includes('alerts.example.invalid'));
+    expect(hooks).toHaveLength(1);
+    expect(String(hooks[0]![0])).toMatch(/^https:/);
+    expect(hooks[0]![1]).toMatchObject({ method: 'POST', redirect: 'error', signal: expect.anything() });
+  } finally {
+    transport.mockRestore();
+  }
 });

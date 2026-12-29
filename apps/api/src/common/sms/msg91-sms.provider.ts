@@ -1,15 +1,12 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { AppConfig } from '../../config/env';
-import { APP_CONFIG } from '../../database/database.service';
+import { Errors } from '../errors';
+import { APP_CONFIG, DatabaseService } from '../../database/database.service';
 import { ObservabilityService } from '../../modules/observability/observability.service';
+import { smsDay, smsUsage, SMS_LIMIT, SMS_WARNING } from './daily-usage';
 import { SmsProvider } from './sms-provider.interface';
 
 const MSG91_FLOW_URL = 'https://control.msg91.com/api/v5/flow';
-
-function maskPhone(phoneE164: string): string {
-  if (phoneE164.length <= 4) return '****';
-  return `${phoneE164.slice(0, 3)}******${phoneE164.slice(-4)}`;
-}
 
 /**
  * MSG91 Flow / OTP HTTP API provider.
@@ -17,8 +14,11 @@ function maskPhone(phoneE164: string): string {
  */
 @Injectable()
 export class Msg91Provider implements SmsProvider {
+  private readonly inFlight = new Set<string>();
+
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(DatabaseService) private readonly db: DatabaseService,
     @Optional() @Inject(ObservabilityService) private readonly obs?: ObservabilityService,
   ) {}
 
@@ -33,8 +33,64 @@ export class Msg91Provider implements SmsProvider {
     }
 
     const mobiles = phoneE164.replace(/^\+/, '');
+    if (this.inFlight.has(mobiles)) {
+      throw Errors.tooManyRequests('SMS_IN_PROGRESS', 'An SMS request is already in progress');
+    }
+    this.inFlight.add(mobiles);
+    try {
+      // Commit before the network call. A timeout can still be billable.
+      const day = smsDay();
+      await this.db.execute('INSERT IGNORE INTO sms_daily_usage (ist_day) VALUES (?)', [day]);
+      // LAST_INSERT_ID(expr) returns this increment in the UPDATE result packet.
+      // Only one caller can own each threshold, even across concurrent API processes.
+      const result = await this.db.execute(
+        'UPDATE sms_daily_usage SET requests = LAST_INSERT_ID(requests + 1) WHERE ist_day = ? AND requests < ?',
+        [day, SMS_LIMIT],
+      );
+      if (result.affectedRows !== 1) {
+        this.obs?.inc('dezzlr_sms_limit_reached_total');
+        throw Errors.tooManyRequests('SMS_DAILY_LIMIT', 'SMS requests resume at midnight IST');
+      }
+      this.obs?.inc('dezzlr_sms_dispatch_total');
+      if (result.insertId === SMS_WARNING || result.insertId === SMS_LIMIT) {
+        void this.notifyUsage(day, result.insertId);
+      }
+      await this.dispatch(mobiles, code, authKey, templateId, senderId);
+      this.obs?.inc('dezzlr_sms_accepted_total');
+    } finally {
+      this.inFlight.delete(mobiles);
+    }
+  }
+
+  private async notifyUsage(day: string, requests: number) {
+    const destination = this.config.SMS_ALERT_WEBHOOK_URL;
+    if (!destination) return;
+    try {
+      const url = new URL(destination);
+      if (url.protocol !== 'https:') throw new Error('HTTPS required');
+      const response = await fetch(url.href, {
+        method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(5_000),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event: 'sms_daily_usage', ...smsUsage(day, requests) }),
+      });
+      await response.body?.cancel();
+      if (!response.ok) throw new Error('Alert was not accepted');
+      this.obs?.inc('dezzlr_sms_alert_sent_total');
+    } catch {
+      // No retries. A timeout can follow a successful delivery.
+      this.obs?.inc('dezzlr_sms_alert_failed_total');
+      this.obs?.log('warn', 'sms_alert_webhook_failed');
+    }
+  }
+
+  private async dispatch(
+    mobiles: string, code: string, authKey: string, templateId: string, senderId: string,
+  ): Promise<void> {
     const res = await fetch(MSG91_FLOW_URL, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         accept: 'application/json',
         'content-type': 'application/json',
@@ -57,19 +113,13 @@ export class Msg91Provider implements SmsProvider {
     });
 
     if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      throw new Error(`MSG91 API HTTP ${res.status}: ${body.slice(0, 200)}`);
+      throw new Error(`MSG91 API HTTP ${res.status}`);
     }
 
-    const payload = (await res.json().catch(() => null)) as
-      | { type?: string; message?: string }
-      | null;
-    if (payload && payload.type && payload.type !== 'success') {
-      throw new Error(`MSG91 API rejected request: ${payload.message ?? payload.type}`);
+    const payload = await res.json().catch(() => null);
+    if (payload?.type !== 'success') {
+      if (payload?.message === 'Invalid template id') throw new Error('Invalid template id');
+      throw new Error('MSG91 did not confirm request acceptance');
     }
-
-    this.obs?.log('info', 'sms_otp_msg91_sent', {
-      phone: maskPhone(phoneE164),
-    });
   }
 }

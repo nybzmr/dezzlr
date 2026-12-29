@@ -178,7 +178,7 @@ export function AdminModerationView({
                       >
                         Block
                       </button>
-                    ) : (
+                    ) : l.safetyBlocked ? <span>Recalled</span> : (
                       <button
                         type="button"
                         onClick={() => {
@@ -260,7 +260,7 @@ export function AdminModerationView({
                           >
                             Block
                           </button>
-                        ) : (
+                        ) : l.safetyBlocked ? <span>Recalled</span> : (
                           <button
                             type="button"
                             onClick={() => {
@@ -289,7 +289,7 @@ export function AdminModerationView({
         }
         message={
           target?.action === 'BLOCK'
-            ? `"${target.title}" will be hidden immediately from customers.`
+            ? `"${target.title}" will be permanently blocked for safety. All uncollected orders for this listing will be cancelled and all charges refunded.`
             : `Restore "${target?.title ?? ''}" after resolving moderation concerns.`
         }
         inputLabel="Moderation Reason"
@@ -1073,6 +1073,16 @@ export function AdminUsersView({
     });
   }, [users, search, roleFilter]);
 
+  const inviteButton = (user: {id:string;role:string;pilotInvited:boolean}) =>
+    user.role==='CUSTOMER' && <button type="button" className="mr-2 font-bold text-emerald-800" disabled={busy}
+      onClick={async()=>{
+        setBusy(true);
+        try {
+          await apiFetch('/admin/users/'+user.id+'/status',{method:'PATCH',body:JSON.stringify({pilotInvited:!user.pilotInvited})});
+          await onReload();
+        } catch(e) { onError(e instanceof ApiError ? e.message : 'Invitation change failed'); }
+        finally { setBusy(false); }
+      }}>{user.pilotInvited?'Revoke pilot access':'Allow pilot orders'}</button>;
   const submitStatus = async () => {
     if (!confirmTarget || busy) return;
     setBusy(true);
@@ -1186,6 +1196,7 @@ export function AdminUsersView({
                       {u.phoneVerified && <span className="font-bold text-[#0B5D3B]">✓</span>}
                     </span>
                   </div>
+                  {inviteButton(u)}
                   {u.role !== 'ADMIN' && (
                     <button
                       type="button"
@@ -1235,7 +1246,8 @@ export function AdminUsersView({
                         {formatSentenceCase(u.status)}
                       </td>
                       <td className="py-3">
-                        {u.role !== 'ADMIN' && (
+                        {inviteButton(u)}
+                  {u.role !== 'ADMIN' && (
                           <button
                             type="button"
                             onClick={() => {

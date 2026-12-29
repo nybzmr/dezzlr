@@ -1,3 +1,4 @@
+import { TaskPage } from '@dezzlr/shared-ui';
 import { useEffect, useState } from 'react';
 import {
   AlertCircle,
@@ -8,7 +9,6 @@ import {
   ShieldCheck,
   ShoppingBag,
   Trash2,
-  X,
 } from 'lucide-react';
 import {
   calculateOrderTotals,
@@ -16,6 +16,8 @@ import {
   formatInr,
   formatIstDate,
   formatIstTimeRange,
+  formatIstWindow,
+  OrderTotalsBreakdown,
 } from '@dezzlr/shared';
 import {
   AsyncButton,
@@ -25,6 +27,7 @@ import {
 } from '@dezzlr/shared-ui';
 import { Link, useNavigate } from 'react-router-dom';
 import { PhoneVerificationGate } from '../components/PhoneVerificationGate';
+import { t } from '../lib/translations';
 import { PolicyNotice } from '../components/PolicyNotice';
 import { PricingBreakdown } from '../components/PricingBreakdown';
 import { useAuthCart } from '../context/AuthCartContext';
@@ -57,13 +60,18 @@ export function CheckoutPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [phoneGateOpen, reserving]);
 
-  const feeRule = publicConfig?.feeRule ?? DEFAULT_RESERVATION_FEE_CONFIG;
+  const hi = locale === 'hi';
+  const feeRule = cart?.feeRule ?? publicConfig?.feeRule ?? DEFAULT_RESERVATION_FEE_CONFIG;
   const foodSubtotalPaise =
     cart?.items.reduce((sum, i) => sum + i.unitDiscountedPaise * i.quantity, 0) ?? 0;
   const totals = calculateOrderTotals(foodSubtotalPaise, feeRule);
 
+  const start = Math.max(...(cart?.items.map(i => Date.parse(i.pickupStart)) ?? []));
+  const end = Math.min(...(cart?.items.map(i => Date.parse(i.pickupEnd)) ?? []));
+  const incompatible = !(start < end);
+
   const handleConfirmCheckout = async () => {
-    if (!cart || cart.items.length === 0 || reserving) return;
+    if (!cart || cart.items.length === 0 || incompatible || reserving) return;
     if (!session) {
       navigate('/account?redirect=/checkout');
       return;
@@ -72,7 +80,11 @@ export function CheckoutPage() {
     setReserving(true);
     setError('');
     try {
-      const order = await apiFetch<{ id: string }>('/reservations', {
+      const order = await apiFetch<OrderTotalsBreakdown & {
+        id: string;
+        pickupSlotStart: string;
+        pickupSlotEnd: string;
+      }>('/reservations', {
         method: 'POST',
         body: JSON.stringify({
           locationId: cart.locationId,
@@ -84,8 +96,13 @@ export function CheckoutPage() {
       });
       setPhoneGateOpen(false);
       clearCart();
-      toast.success('Order reserved — opening payment step.');
-      navigate(`/orders?highlight=${order.id}&autopay=1`);
+      const matches = order.foodSubtotalPaise === totals.foodSubtotalPaise &&
+        order.platformFeePaise === totals.platformFeePaise &&
+        order.platformFeeTaxPaise === totals.platformFeeTaxPaise &&
+        order.totalPayablePaise === totals.totalPayablePaise &&
+        Date.parse(order.pickupSlotStart) === start && Date.parse(order.pickupSlotEnd) === end;
+      if (matches) toast.success(hi ? 'ऑर्डर आरक्षित है। भुगतान शुरू हो रहा है।' : 'Reserved. Opening payment.');
+      navigate(`/orders?highlight=${order.id}&${matches ? 'autopay=1' : 'review=1'}`);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'PHONE_NOT_VERIFIED') {
         setPhoneGateOpen(true);
@@ -107,18 +124,35 @@ export function CheckoutPage() {
       <div className="mx-4 mt-4 rounded-3xl border border-dashed border-[#D8D0C2] bg-white p-10 text-center md:mx-0 md:mt-0">
         <ShoppingBag className="mx-auto h-10 w-10 text-stone-400" />
         <h1 className="mt-3 text-lg font-extrabold text-[#18221D]">
-          Your basket is empty
+          {hi ? 'आपकी टोकरी खाली है' : 'Your basket is empty'}
         </h1>
         <p className="mt-1 text-xs text-stone-500">
-          Browse nearby bakeries and shops to select items for today’s pickup slots.
+          {hi ? 'आसपास की दुकानों से पिकअप के लिए सामान चुनें।' : 'Browse nearby shops and choose items for pickup.'}
         </p>
         <Link
           to="/"
           className="mt-5 inline-flex items-center gap-1.5 rounded-full bg-[#0B5D3B] px-5 py-2.5 text-xs font-bold text-white"
         >
-          Discover Stores
+          {hi ? 'दुकानें देखें' : 'Discover Stores'}
         </Link>
       </div>
+    );
+  }
+
+  if (phoneGateOpen) {
+    return (
+      <TaskPage>
+        <PhoneVerificationGate
+          initialPhone={session?.user.phone}
+          locale={locale}
+          onCancel={() => setPhoneGateOpen(false)}
+          onVerified={async () => {
+            await refreshProfile();
+            setPhoneGateOpen(false);
+            await handleConfirmCheckout();
+          }}
+        />
+      </TaskPage>
     );
   }
 
@@ -129,7 +163,7 @@ export function CheckoutPage() {
           to={`/stores/${cart.locationId}`}
           className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0B5D3B] hover:underline"
         >
-          <ArrowLeft className="h-3.5 w-3.5 shrink-0" /> Add more from {cart.businessName}
+          <ArrowLeft className="h-3.5 w-3.5 shrink-0" /> {hi ? `${cart.businessName} से और जोड़ें` : `Add more from ${cart.businessName}`}
         </Link>
         <button
           type="button"
@@ -137,23 +171,33 @@ export function CheckoutPage() {
           onClick={() => setConfirmClearOpen(true)}
           className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-semibold text-stone-500 hover:bg-stone-100 hover:text-red-700 disabled:opacity-50"
         >
-          <Trash2 className="h-3.5 w-3.5" /> Clear basket
+          <Trash2 className="h-3.5 w-3.5" /> {hi ? 'टोकरी खाली करें' : 'Clear basket'}
         </button>
       </div>
 
       <div>
         <h1 className="text-2xl font-extrabold tracking-tight text-[#18221D]">
-          Final Checkout
+          {hi ? 'चेकआउट' : 'Final Checkout'}
         </h1>
         <p className="text-xs text-stone-600">
-          Review your pickup items and complete price breakdown before payment.
+          {hi ? 'भुगतान से पहले आइटम और सभी शुल्क देखें।' : 'Review your pickup items and complete price breakdown before payment.'}
         </p>
       </div>
 
+      {incompatible && (
+        <p role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
+          {hi ? 'पिकअप का समय अलग है। एक ही समय पर मिलने वाले आइटम रखें।'
+            : 'Pickup times do not overlap. Remove an item or choose another batch from this shop.'}
+        </p>
+      )}
+
       {error && (
-        <div className="flex items-start gap-2 rounded-2xl border border-red-200 bg-red-50 p-3.5 text-xs font-semibold text-red-900">
+        <div role="alert" className="flex flex-wrap items-start gap-2 rounded-2xl border border-red-200 bg-red-50 p-3.5 text-xs font-semibold text-red-900">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>{error}</span>
+          <Link to="/orders" className="font-bold underline">
+            {hi ? 'फिर से कोशिश करने से पहले ऑर्डर देखें' : 'Check existing orders before retrying'}
+          </Link>
         </div>
       )}
 
@@ -163,7 +207,7 @@ export function CheckoutPage() {
           <div className="rounded-3xl border border-[#E6DFD1] bg-white p-4 sm:p-5">
             <div className="border-b border-[#EFEAE0] pb-3">
               <div className="text-[11px] font-bold uppercase tracking-wide text-[#0B5D3B]">
-                Pickup Store
+                {hi ? 'पिकअप की दुकान' : 'Pickup Store'}
               </div>
               <div className="text-base font-extrabold text-[#18221D]">
                 {cart.businessName} · {cart.locationName}
@@ -204,7 +248,7 @@ export function CheckoutPage() {
                         <button
                           type="button"
                           disabled={reserving}
-                          aria-label={`Remove one ${item.title}`}
+                          aria-label={hi ? `${item.title} की मात्रा घटाएँ` : `Remove one ${item.title}`}
                           onClick={() =>
                             updateCartQty(item.listingId, item.quantity - 1)
                           }
@@ -218,7 +262,7 @@ export function CheckoutPage() {
                         <button
                           type="button"
                           disabled={reserving || item.quantity >= maxQty}
-                          aria-label={`Add one ${item.title}`}
+                          aria-label={hi ? `${item.title} की मात्रा बढ़ाएँ` : `Add one ${item.title}`}
                           onClick={() =>
                             updateCartQty(item.listingId, item.quantity + 1)
                           }
@@ -239,20 +283,25 @@ export function CheckoutPage() {
           </div>
 
           <CollapsibleSection
-            title="Cancellation, No-Show & Fee Policy"
+            title={hi ? 'रद्द करने, पिकअप छूटने और शुल्क की नीति' : 'Cancellation, No-Show & Fee Policy'}
             defaultOpen={false}
           >
             <PolicyNotice locale={locale} publicConfig={publicConfig} />
           </CollapsibleSection>
         </div>
 
-        {/* Itemized Final Checkout Summary */}
+        {/* Itemized checkout summary */}
         <div className="space-y-4 lg:col-span-5">
           <div className="space-y-4 rounded-3xl border border-[#E6DFD1] bg-white p-4 sm:p-5">
             <h2 className="text-base font-extrabold text-[#18221D]">
-              Payment Summary
+              {hi ? 'भुगतान का विवरण' : 'Payment Summary'}
             </h2>
 
+            {!incompatible && (
+              <p className="text-sm font-semibold text-[#0B5D3B]">
+                {hi ? 'पिकअप' : 'Pickup'} · {formatIstWindow(new Date(start), new Date(end))}
+              </p>
+            )}
             <PricingBreakdown
               foodSubtotalPaise={totals.foodSubtotalPaise}
               platformFeePaise={totals.platformFeePaise}
@@ -263,74 +312,33 @@ export function CheckoutPage() {
 
             {!session && (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
-                Sign in or create an account to confirm this reservation and receive your pickup QR code.
+                {hi ? 'आरक्षण और पिकअप क्यूआर कोड के लिए साइन इन करें या खाता बनाएँ।' : 'Sign in or create an account to confirm this reservation and receive your pickup QR code.'}
               </div>
             )}
-
+            <p className="text-sm font-bold text-stone-900">{t(locale, 'policyLine1')}</p>
             <AsyncButton
               type="button"
               busy={reserving}
-              busyLabel="Creating reservation..."
+              disabled={incompatible}
+              busyLabel={hi ? 'आरक्षित कर रहे हैं…' : 'Creating reservation…'}
               icon={<ShieldCheck className="h-4 w-4" />}
               onClick={() => void handleConfirmCheckout()}
               className="w-full rounded-2xl bg-[#0B5D3B] py-3.5 text-sm font-extrabold text-white shadow-sm hover:bg-[#08452B]"
             >
               {!session
-                ? 'Sign in to Checkout'
-                : `Confirm & Pay ${formatInr(totals.totalPayablePaise)}`}
+                ? (hi ? 'चेकआउट के लिए साइन इन करें' : 'Sign in to Checkout')
+                : `${hi ? 'पुष्टि करें और भुगतान करें' : 'Confirm & Pay'} ${formatInr(totals.totalPayablePaise)}`}
             </AsyncButton>
           </div>
         </div>
       </div>
 
-      {/* Modal Phone Verification Gate */}
-      {phoneGateOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 sm:items-center sm:p-4"
-          role="dialog"
-          aria-modal="true"
-          onClick={() => {
-            if (!reserving) setPhoneGateOpen(false);
-          }}
-        >
-          <div
-            className="w-full max-w-md rounded-t-3xl bg-white p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-2xl sm:rounded-3xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-extrabold text-[#18221D]">
-                Verify Mobile to Complete Order
-              </h2>
-              <button
-                type="button"
-                disabled={reserving}
-                onClick={() => setPhoneGateOpen(false)}
-                aria-label="Close modal"
-                className="rounded-full p-1 text-stone-400 hover:bg-stone-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <PhoneVerificationGate
-              initialPhone={session?.user.phone}
-              locale={locale}
-              onCancel={() => setPhoneGateOpen(false)}
-              onVerified={async () => {
-                await refreshProfile();
-                setPhoneGateOpen(false);
-                await handleConfirmCheckout();
-              }}
-            />
-          </div>
-        </div>
-      )}
-
       <ConfirmDialog
         open={confirmClearOpen}
-        title="Clear your basket?"
-        message={`Remove all items from ${cart.businessName} before checking out?`}
-        confirmLabel="Clear Basket"
-        cancelLabel="Keep Items"
+        title={hi ? 'टोकरी खाली करें?' : 'Clear your basket?'}
+        message={hi ? `${cart.businessName} का सारा सामान टोकरी से हटाएँ?` : `Remove all items from ${cart.businessName} before checking out?`}
+        confirmLabel={hi ? 'सारा सामान हटाएँ' : 'Clear Basket'}
+        cancelLabel={hi ? 'सामान रखें' : 'Keep Items'}
         tone="danger"
         onConfirm={() => {
           setConfirmClearOpen(false);

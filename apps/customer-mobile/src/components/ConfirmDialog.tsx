@@ -7,7 +7,7 @@ import {
   View,
 } from 'react-native';
 
-export interface ConfirmDialogProps {
+interface ConfirmDialogProps {
   visible: boolean;
   title: string;
   message: string;

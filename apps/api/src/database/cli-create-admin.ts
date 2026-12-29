@@ -1,4 +1,5 @@
-import crypto from 'node:crypto';
+import { insertId } from './identifiers';
+import { databaseTls } from './database-tls';
 import mysql, { Connection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
 import { hashPassword } from '../common/crypto';
@@ -32,16 +33,16 @@ export class AdminAlreadyExistsError extends Error {
 
 const createAdminInputSchema = z.object({
   email: z
-    .string({ required_error: 'ADMIN_EMAIL is required' })
+    .string({ error: 'ADMIN_EMAIL is required' })
     .trim()
     .email('ADMIN_EMAIL must be a valid email address')
     .max(190, 'ADMIN_EMAIL must be at most 190 characters')
     .transform((v) => v.toLowerCase()),
   password: z
-    .string({ required_error: 'ADMIN_PASSWORD is required' })
+    .string({ error: 'ADMIN_PASSWORD is required' })
     .min(12, 'ADMIN_PASSWORD must be at least 12 characters'),
   fullName: z
-    .string({ required_error: 'ADMIN_FULL_NAME is required' })
+    .string({ error: 'ADMIN_FULL_NAME is required' })
     .trim()
     .min(1, 'ADMIN_FULL_NAME is required')
     .max(120, 'ADMIN_FULL_NAME must be at most 120 characters'),
@@ -100,25 +101,24 @@ export async function createAdminUser(
       throw new AdminAlreadyExistsError(email);
     }
 
-    const userId = crypto.randomUUID();
     const passwordHash = hashPassword(password);
     const phoneVerifiedAt = phone ? new Date() : null;
 
-    await conn.execute<ResultSetHeader>(
+    const userId = await insertId('users', userId => conn.execute<ResultSetHeader>(
       `INSERT INTO users (id, email, phone, phone_verified_at, password_hash, full_name, role, status, preferred_locale)
        VALUES (?, ?, ?, ?, ?, ?, 'ADMIN', 'ACTIVE', 'en')`,
       [userId, email, phone, phoneVerifiedAt, passwordHash, fullName],
-    );
+    ));
 
-    await conn.execute<ResultSetHeader>(
+    await insertId('audit_logs', rowId => conn.execute<ResultSetHeader>(
       `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, entity_type, entity_id, after_json, request_id)
        VALUES (?, NULL, 'SYSTEM', 'ADMIN_BOOTSTRAPPED', 'user', ?, ?, 'cli-create-admin')`,
       [
-        crypto.randomUUID(),
+        rowId,
         userId,
         JSON.stringify({ email, fullName, phone, role: 'ADMIN' }),
       ],
-    );
+    ));
 
     await conn.commit();
     return { userId, email, fullName, phone };
@@ -152,12 +152,7 @@ async function main(): Promise<void> {
     database: dbCfg.DB_NAME,
     timezone: 'Z',
     allowPublicKeyRetrieval: true,
-    ssl:
-      dbCfg.DB_SSL_MODE === 'required'
-        ? { rejectUnauthorized: true }
-        : dbCfg.DB_SSL_MODE === 'preferred'
-          ? { rejectUnauthorized: false }
-          : undefined,
+    ssl: databaseTls(dbCfg.DB_SSL_MODE),
   });
 
   try {

@@ -1,24 +1,27 @@
+import { checkShopLimit } from './pilot';
 import { Inject, Injectable } from '@nestjs/common';
 import { RowDataPacket } from 'mysql2/promise';
 import {
   DEFAULT_RESERVATION_FEE_CONFIG,
   LAKHIMPUR_LOCALITIES,
-  NoShowDefaultOutcome,
+  CANCELLATION_POLICY, MISSED_PICKUP_POLICY,
   ReservationFeeConfig,
   TaxMode,
 } from '@dezzlr/shared';
 import { z } from 'zod';
 import { updatePlatformSettingsSchema } from '@dezzlr/shared';
+import { effectiveEmailProvider } from '../../common/email/email.module';
 import { AppConfig } from '../../config/env';
 import { APP_CONFIG, DatabaseService } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../auth/auth.types';
 
 export interface PlatformSettingsView extends ReservationFeeConfig {
-  cancellationRefundCutoffMinutes: number;
-  refundFeeOnEarlyCancel: boolean;
-  sellerDecisionHours: number;
-  noShowDefaultOutcome: NoShowDefaultOutcome;
+  maxOrderValuePaise: number;
+  maxDailyOrders: number;
+  maxActiveShops: number;
+  reservationsPaused: boolean;
+  inviteOnly: boolean;
   payoutHoldHours: number;
   maxOpenHoldsPerUser: number;
   cancellationPolicyText: string;
@@ -50,16 +53,12 @@ export class PlatformSettingsService {
     if (!r) {
       return {
         ...DEFAULT_RESERVATION_FEE_CONFIG,
-        cancellationRefundCutoffMinutes: 30,
-        refundFeeOnEarlyCancel: true,
-        sellerDecisionHours: 12,
-        noShowDefaultOutcome: 'REFUND_CUSTOMER',
+        maxOrderValuePaise: 30000, maxDailyOrders: 15, maxActiveShops: 5,
+        reservationsPaused: true, inviteOnly: true,
         payoutHoldHours: 24,
         maxOpenHoldsPerUser: 1,
-        cancellationPolicyText:
-          'Cancel at least 30 minutes before pickup start for a full refund (food + platform fee). Later cancellations go to the seller-decision flow. Merchant cancellations or food-safety blocks always receive a full refund including the platform fee.',
-        noShowPolicyText:
-          'If you do not collect within the pickup window, the merchant has 12 hours to mark the order resold (food amount refunded; platform fee kept) or unsold (merchant keeps the food amount). If no decision is made in time, the food amount is refunded automatically. You can dispute within 24 hours.',
+        cancellationPolicyText: CANCELLATION_POLICY,
+        noShowPolicyText: MISSED_PICKUP_POLICY,
         grievanceOfficerName: 'Dezzlr Grievance Desk (Pending Legal Appointment)',
         grievanceOfficerEmail: 'grievance@dezzlr.local',
         grievanceOfficerPhone: '+91-0000000000',
@@ -79,16 +78,15 @@ export class PlatformSettingsService {
       feeRoundingMode: 'NEAREST_RUPEE',
       taxMode: String(r.tax_mode) as TaxMode,
       taxRateBps: Number(r.tax_rate_bps),
-      cancellationRefundCutoffMinutes: Number(r.cancellation_refund_cutoff_minutes),
-      refundFeeOnEarlyCancel: Number(r.refund_fee_on_early_cancel ?? 1) === 1,
-      sellerDecisionHours: Number(r.seller_decision_hours ?? 12),
-      noShowDefaultOutcome: String(
-        r.no_show_default_outcome || 'REFUND_CUSTOMER',
-      ) as NoShowDefaultOutcome,
+      maxOrderValuePaise: Number(r.max_order_value_paise),
+      maxDailyOrders: Number(r.max_daily_orders),
+      maxActiveShops: Number(r.max_active_shops),
+      reservationsPaused: Boolean(r.reservations_paused),
+      inviteOnly: Boolean(r.invite_only),
       payoutHoldHours: Number(r.payout_hold_hours ?? 24),
       maxOpenHoldsPerUser: Number(r.max_open_holds_per_user ?? 1),
-      cancellationPolicyText: String(r.cancellation_policy_text),
-      noShowPolicyText: String(r.no_show_policy_text),
+      cancellationPolicyText: CANCELLATION_POLICY,
+      noShowPolicyText: MISSED_PICKUP_POLICY,
       grievanceOfficerName: String(r.grievance_officer_name),
       grievanceOfficerEmail: String(r.grievance_officer_email),
       grievanceOfficerPhone: String(r.grievance_officer_phone),
@@ -122,16 +120,15 @@ export class PlatformSettingsService {
         localities: LAKHIMPUR_LOCALITIES,
       },
       policies: {
-        cancellationRefundCutoffMinutes: s.cancellationRefundCutoffMinutes,
-        refundFeeOnEarlyCancel: s.refundFeeOnEarlyCancel,
-        sellerDecisionHours: s.sellerDecisionHours,
-        noShowDefaultOutcome: s.noShowDefaultOutcome,
         payoutHoldHours: s.payoutHoldHours,
         maxOpenHoldsPerUser: s.maxOpenHoldsPerUser,
         cancellationPolicyText: s.cancellationPolicyText,
         noShowPolicyText: s.noShowPolicyText,
       },
-      grievanceOfficer: {
+      grievanceOfficer: !s.grievanceOfficerEmail || /\.(local|invalid|test|example)$/i.test(s.grievanceOfficerEmail)
+        || !s.grievanceOfficerName || /pending/i.test(s.grievanceOfficerName)
+        || !/^(?:91)?[6-9]\d{9}$/.test(s.grievanceOfficerPhone?.replace(/\D/g,'') ?? '')
+        ? null : {
         name: s.grievanceOfficerName,
         email: s.grievanceOfficerEmail,
         phone: s.grievanceOfficerPhone,
@@ -141,6 +138,7 @@ export class PlatformSettingsService {
         this.config.PAYMENT_PROVIDER === 'simulated_razorpay'
           ? ('simulated' as const)
           : ('razorpay' as const),
+      emailOtpEnabled: effectiveEmailProvider(this.config) !== 'disabled',
       googleAuth: (() => {
         const hasClientId = Boolean(
           this.config.GOOGLE_CLIENT_ID ||
@@ -172,22 +170,21 @@ export class PlatformSettingsService {
   ) {
     const before = await this.getSettings();
     const sets: string[] = ['updated_by_admin_id = ?'];
-    const params: unknown[] = [admin.id];
+    const params: (string | number | null)[] = [admin.id];
 
     const colMap: Array<[keyof typeof input, string]> = [
+      ['maxOrderValuePaise','max_order_value_paise'],
+      ['maxDailyOrders','max_daily_orders'],
+      ['maxActiveShops','max_active_shops'],
+      ['reservationsPaused','reservations_paused'],
+      ['inviteOnly','invite_only'],
       ['feePercentBps', 'fee_percent_bps'],
       ['feeMinPaise', 'fee_min_paise'],
       ['feeMaxPaise', 'fee_max_paise'],
       ['taxMode', 'tax_mode'],
       ['taxRateBps', 'tax_rate_bps'],
-      ['cancellationRefundCutoffMinutes', 'cancellation_refund_cutoff_minutes'],
-      ['refundFeeOnEarlyCancel', 'refund_fee_on_early_cancel'],
-      ['sellerDecisionHours', 'seller_decision_hours'],
-      ['noShowDefaultOutcome', 'no_show_default_outcome'],
       ['payoutHoldHours', 'payout_hold_hours'],
       ['maxOpenHoldsPerUser', 'max_open_holds_per_user'],
-      ['cancellationPolicyText', 'cancellation_policy_text'],
-      ['noShowPolicyText', 'no_show_policy_text'],
       ['grievanceOfficerName', 'grievance_officer_name'],
       ['grievanceOfficerEmail', 'grievance_officer_email'],
       ['grievanceOfficerPhone', 'grievance_officer_phone'],
@@ -207,10 +204,15 @@ export class PlatformSettingsService {
     }
 
     params.push('default');
-    await this.db.execute(
-      `UPDATE platform_settings SET ${sets.join(', ')} WHERE id = ?`,
-      params,
-    );
+    const sql = `UPDATE platform_settings SET ${sets.join(', ')} WHERE id = ?`;
+    if (input.maxActiveShops !== undefined) {
+      await this.db.withTransaction(async conn => {
+        await conn.execute(sql, params);
+        await checkShopLimit(conn, input.maxActiveShops!);
+      });
+    } else {
+      await this.db.execute(sql, params);
+    }
 
     const after = await this.getSettings();
     await this.audit.record({

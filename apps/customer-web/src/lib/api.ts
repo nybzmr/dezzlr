@@ -60,105 +60,7 @@ export interface FavoriteCounter {
   favoritedAt: string;
 }
 
-export interface DiscoveryStoreSummary {
-  locationId: string;
-  merchantId: string;
-  businessName: string;
-  locationName: string;
-  businessType: string;
-  publicDescription: string | null;
-  logoUrl: string | null;
-  coverImageUrl: string;
-  openingHoursText: string | null;
-  addressLine1: string;
-  neighborhood: string;
-  city: string;
-  lat: number;
-  lng: number;
-  distanceMeters: number;
-  avgRating: number;
-  reviewCount: number;
-  pickupSlots: string[];
-  activeListingCount: number;
-  totalAvailableUnits: number;
-  startingFromTotalPaise: number;
-  maxDiscountPercent: number;
-  nextPickupStart: string;
-  nextPickupEnd: string;
-  categories: string[];
-  dietaryTypes: string[];
-}
-
-export interface StorefrontProductItem {
-  id: string;
-  merchantId: string;
-  productId: string | null;
-  locationId: string;
-  title: string;
-  description: string;
-  category: string;
-  listingType: string;
-  dietaryType: DietaryType;
-  portionLabel: string | null;
-  imageUrl: string;
-  originalPricePaise: number;
-  discountedPricePaise: number;
-  discountPercent: number;
-  estimatedTotalPayablePaise: number;
-  availableQty: number;
-  soldTonightCount: number;
-  maxPerOrder: number;
-  pickupStart: string;
-  pickupEnd: string;
-  allergens: string[];
-  dietaryTags: string[];
-}
-
-export interface StorefrontDetailResponse {
-  store: {
-    merchantId: string;
-    businessName: string;
-    businessType: string;
-    publicDescription: string | null;
-    logoUrl: string | null;
-    coverImageUrl: string;
-    openingHoursText: string | null;
-    publicContactPhone: string | null;
-    fssaiLicenseNo: string;
-    fssaiValidUntil: string | null;
-    verifiedAt: string | null;
-  };
-  location: {
-    id: string;
-    name: string;
-    addressLine1: string;
-    neighborhood: string;
-    city: string;
-    postalCode: string;
-    lat: number;
-    lng: number;
-    distanceMeters: number;
-    pickupInstructions: string;
-    pickupSlots: string[];
-    avgRating: number;
-    reviewCount: number;
-  };
-  otherLocations: Array<{
-    id: string;
-    name: string;
-    neighborhood: string;
-    city: string;
-    distanceMeters: number;
-  }>;
-  listings: StorefrontProductItem[];
-  reviews: Array<{
-    id: string;
-    rating: number;
-    comment: string;
-    customerName: string;
-    createdAt: string;
-  }>;
-}
+export type { DiscoveryStoreSummary, StorefrontDetailResponse } from '@dezzlr/shared';
 
 export interface CustomerImpactSummary {
   totalOrdersCount: number;
@@ -189,10 +91,6 @@ export interface CustomerImpactSummary {
 }
 
 export interface PublicPolicies {
-  cancellationRefundCutoffMinutes: number;
-  refundFeeOnEarlyCancel: boolean;
-  sellerDecisionHours: number;
-  noShowDefaultOutcome: string;
   payoutHoldHours: number;
   maxOpenHoldsPerUser: number;
   cancellationPolicyText: string;
@@ -200,6 +98,7 @@ export interface PublicPolicies {
 }
 
 export interface PublicConfigResponse {
+  emailOtpEnabled?: boolean;
   businessModel: string;
   feeRule: ReservationFeeConfig;
   policies?: PublicPolicies;
@@ -235,8 +134,7 @@ export interface InitiatePaymentResponse {
 
 export interface CustomerOrderNoShow {
   state: string;
-  deadlineAt: string | null;
-  decision: string | null;
+  missedAt: string | null;
   refundedPaise: number;
   settlementOutcome: string | null;
   platformFeeRetainedPaise: number;
@@ -321,10 +219,6 @@ const sessionCoordinator = createWebSessionCoordinator<StoredSession>({
 
 export function bindSessionListener(cb: (s: StoredSession | null) => void) {
   sessionCoordinator.bindListener(cb);
-}
-
-export function getMemorySession(): StoredSession | null {
-  return sessionCoordinator.getSession();
 }
 
 export function setMemorySession(session: StoredSession | null): void {

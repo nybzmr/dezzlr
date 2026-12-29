@@ -30,8 +30,8 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     feeShort: 'Fee',
 
     // Policy Notice
-    policyLine1: 'Missed pickup: the store decides whether to refund the food price.',
-    policyLine2: 'The platform fee is never refunded for missed pickups.',
+    policyLine1: 'No cancellation after payment',
+    policyLine2: 'You can release an unpaid hold. Missed pickups are not refunded. The store receives the food price.',
     viewFullPolicy: 'View full cancellation & no-show policy',
     fullPolicyTitle: 'Cancellation & No-Show Policy',
     cancellationPolicyHeading: 'Cancellation Policy',
@@ -48,7 +48,7 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     paymentNotCompletedUntil: 'Payment not completed, you can retry until',
     paymentConfirmedMessage: 'Payment confirmed! Your pickup QR ticket is ready.',
     holdExpiredMessage: 'Reservation hold expired before payment was completed.',
-    cancelHold: 'Cancel Reservation',
+    cancelHold: 'Release unpaid hold',
 
     // Confirmed QR Ticket
     pickupTicket: 'Single-Use Pickup Ticket',
@@ -66,20 +66,13 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     status_CANCELLED: 'Cancelled',
     status_MERCHANT_CANCELLED: 'Cancelled by store',
     status_FOOD_SAFETY_BLOCKED: 'Safety refund',
-    status_NO_SHOW: 'Missed pickup',
-    status_NO_SHOW_FORFEITED: 'No-show forfeited',
+    status_NO_SHOW_FORFEITED: 'Missed pickup',
     status_REFUND_REQUIRED: 'Refund processing',
     status_REFUNDED: 'Refunded',
 
     // Money & Status Explanations
-    noShowPendingTitle: 'Missed pickup — store decision pending',
-    noShowDeadlineLabel: 'Store decision deadline',
-    noShowPendingNote:
-      'The store decides whether to refund your food price. Platform fee is not refunded for missed pickups.',
-    lateCancelPendingTitle: 'Late cancellation — store decision pending',
-    noShowForfeitedTitle: 'Store kept the food payment',
-    noShowForfeitedDetail:
-      'The store marked this order unsold. Food payment was kept by the store and the platform fee was retained.',
+    noShowForfeitedTitle: 'Pickup missed',
+    noShowForfeitedDetail: 'The store receives the food price. Missed pickups are not refunded. If the store was closed or you could not collect on time due to a store issue, report it within 24 hours.',
     refundedLabel: 'Refunded',
     ofPaidLabel: 'of',
     platformFeeRetained: 'Platform fee retained',
@@ -102,6 +95,7 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     disputeStatus_RESOLVED_MERCHANT: 'Resolved for store',
     disputeKind_I_WAS_THERE: 'I was at the store on time',
     disputeKind_STORE_CLOSED: 'Store was closed',
+    disputeKind_UNSAFE_FOOD: 'Unsafe food',
     disputeKind_WRONG_FOOD: 'Wrong or missing food',
     disputeKind_OTHER: 'Other issue',
     disputeResolutionLabel: 'Resolution',
@@ -126,19 +120,22 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     collectionInstructions: 'Collection Instructions',
     signIn: 'Sign In',
     register: 'Create Account',
+    signOutTitle: 'Sign out of Dezzlr?',
+    signOutMessage: 'You will need to sign in again to place orders or access your pickup QR tickets.',
+    staySignedIn: 'Stay signed in',
     signOut: 'Sign Out',
     deleteMyAccount: 'Delete my account',
     deletingAccount: 'Deleting account...',
     deleteAccountConfirmTitle: 'Delete your account?',
     deleteAccountConfirmBody:
-      'Your profile and phone details will be permanently anonymised and you will be signed out. Past order records are retained for accounting.',
+      'Your profile contact details will be removed and you will be signed out. Past order records are retained for accounting.',
     deleteAccountConfirmAction: 'Delete Account',
     deleteAccountSuccessTitle: 'Account Deleted',
     deleteAccountSuccessBody:
-      'Your account has been anonymised and all active sessions have been signed out.',
+      'Your account has been closed and all active sessions have been signed out.',
     deleteAccountBlockedTitle: 'Cannot Delete Account Yet',
     deleteAccountBlocked409:
-      'You still have an active unpaid hold, confirmed pickup, pending no-show decision, or open dispute. Please complete or resolve those orders first.',
+      'You still have an active unpaid hold, confirmed pickup, or open dispute. Please complete or resolve those orders first.',
     language: 'Language',
 
     // Navigation
@@ -190,7 +187,7 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     howPickupWorks: 'How pickup works',
     step1Title: 'Reserve & pay online',
     step1Body:
-      'Exact bakery or food items at 40–60% off — food price + platform fee paid upfront.',
+      'Pay for the food and platform fee online before pickup.',
     step2Title: 'Check your pickup slot',
     step2Body: 'Your single-use QR ticket and 6-character code stay ready in Orders.',
     step3Title: 'Show code & collect',
@@ -211,12 +208,11 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
       'Confirm your email via 6-digit OTP to unlock Email OTP password changes and security alerts.',
     verifyLater: 'Verify later',
     passwordSecurityTitle: 'Password & security',
-    passwordSecuritySubtitleSet: 'Update via old password, OTP, or Google',
+    passwordSecuritySubtitleSet: 'Change or reset your password',
     passwordSecuritySubtitleUnset: 'Set a password for email sign-in',
     forgotPasswordLink: 'Forgot password?',
     forgotPasswordTitle: 'Recover password',
-    forgotPasswordSubtitle:
-      'Use Email OTP, verified Phone OTP, or Google account verification.',
+    forgotPasswordSubtitle: 'Verify your identity to set a new password.',
     cityAndAreaTitle: 'City and area',
     notificationsTitle: 'Notifications',
     notificationsOnSubtitle: 'Order updates and alerts from your usuals',
@@ -237,6 +233,36 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
       'Unable to read GPS — pick a Lakhimpur locality preset below.',
   },
   hi: {
+    dietPrefHelper: 'आज कौन से आइटम पहले दिखें, यह चुनें।',
+    worthLabel: 'मूल्य',
+    goneTonightLabel: 'आज रात बिके',
+    leftLabel: 'बचे',
+    lastOneLabel: 'आखिरी एक',
+    mapViewLabel: 'मानचित्र',
+    listViewLabel: 'सूची',
+    favouritesHeading: 'आपके पसंदीदा काउंटर',
+    allNearbyHeading: 'आपके पास आज के आइटम',
+    noOrdersYet: 'अभी कोई ऑर्डर नहीं है। आज के काउंटर से आइटम बुक करें और स्लॉट व QR यहां देखें।',
+    noActiveOrders: 'अभी कोई सक्रिय ऑर्डर नहीं है',
+    noPastOrders: 'अभी कोई पिछला ऑर्डर नहीं है',
+    howPickupWorks: 'पिकअप कैसे काम करता है',
+    step1Title: 'ऑनलाइन बुक और भुगतान करें',
+    step1Body: 'पिकअप से पहले खाने की कीमत और प्लेटफ़ॉर्म शुल्क ऑनलाइन चुकाएँ।',
+    step2Title: 'अपना पिकअप स्लॉट जांचें',
+    step2Body: 'ऑर्डर में अपना QR टिकट और 6 अक्षरों या अंकों वाला कोड देखें। इसे सिर्फ़ एक बार इस्तेमाल कर सकते हैं।',
+    step3Title: 'कोड दिखाएं और आइटम लें',
+    step3Body: 'काउंटर पर QR या कोड दिखाएं। दुकान पर कोई अतिरिक्त भुगतान नहीं।',
+    inviteCardSubtitle: 'अपना आमंत्रण कोड साझा करें ताकि दोस्त भी जुड़ सकें।',
+    redeemInviteSubtitle: 'पहले ऑर्डर से पहले उनका कोड जोड़ें',
+    applyInviteCode: 'कोड लागू करें',
+    nameAndEmailSubtitle: 'आपके पिकअप कोड और रसीद के लिए',
+    passwordSecuritySubtitleSet: 'पासवर्ड बदलें या रीसेट करें',
+    passwordSecuritySubtitleUnset: 'ईमेल लॉगिन के लिए पासवर्ड सेट करें',
+    notificationsOnSubtitle: 'पसंदीदा काउंटर और ऑर्डर अलर्ट चालू',
+    notificationsOffSubtitle: 'अलर्ट बंद हैं',
+    yourUsualsSubtitle: 'नया आइटम आते ही जानने के लिए घंटी दबाएं',
+    settingsSubtitle: 'भाषा, फ़ोन सत्यापन और आपका खाता',
+
     navTonight: 'आज रात',
     navOrders: 'ऑर्डर',
     navImpact: 'प्रभाव',
@@ -273,6 +299,7 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     passwordSecurityTitle: 'पासवर्ड और सुरक्षा',
     forgotPasswordLink: 'पासवर्ड भूल गए?',
     forgotPasswordTitle: 'पासवर्ड रीसेट करें',
+    forgotPasswordSubtitle: 'नया पासवर्ड बनाने के लिए अपनी पहचान सत्यापित करें।',
     cityAndAreaTitle: 'शहर और क्षेत्र',
     notificationsTitle: 'सूचनाएं',
     yourUsualsTitle: 'आपके पसंदीदा',
@@ -306,8 +333,8 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     feeShort: 'शुल्क',
 
     // Policy Notice
-    policyLine1: 'पिकअप छूटने पर: भोजन मूल्य रिफंड करना है या नहीं, यह स्टोर तय करेगा।',
-    policyLine2: 'छूटे हुए पिकअप पर प्लेटफ़ॉर्म शुल्क कभी रिफंड नहीं किया जाता।',
+    policyLine1: 'भुगतान के बाद ऑर्डर रद्द नहीं कर सकते',
+    policyLine2: 'बिना भुगतान वाला होल्ड छोड़ सकते हैं। पिकअप छूटने पर रिफंड नहीं मिलता और भोजन की राशि स्टोर को मिलती है।',
     viewFullPolicy: 'पूरी रद्दीकरण और नो-शो नीति देखें',
     fullPolicyTitle: 'रद्दीकरण और नो-शो नीति',
     cancellationPolicyHeading: 'रद्दीकरण नीति',
@@ -324,7 +351,7 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     paymentNotCompletedUntil: 'भुगतान पूरा नहीं हुआ, आप इस समय तक फिर प्रयास कर सकते हैं:',
     paymentConfirmedMessage: 'भुगतान की पुष्टि हो गई! आपका पिकअप QR टिकट तैयार है।',
     holdExpiredMessage: 'भुगतान पूरा होने से पहले आरक्षण होल्ड समाप्त हो गया।',
-    cancelHold: 'बुकिंग रद्द करें',
+    cancelHold: 'बिना भुगतान वाला होल्ड छोड़ें',
 
     // Confirmed QR Ticket
     pickupTicket: 'पिकअप क्यूआर टिकट',
@@ -342,20 +369,13 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     status_CANCELLED: 'रद्द',
     status_MERCHANT_CANCELLED: 'स्टोर द्वारा रद्द',
     status_FOOD_SAFETY_BLOCKED: 'सुरक्षा रिफंड',
-    status_NO_SHOW: 'पिकअप छूटा',
-    status_NO_SHOW_FORFEITED: 'भुगतान ज़ब्त',
+    status_NO_SHOW_FORFEITED: 'पिकअप छूटा',
     status_REFUND_REQUIRED: 'रिफंड प्रक्रिया में',
     status_REFUNDED: 'रिफंड पूर्ण',
 
     // Money & Status Explanations
-    noShowPendingTitle: 'पिकअप छूटा — स्टोर का निर्णय लंबित है',
-    noShowDeadlineLabel: 'निर्णय समय-सीमा',
-    noShowPendingNote:
-      'भोजन मूल्य रिफंड करना है या नहीं, यह स्टोर तय करेगा। छूटे हुए पिकअप पर प्लेटफ़ॉर्म शुल्क रिफंड नहीं होता।',
-    lateCancelPendingTitle: 'देरी से रद्दीकरण — स्टोर का निर्णय लंबित है',
-    noShowForfeitedTitle: 'स्टोर ने भोजन का भुगतान रख लिया',
-    noShowForfeitedDetail:
-      'स्टोर ने इस ऑर्डर को अनसोल्ड चिह्नित किया। भोजन राशि स्टोर के पास रही और प्लेटफ़ॉर्म शुल्क रखा गया।',
+    noShowForfeitedTitle: 'पिकअप छूटा',
+    noShowForfeitedDetail: 'भोजन की राशि स्टोर को मिलती है। पिकअप छूटने पर रिफंड नहीं मिलता। अगर स्टोर बंद था या उसकी वजह से पिकअप नहीं हुआ, तो 24 घंटे में शिकायत करें।',
     refundedLabel: 'रिफंड राशि',
     ofPaidLabel: 'कुल भुगतान',
     platformFeeRetained: 'प्लेटफ़ॉर्म शुल्क रखा गया',
@@ -378,6 +398,7 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     disputeStatus_RESOLVED_MERCHANT: 'स्टोर के पक्ष में सुलझाया गया',
     disputeKind_I_WAS_THERE: 'मैं समय पर स्टोर पर मौजूद था',
     disputeKind_STORE_CLOSED: 'स्टोर बंद था',
+    disputeKind_UNSAFE_FOOD: 'असुरक्षित भोजन',
     disputeKind_WRONG_FOOD: 'गलत या अधूरा भोजन',
     disputeKind_OTHER: 'अन्य समस्या',
     disputeResolutionLabel: 'निर्णय',
@@ -402,6 +423,9 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     collectionInstructions: 'पिकअप निर्देश',
     signIn: 'लॉग इन करें',
     register: 'नया खाता बनाएं',
+    signOutTitle: 'Dezzlr से लॉग आउट करें?',
+    signOutMessage: 'ऑर्डर करने या पिकअप का QR कोड देखने के लिए आपको फिर से लॉग इन करना होगा।',
+    staySignedIn: 'लॉग इन रहें',
     signOut: 'लॉग आउट',
     deleteMyAccount: 'मेरा खाता हटाएं',
     deletingAccount: 'खाता हटाया जा रहा है...',
@@ -414,7 +438,7 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
       'आपका खाता गुमनाम कर दिया गया है और सभी सत्र समाप्त हो गए हैं।',
     deleteAccountBlockedTitle: 'खाता अभी नहीं हटाया जा सकता',
     deleteAccountBlocked409:
-      'आपके पास अभी भी कोई सक्रिय होल्ड, पुष्ट पिकअप, लंबित नो-शो निर्णय या खुला विवाद है। कृपया पहले उन्हें पूरा या हल करें।',
+      'आपके पास अभी भी कोई सक्रिय होल्ड, पुष्ट पिकअप, या खुला विवाद है। कृपया पहले उन्हें पूरा या हल करें।',
     language: 'भाषा',
 
     // Discovery & Location

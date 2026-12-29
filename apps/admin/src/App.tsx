@@ -1,3 +1,4 @@
+import { SmsUsage } from './SmsUsage';
 import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
@@ -23,7 +24,6 @@ import {
 } from 'lucide-react';
 import {
   formatInr,
-  NoShowDefaultOutcome,
   TaxMode,
 } from '@dezzlr/shared';
 import { ConfirmDialog, ToastProvider, useToast } from '@dezzlr/shared-ui';
@@ -268,17 +268,13 @@ function AdminShell() {
           feeMaxPaise: Number(settingsForm.feeMaxPaise),
           taxMode: settingsForm.taxMode as TaxMode,
           taxRateBps: Number(settingsForm.taxRateBps),
-          cancellationRefundCutoffMinutes: Number(
-            settingsForm.cancellationRefundCutoffMinutes,
-          ),
-          refundFeeOnEarlyCancel: Boolean(settingsForm.refundFeeOnEarlyCancel),
-          sellerDecisionHours: Number(settingsForm.sellerDecisionHours),
-          noShowDefaultOutcome:
-            settingsForm.noShowDefaultOutcome as NoShowDefaultOutcome,
           payoutHoldHours: Number(settingsForm.payoutHoldHours),
+          maxOrderValuePaise: Number(settingsForm.maxOrderValuePaise),
+          maxActiveShops: Number(settingsForm.maxActiveShops),
+          maxDailyOrders: Number(settingsForm.maxDailyOrders),
+          reservationsPaused: settingsForm.reservationsPaused,
+          inviteOnly: settingsForm.inviteOnly,
           maxOpenHoldsPerUser: Number(settingsForm.maxOpenHoldsPerUser),
-          cancellationPolicyText: settingsForm.cancellationPolicyText,
-          noShowPolicyText: settingsForm.noShowPolicyText,
           grievanceOfficerName: settingsForm.grievanceOfficerName,
           grievanceOfficerEmail: settingsForm.grievanceOfficerEmail,
           grievanceOfficerPhone: settingsForm.grievanceOfficerPhone,
@@ -474,12 +470,9 @@ function AdminShell() {
       target: 'disputes' as TabKey,
     },
     {
-      title: 'Refunds & Missed Pickups',
-      count:
-        Number(ops.refundRequiredOrders ?? 0) + Number(ops.noShowPendingOrders ?? 0),
-      subtitle: `${Number(ops.refundRequiredOrders ?? 0)} refund req · ${Number(
-        ops.noShowPendingOrders ?? 0,
-      )} no-show pending`,
+      title: 'Refunds',
+      count: Number(ops.refundRequiredOrders ?? 0),
+      subtitle: 'Orders awaiting refund',
       target: 'orders' as TabKey,
     },
     {
@@ -599,6 +592,7 @@ function AdminShell() {
         </header>
 
         <main className="mx-auto max-w-[1480px] space-y-5 p-4 lg:px-8 lg:py-6">
+          <SmsUsage />
           {msg && (
             <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-950">
               <CheckCircle2 className="h-4 w-4 shrink-0 text-[#0B5D3B]" />

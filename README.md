@@ -1,104 +1,69 @@
 # Dezzlr
 
-Hyperlocal surplus food marketplace connecting bakeries, cafes, and kitchens with nearby customers for pickup-only discounted orders.
+This guide introduces developers to the marketplace, local setup, test commands and system references.
 
----
+Dezzlr is a pickup-only marketplace for surplus food in Lakhimpur. A verified shop lists portions, prices, dietary information and pickup windows. Customers browse nearby shops, reserve stock and prepay for food, the platform fee and any fee tax. Counter staff inspect a QR ticket or pickup code and confirm handover. Admins verify merchants, resolve disputes and record payouts.
 
-## Overview
+Customers can release an unpaid hold. **No cancellation after payment.** If the shop cannot fulfil a paid order, the full charge is refundable. A missed pickup after grace earns the merchant the food price, subject to the payout hold and disputes. See [settlement policy](docs/PRICING_AND_SETTLEMENT.md).
 
-Dezzlr enables verified food businesses to list unsold daily inventory across explicit product categories—pastries, cakes, breads, savoury snacks, desserts, meal boxes, cafe combos, groceries, and individual items—paired with clear portion details, dietary classification (**Veg Eggless**, **Contains Egg**, **Non-Veg**), allergen declarations, and pickup time windows. Customers pay the full order total (food price plus platform fee and applicable tax) online via Razorpay and collect orders using single-use QR tickets or 6-character pickup codes.
+**Paid pilot on hold.** See the [Phase 9 decision](docs/review/STATUS.md), [owner checklist](docs/PILOT.md), [staging tests](docs/STAGING_TESTS.md) and [launch-day sheet](docs/LAUNCH_DAY.md).
 
----
+## Run locally
 
-## Repository Structure
+The local stack uses Node 22, npm workspaces and Docker. A dedicated MySQL instance listens on port 3307. The development environment uses simulated Razorpay, console SMS and disabled push delivery. Existing environment files take precedence over the template.
 
-| Workspace | Package | Stack | Default Local Port |
-| --- | --- | --- | --- |
-| [`packages/shared`](packages/shared) | `@dezzlr/shared` | TypeScript, Zod | — |
-| [`apps/api`](apps/api) | `@dezzlr/api` | NestJS 11, MySQL2, JWT | `3001` (`/api/v1`) |
-| [`apps/customer-web`](apps/customer-web) | `@dezzlr/customer-web` | React 19, Vite, Tailwind CSS | `5173` |
-| [`apps/customer-mobile`](apps/customer-mobile) | `@dezzlr/customer-mobile` | Expo SDK 58, React Native, Expo Router | Expo Metro |
-| [`apps/merchant`](apps/merchant) | `@dezzlr/merchant` | React 19, Vite, Tailwind CSS | `5174` |
-| [`apps/admin`](apps/admin) | `@dezzlr/admin` | React 19, Vite, Tailwind CSS | `5175` |
-
----
-
-## Local Development
-
-### Prerequisites
-
-- Node.js `>= 20.19.0` (npm workspaces)
-- MySQL `8.4+` (or Homebrew MySQL `9.x`, managed locally via [`scripts/dev-db.sh`](scripts/dev-db.sh) on port `3307`)
-
-### Setup
-
-```bash
-cp .env.example .env
-npm install
-npm run db:start
+```sh
+cp -n .env.example .env
+npm ci
 npm run build:shared
+export PUSH_DELIVERY_ENABLED=false
+docker run -d --name dezzlr-local-db -p 127.0.0.1:3307:3306 \
+  -e MYSQL_RANDOM_ROOT_PASSWORD=yes -e MYSQL_DATABASE=dezzlr \
+  -e MYSQL_USER=dezzlr -e MYSQL_PASSWORD=dezzlr_dev_password mysql:8.4
+# Wait for "mysqld is alive" before migrating. Repeat the ping during startup.
+docker exec dezzlr-local-db mysqladmin ping -h 127.0.0.1
 npm run db:migrate
 npm run db:seed
 ```
 
-To bootstrap or test administrative access locally without hardcoded credentials in documentation, use the admin CLI inside `apps/api`:
+Each process runs in a separate terminal at the repository root. The API reads the local environment file. Set PUSH_DELIVERY_ENABLED=false in the API terminal too, since the template enables push. Separate browser profiles keep the [test accounts](DEV_ACCOUNTS.md) independent.
 
-```bash
-npm run db:create-admin --workspace=@dezzlr/api
-```
-
-In development builds (`NODE_ENV=development`), web and mobile login screens also expose local development quick-login helpers matching the synthetic fixtures created by [`apps/api/src/database/seed.ts`](apps/api/src/database/seed.ts). Production builds (`npm run build`) exclude development helpers and simulated gateways.
-
-### Running Services
-
-```bash
-# Backend API and background worker
+```sh
 npm run dev:api
-
-# Customer web application
 npm run dev:customer-web
-
-# Merchant operations portal
 npm run dev:merchant
-
-# Admin governance portal
 npm run dev:admin
-
-# Customer mobile client (Expo)
 npm run dev:customer-mobile
 ```
 
----
+The [customer site](http://localhost:5173), [merchant portal](http://localhost:5174) and [admin console](http://localhost:5175) proxy requests to port 3001. The [mobile guide](docs/MOBILE_BUILD.md) covers device networking. The [walkthrough](MANUAL_TESTING.md) follows a sale from listing to handover and refund.
 
-## Testing & Build Verification
+## Verify changes
 
-```bash
-# Build shared package and verify TypeScript across all workspaces
-npm run build:shared && npm run typecheck
+Run the registry audit after a fresh `npm ci`. An offline install alone cannot check for newly published advisories. The [CI workflow](.github/workflows/ci.yml) lists the full release checks, including exports, restore and benchmark.
 
-# Run unit suites (shared domain, API services, customer-web components)
-npm run test:unit
-
-# Start local MySQL and run end-to-end integration tests
-npm run db:start
-npm run test:integration
-
-# Run production builds
+```sh
+npm audit --omit=dev --audit-level=high
+npm run lint
+npm run check:dependencies
+npm run check:links
 npm run build
+npm run typecheck
+npm run test:unit
+bash scripts/test-mysql.sh npm run test:integration
+npm run test:coverage
+npm run test:e2e
 ```
 
----
+The build covers shared contracts, the API and three sites. Type checking includes Expo. The database wrapper creates a disposable schema. Bare integration tests truncate their configured database. Browser checks require Chrome and ports 5173–5175.
 
-## Documentation
+## Developer reference
 
-- [PROJECT_STATE.md](PROJECT_STATE.md) — Current implementation status across all packages, services, and client applications
-- [ARCHITECTURE.md](ARCHITECTURE.md) — System topology, transaction invariants, order state machine, and authentication model
-- [MANUAL_TESTING.md](MANUAL_TESTING.md) — Manual QA checklist across web, mobile, merchant, and admin surfaces
-- [BENCHMARKS.md](BENCHMARKS.md) — Concurrency and database benchmark runner guide
-- [docs/API.md](docs/API.md) — HTTP `/api/v1` endpoint reference
-- [docs/DATABASE.md](docs/DATABASE.md) — Schema design and forward-only SQL migrations (`001`–`009`)
-- [docs/PRICING_AND_SETTLEMENT.md](docs/PRICING_AND_SETTLEMENT.md) — Integer-paise fee calculation, cancellation rules, no-show settlement, and disputes
-- [docs/REGULATORY_COMPLIANCE.md](docs/REGULATORY_COMPLIANCE.md) — FSSAI traceability, encrypted payout storage, and account deletion
-- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — Production environment variables, migration ordering, and hosting notes
-- [docs/MOBILE_BUILD.md](docs/MOBILE_BUILD.md) & [docs/STORE_SUBMISSION.md](docs/STORE_SUBMISSION.md) — Expo EAS build profiles and store submission checklists
-- [docs/ADR/](docs/ADR/) — Architecture Decision Records (`ADR-001` through `ADR-008`)
+- [Architecture](ARCHITECTURE.md), [decisions](docs/ADR/), [API](docs/API.md) and [database](docs/DATABASE.md)
+- [Pricing](docs/PRICING_AND_SETTLEMENT.md), [transaction boundaries and identifier allocation](docs/CONSISTENCY.md) and [security](docs/SECURITY.md)
+- [Benchmarks](BENCHMARKS.md), [capacity triggers](docs/SCALING.md), [deployment](docs/DEPLOYMENT.md) and [operations](docs/OPERATIONS.md)
+- [Release requirements](docs/STORE_SUBMISSION.md), [compliance](docs/REGULATORY_COMPLIANCE.md), [interview guide](docs/INTERVIEW_GUIDE.md) and [hardening log](docs/review/HISTORY.md)
+
+## Limitations
+
+The single-host deployment shares a failure domain. Local simulations exclude provider latency and bank execution.

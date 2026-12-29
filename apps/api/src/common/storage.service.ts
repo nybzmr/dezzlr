@@ -167,15 +167,21 @@ export class PrivateStorageService {
             : 'jpg';
 
     const safeMerchantDir = input.merchantId.replace(/[^a-zA-Z0-9_-]/g, '');
-    const fileId = crypto.randomUUID();
-    const storageKey = `${safeMerchantDir}/${fileId}.${ext}`;
-    const fullPath = path.resolve(this.baseDir, storageKey);
-    if (!fullPath.startsWith(this.baseDir)) {
-      throw Errors.badRequest('INVALID_STORAGE_PATH', 'Invalid storage key');
+    let storageKey: string;
+    for (let attempt = 1; ; attempt++) {
+      storageKey = `${safeMerchantDir}/${crypto.randomUUID()}.${ext}`;
+      const fullPath = path.resolve(this.baseDir, storageKey);
+      if (!fullPath.startsWith(this.baseDir)) {
+        throw Errors.badRequest('INVALID_STORAGE_PATH', 'Invalid storage key');
+      }
+      await fs.mkdir(path.dirname(fullPath), { recursive: true, mode: 0o700 });
+      try {
+        await fs.writeFile(fullPath, input.buffer, { mode: 0o600, flag: 'wx' });
+        break;
+      } catch (error) {
+        if (attempt >= 3 || (error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      }
     }
-
-    await fs.mkdir(path.dirname(fullPath), { recursive: true });
-    await fs.writeFile(fullPath, input.buffer, { mode: 0o600 });
 
     const sha256 = crypto.createHash('sha256').update(input.buffer).digest('hex');
 

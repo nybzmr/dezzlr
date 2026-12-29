@@ -31,7 +31,6 @@ interface AnalyticsPayload {
     expiredOrders: number;
     merchantCancelledOrders: number;
     refundedOrders: number;
-    noShowPendingOrders?: number;
     noShowForfeitedOrders?: number;
   };
   prepaidSummary?: {
@@ -40,7 +39,6 @@ interface AnalyticsPayload {
     noShowForfeitsPaise: number;
     refundsPaise: number;
     platformFeesPaise: number;
-    noShowPendingOrders: number;
     noShowForfeitedOrders: number;
   };
   inventory: {
@@ -152,16 +150,6 @@ export function OverviewAnalyticsPage({
     const lowStock = data.inventory.lowStockListings ?? 0;
     const endingSoon = data.inventory.endingSoonListings ?? 0;
     const pausedOrDraft = data.inventory.pausedOrDraftListings ?? 0;
-    const pendingNoShow =
-      data.prepaidSummary?.noShowPendingOrders ?? data.orders.noShowPendingOrders ?? 0;
-
-    if (pendingNoShow > 0 && canManageFinance) {
-      list.push({
-        label: `${pendingNoShow} missed pickup${pendingNoShow === 1 ? '' : 's'} awaiting decision`,
-        tone: 'red',
-        to: '/no-shows',
-      });
-    }
     if (lowStock > 0) {
       list.push({
         label: `${lowStock} active listing${lowStock === 1 ? '' : 's'} running low on stock`,
@@ -253,7 +241,6 @@ export function OverviewAnalyticsPage({
     noShowForfeitsPaise: 0,
     refundsPaise: 0,
     platformFeesPaise: 0,
-    noShowPendingOrders: 0,
     noShowForfeitedOrders: 0,
   };
   const liveOrdersAwaiting = Math.max(data.orders.pendingPickupOrders, confirmedCount);
@@ -366,12 +353,12 @@ export function OverviewAnalyticsPage({
           <div className="flex items-center justify-between text-xs font-semibold text-stone-500">
             <span>Needs Attention</span>
             <AlertTriangle
-              className={`h-4 w-4 ${attentionCount > 0 || summary.noShowPendingOrders > 0 ? 'text-amber-600' : 'text-stone-400'}`}
+              className={`h-4 w-4 ${attentionCount > 0 ? 'text-amber-600' : 'text-stone-400'}`}
             />
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl font-extrabold text-[#18221D]">
-              {attentionCount + (canManageFinance ? summary.noShowPendingOrders : 0)}
+              {attentionCount}
             </span>
             <span className="text-xs font-semibold text-stone-500">open items</span>
           </div>

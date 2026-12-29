@@ -19,6 +19,7 @@ import {
   REFUND_KINDS,
   verifyCheckoutPaymentSchema,
 } from '@dezzlr/shared';
+import { Errors } from '../../common/errors';
 import { ZodValidationPipe } from '../../common/zod-pipe';
 import { CurrentUser, Public, Roles } from '../auth/auth.decorators';
 import { AuthUser } from '../auth/auth.types';
@@ -83,8 +84,9 @@ export class PaymentsController {
     @Query('t') token = '',
     @Res() res: Response,
   ) {
-    const result = await this.payments.getHostedCheckoutPage(attemptId, token);
-    res.setHeader('Cache-Control', 'no-store');
+    const result = await this.payments.getHostedCheckoutPage(
+      attemptId, token, res.locals.cspNonce,
+    );
     if (result.redirectUrl) {
       res.redirect(302, result.redirectUrl);
       return;
@@ -151,14 +153,22 @@ export class PaymentsController {
     @Headers('x-razorpay-event-id') eventId: string | undefined,
     @Body() body: Record<string, any>,
   ) {
-    const rawBody =
-      req.rawBody ?? Buffer.from(JSON.stringify(body ?? {}), 'utf8');
+    const rawBody = req.rawBody;
+    if (!Buffer.isBuffer(rawBody) || rawBody.length === 0) {
+      throw Errors.badRequest('MISSING_WEBHOOK_BODY', 'Raw webhook body required');
+    }
     return this.payments.handleRazorpayWebhook(
       rawBody,
       signature,
       eventId,
       body ?? {},
-    );
+    ).then(result => {
+      // A signed delivery authorizes settlement only. Tickets belong to the buyer.
+      const response = { ...result };
+      Reflect.deleteProperty(response, 'pickupCode');
+      Reflect.deleteProperty(response, 'qrToken');
+      return response;
+    });
   }
 
   @ApiBearerAuth()

@@ -5,7 +5,7 @@ import {
   timingSafeEqualString,
 } from '../../common/crypto';
 
-export interface QrPayload {
+interface QrPayload {
   v: 1;
   oid: string;
   mid: string;

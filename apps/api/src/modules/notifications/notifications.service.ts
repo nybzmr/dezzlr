@@ -1,9 +1,21 @@
-import crypto from 'node:crypto';
+import { insertId, insertOnce, retryUnique } from '../../database/identifiers';
 import { Inject, Injectable } from '@nestjs/common';
+import { z } from 'zod';
 import { RowDataPacket } from 'mysql2/promise';
+import { Errors } from '../../common/errors';
 import { AppConfig } from '../../config/env';
 import { APP_CONFIG, DatabaseService, SqlExecutor } from '../../database/database.service';
 import { ObservabilityService } from '../observability/observability.service';
+
+const receiptJob = z.object({
+  tickets: z.array(z.object({
+    ticketId: z.string().min(1),
+    tokenId: z.string().min(1),
+    registeredAt: z.string().datetime(),
+  })).min(1).max(100),
+});
+type TicketRef = z.infer<typeof receiptJob>['tickets'][number];
+type ExpoResult = { status?: string; id?: string; details?: { error?: string } };
 
 @Injectable()
 export class NotificationsService {
@@ -41,19 +53,18 @@ export class NotificationsService {
       }
     }
 
-    const id = crypto.randomUUID();
-    await exec.execute(
+    const id = await insertId('notifications', id => exec.execute(
       `INSERT INTO notifications (id, user_id, type, title, body, metadata_json)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+       SELECT ?, ?, ?, ?, ?, ? FROM users WHERE id=? AND deleted_at IS NULL`,
       [
         id,
         input.userId,
         input.type,
         input.title,
         input.body,
-        input.metadata ? JSON.stringify(input.metadata) : null,
+        input.metadata ? JSON.stringify(input.metadata) : null, input.userId,
       ],
-    );
+    ));
     return id;
   }
 
@@ -70,14 +81,12 @@ export class NotificationsService {
     executor?: SqlExecutor,
   ): Promise<void> {
     const exec = executor ?? this.db.getPool();
-    const key =
-      input.dedupeKey ?? `notify:${input.userId}:${input.type}:${crypto.randomUUID()}`;
-    await exec.execute(
-      `INSERT IGNORE INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
+    const write = (rowId: string) => exec.execute(
+      `INSERT INTO background_jobs (id, job_type, dedupe_key, payload_json, status, run_at)
        VALUES (?, 'NOTIFY_USER', ?, ?, 'PENDING', NOW(3))`,
       [
-        crypto.randomUUID(),
-        key,
+        rowId,
+        input.dedupeKey ?? `notify:${input.userId}:${input.type}:${rowId}`,
         JSON.stringify({
           userId: input.userId,
           type: input.type,
@@ -88,32 +97,43 @@ export class NotificationsService {
         }),
       ],
     );
+    if (input.dedupeKey === undefined) {
+      await retryUnique(['background_jobs.dedupe_key'], () => insertId('background_jobs', write));
+    } else {
+      await insertOnce('background_jobs', 'dedupe_key', write);
+    }
   }
 
   async registerPushToken(
     userId: string,
     input: { expoPushToken: string; platform: 'ios' | 'android' | 'web'; deviceName?: string },
   ) {
-    const existing = await this.db.query<RowDataPacket[]>(
-      'SELECT id FROM push_tokens WHERE expo_push_token = ? LIMIT 1',
-      [input.expoPushToken],
-    );
-    if (existing[0]) {
-      await this.db.execute(
-        `UPDATE push_tokens
-         SET user_id = ?, platform = ?, device_name = ?, is_active = 1, failed_count = 0, last_error = NULL, last_seen_at = NOW(3)
-         WHERE id = ?`,
-        [userId, input.platform, input.deviceName ?? null, existing[0].id],
+    return this.db.withTransaction(async conn=>{
+      const [[account]] = await conn.query<RowDataPacket[]>(
+        "SELECT role,notifications_enabled FROM users WHERE id=? AND deleted_at IS NULL AND status='ACTIVE' FOR UPDATE",[userId]);
+      if (!account || (account.role==='CUSTOMER' && !account.notifications_enabled)) {
+        throw Errors.forbidden('ALERTS_DISABLED','Enable optional alerts before registering a device.');
+      }
+      const [existing] = await conn.query<RowDataPacket[]>(
+        'SELECT id FROM push_tokens WHERE expo_push_token = ? LIMIT 1',
+        [input.expoPushToken],
       );
-      return { id: String(existing[0].id), registered: true };
-    }
-    const id = crypto.randomUUID();
-    await this.db.execute(
-      `INSERT INTO push_tokens (id, user_id, expo_push_token, platform, device_name, is_active)
-       VALUES (?, ?, ?, ?, ?, 1)`,
-      [id, userId, input.expoPushToken, input.platform, input.deviceName ?? null],
-    );
-    return { id, registered: true };
+      if (existing[0]) {
+        await conn.execute(
+          `UPDATE push_tokens
+           SET user_id = ?, platform = ?, device_name = ?, is_active = 1, failed_count = 0, last_error = NULL, last_seen_at = NOW(3)
+           WHERE id = ?`,
+          [userId, input.platform, input.deviceName ?? null, existing[0].id],
+        );
+        return { id: String(existing[0].id), registered: true };
+      }
+      const id = await insertId('push_tokens', id => conn.execute(
+        `INSERT INTO push_tokens (id, user_id, expo_push_token, platform, device_name, is_active)
+         VALUES (?, ?, ?, ?, ?, 1)`,
+        [id, userId, input.expoPushToken, input.platform, input.deviceName ?? null],
+      ));
+      return { id, registered: true };
+    });
   }
 
   async deactivatePushToken(userId: string, expoPushToken: string) {
@@ -136,7 +156,7 @@ export class NotificationsService {
     body: string;
     metadata?: Record<string, unknown>;
     notificationId?: string;
-  }): Promise<{ inboxStored: boolean; pushAttempted: number; pushSucceeded: number }> {
+  }) {
     // Ensure fallback in-app notification is stored idempotently if not already inserted in-tx
     if (!payload.notificationId) {
       await this.create({
@@ -148,92 +168,131 @@ export class NotificationsService {
       });
     }
 
+    const result = {
+      inboxStored: true, pushAttempted: 0, pushAccepted: 0, pushUnknown: 0,
+      pushRejected: 0, pushReceiptUntracked: 0,
+    };
+    if (!this.config.PUSH_DELIVERY_ENABLED || this.config.NODE_ENV === 'test') return result;
     const tokens = await this.db.query<RowDataPacket[]>(
-      'SELECT id, expo_push_token FROM push_tokens WHERE user_id = ? AND is_active = 1',
+      `SELECT id, expo_push_token, last_seen_at FROM push_tokens WHERE user_id = ? AND is_active = 1
+       AND EXISTS (SELECT 1 FROM users WHERE users.id=push_tokens.user_id AND status='ACTIVE'
+         AND deleted_at IS NULL AND (role<>'CUSTOMER' OR notifications_enabled=1))`,
       [payload.userId],
     );
-    if (tokens.length === 0) {
-      return { inboxStored: true, pushAttempted: 0, pushSucceeded: 0 };
-    }
 
-    if (!this.config.PUSH_DELIVERY_ENABLED || this.config.NODE_ENV === 'test') {
-      return {
-        inboxStored: true,
-        pushAttempted: tokens.length,
-        pushSucceeded: tokens.length,
-      };
-    }
-
-    const messages = tokens.map((t) => ({
-      to: String(t.expo_push_token),
-      sound: 'default',
-      title: payload.title,
-      body: payload.body,
-      data: payload.metadata ?? {},
-    }));
-
-    try {
-      const res = await fetch(this.config.EXPO_PUSH_ENDPOINT, {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(messages),
-      });
-
-      if (!res.ok) {
-        const errText = await res.text();
-        this.obs.log('warn', 'expo_push_http_error', {
-          userId: payload.userId,
-          status: res.status,
-          body: errText.slice(0, 300),
-        });
-        return { inboxStored: true, pushAttempted: tokens.length, pushSucceeded: 0 };
+    for (let start = 0; start < tokens.length; start += 100) {
+      const batch = tokens.slice(start, start + 100);
+      result.pushAttempted += batch.length;
+      const messages = batch.map(t => ({
+        to: String(t.expo_push_token), sound: 'default', title: payload.title,
+        body: payload.body, data: payload.metadata ?? {},
+      }));
+      const tickets: TicketRef[] = [];
+      let response: ExpoResult[] = [];
+      try {
+        const data = await this.postExpo(this.config.EXPO_PUSH_ENDPOINT, messages);
+        if (Array.isArray(data)) response = data;
+      } catch {
+        this.obs.log('warn', 'expo_push_network_fallback');
       }
 
-      const body = (await res.json()) as {
-        data?: Array<{ status: string; details?: { error?: string }; message?: string }>;
-      };
-      const tickets = body.data ?? [];
-      let succeeded = 0;
-
-      for (let i = 0; i < tokens.length; i++) {
-        const tokenRow = tokens[i]!;
-        const ticket = tickets[i];
-        if (!ticket || ticket.status === 'ok') {
-          succeeded++;
-          await this.db.execute(
-            'UPDATE push_tokens SET failed_count = 0, last_error = NULL, last_seen_at = NOW(3) WHERE id = ?',
-            [tokenRow.id],
-          );
+      for (const [index, token] of batch.entries()) {
+        const ticket = response[index];
+        const registration = {
+          tokenId: String(token.id), registeredAt: new Date(token.last_seen_at).toISOString(),
+        };
+        if (ticket?.status === 'ok' && typeof ticket.id === 'string' && ticket.id) {
+          result.pushAccepted++;
+          tickets.push({ ...registration, ticketId: ticket.id });
+        } else if (ticket?.status === 'error') {
+          result.pushRejected++;
+          try {
+            await this.recordPushResult(registration, ticket);
+          } catch {
+            this.obs.log('error', 'expo_device_update_failed');
+          }
         } else {
-          const errCode = ticket.details?.error ?? ticket.message ?? 'PUSH_ERROR';
-          const disable = errCode === 'DeviceNotRegistered';
-          await this.db.execute(
-            `UPDATE push_tokens
-             SET failed_count = failed_count + 1,
-                 last_error = ?,
-                 is_active = CASE WHEN ? = 1 OR failed_count + 1 >= 5 THEN 0 ELSE is_active END
-             WHERE id = ?`,
-            [errCode.slice(0, 280), disable ? 1 : 0, tokenRow.id],
-          );
+          result.pushUnknown++;
         }
       }
 
-      return {
-        inboxStored: true,
-        pushAttempted: tokens.length,
-        pushSucceeded: succeeded,
-      };
-    } catch (err) {
-      // Fallback inbox already persisted; log warning without losing message
-      this.obs.log('warn', 'expo_push_network_fallback', {
-        userId: payload.userId,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return { inboxStored: true, pushAttempted: tokens.length, pushSucceeded: 0 };
+      if (tickets.length) {
+        // Separate receipt checks from send retries. No phone, message or device token in this job.
+        try {
+          await insertId('background_jobs', rowId => this.db.execute(
+            `INSERT INTO background_jobs (id, job_type, payload_json, status, run_at)
+             VALUES (?, 'CHECK_PUSH_RECEIPTS', ?, 'PENDING', DATE_ADD(NOW(3), INTERVAL 15 MINUTE))`,
+            [rowId, JSON.stringify({ tickets })],
+          ));
+        } catch {
+          result.pushReceiptUntracked += tickets.length;
+          this.obs.inc('dezzlr_push_untracked_total', undefined, tickets.length);
+          this.obs.log('error', 'expo_receipt_schedule_failed');
+        }
+      }
     }
+    for (const [outcome, count] of Object.entries({
+      accepted: result.pushAccepted, rejected: result.pushRejected, unknown: result.pushUnknown,
+    })) {
+      if (count) this.obs.inc('dezzlr_push_tickets_total', { outcome }, count);
+    }
+    return result;
+  }
+
+  private async postExpo(endpoint: string, body: unknown): Promise<unknown> {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10000),
+      redirect: 'error',
+    });
+    if (!res.ok) {
+      this.obs.log('warn', 'expo_push_http_error', { status: res.status });
+      throw new Error('Expo request failed');
+    }
+    return (await res.json())?.data;
+  }
+
+  async checkPushReceipts(payload: unknown): Promise<void> {
+    if (!this.config.PUSH_DELIVERY_ENABLED || this.config.NODE_ENV === 'test') return;
+    const { tickets } = receiptJob.parse(payload);
+    const url = new URL('getReceipts', this.config.EXPO_PUSH_ENDPOINT);
+    let data: unknown;
+    try {
+      data = await this.postExpo(url.href, { ids: tickets.map(t => t.ticketId) });
+    } catch {
+      throw new Error('Expo receipt lookup failed');
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new Error('Invalid Expo receipt response');
+    }
+    for (const ticket of tickets) {
+      const receipt = (data as Record<string, ExpoResult>)[ticket.ticketId];
+      const outcome = receipt?.status === 'ok' ? 'accepted'
+        : receipt?.status === 'error' ? 'rejected' : 'unknown';
+      this.obs.inc('dezzlr_push_receipts_total', { outcome });
+      if (receipt && outcome !== 'unknown') await this.recordPushResult(ticket, receipt);
+    }
+  }
+
+  private async recordPushResult(
+    registration: Pick<TicketRef, 'tokenId' | 'registeredAt'>,
+    result: ExpoResult,
+  ): Promise<void> {
+    // Do not deactivate a device that registered again after the original request.
+    const failed = result.status === 'error';
+    const unregistered = result.details?.error === 'DeviceNotRegistered';
+    await this.db.execute(
+      `UPDATE push_tokens SET is_active = IF(? OR (? AND failed_count >= 4), 0, is_active),
+        failed_count = IF(?, failed_count + 1, 0), last_error = ?
+       WHERE id = ? AND last_seen_at = ? AND is_active = 1`,
+      [
+        failed && unregistered, failed, failed,
+        failed ? (unregistered ? 'DeviceNotRegistered' : 'PUSH_ERROR') : null,
+        registration.tokenId, new Date(registration.registeredAt),
+      ],
+    );
   }
 
   async listForUser(userId: string) {

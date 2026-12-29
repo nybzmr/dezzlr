@@ -1,3 +1,4 @@
+import { listingPaise, listingRupees } from '../lib/listing-price';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ALLERGENS,
@@ -117,6 +118,7 @@ export function ListingEditorPage({
   const isRepublishMode = isCreateMode && Boolean(initialReuseListingId);
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [saving, setSaving] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [dedupNotice, setDedupNotice] = useState('');
@@ -164,8 +166,10 @@ export function ListingEditorPage({
 
   // Daily listing fields
   const [locationId, setLocationId] = useState(locations[0]?.id ?? '');
-  const [originalRupees, setOriginalRupees] = useState(320);
-  const [discountedRupees, setDiscountedRupees] = useState(149);
+  const [originalRupees, setOriginalRupees] = useState('320');
+  const [discountedRupees, setDiscountedRupees] = useState('149');
+  const originalPricePaise = listingPaise(originalRupees);
+  const discountedPricePaise = listingPaise(discountedRupees);
   const [totalQty, setTotalQty] = useState(8);
   const [maxPerOrder, setMaxPerOrder] = useState(5);
   const [batchCode, setBatchCode] = useState('');
@@ -270,14 +274,13 @@ export function ListingEditorPage({
 
   const loadEditorData = useCallback(async () => {
     setLoading(true);
+    setLoadError('');
     setError('');
     try {
       const [productRows, mediaRows, listingRows] = await Promise.all([
         apiFetch<MerchantProductItem[]>('/merchant/products?includeArchived=false'),
         apiFetch<MerchantMediaAsset[]>('/merchant/media?purpose=PRODUCT_IMAGE').catch(() => []),
-        apiFetch<MerchantListingItem[]>('/merchant/listings?includeArchived=true').catch(
-          () => [],
-        ),
+        apiFetch<MerchantListingItem[]>('/merchant/listings?includeArchived=true'),
       ]);
       setProducts(productRows);
       setMediaLibrary(mediaRows);
@@ -286,7 +289,7 @@ export function ListingEditorPage({
       if (!isCreateMode && id) {
         const found = listingRows.find((l) => l.id === id);
         if (!found) {
-          setError('Listing not found for this merchant.');
+          setLoadError('Listing not found for this merchant.');
           setExistingListing(null);
           return;
         }
@@ -294,8 +297,8 @@ export function ListingEditorPage({
         setSelectedProductId(found.productId ?? '');
         setLocationId(found.locationId);
         applyProductFields(found);
-        setOriginalRupees(Math.round(found.originalPricePaise / 100));
-        setDiscountedRupees(Math.round(found.discountedPricePaise / 100));
+        setOriginalRupees(listingRupees(found.originalPricePaise));
+        setDiscountedRupees(listingRupees(found.discountedPricePaise));
         setTotalQty(found.totalQty);
         setMaxPerOrder(found.maxPerOrder);
         setBatchCode(found.batchCode ?? '');
@@ -314,32 +317,36 @@ export function ListingEditorPage({
 
       if (initialReuseListingId) {
         const source = listingRows.find((l) => l.id === initialReuseListingId);
-        if (source) {
-          applyProductFields(source);
-          setLocationId(source.locationId);
-          setOriginalRupees(Math.round(source.originalPricePaise / 100));
-          setDiscountedRupees(Math.round(source.discountedPricePaise / 100));
-          setTotalQty(Math.max(1, source.totalQty));
-          setMaxPerOrder(source.maxPerOrder);
-          setBatchCode(source.batchCode ?? '');
-          if (source.productId && productRows.some((p) => p.id === source.productId)) {
-            setCreationMode('REUSE');
-            setSelectedProductId(source.productId);
-          }
+        if (!source) {
+          setLoadError('This earlier batch is unavailable. Choose another batch from Listings.');
+          return;
+        }
+        applyProductFields(source);
+        setLocationId(source.locationId);
+        setOriginalRupees(listingRupees(source.originalPricePaise));
+        setDiscountedRupees(listingRupees(source.discountedPricePaise));
+        setTotalQty(Math.max(1, source.totalQty));
+        setMaxPerOrder(source.maxPerOrder);
+        setBatchCode(source.batchCode ?? '');
+        if (source.productId && productRows.some((p) => p.id === source.productId)) {
+          setCreationMode('REUSE');
+          setSelectedProductId(source.productId);
         }
         return;
       }
 
       if (initialProductId) {
         const chosen = productRows.find((p) => p.id === initialProductId);
-        if (chosen) {
-          setCreationMode('REUSE');
-          setSelectedProductId(chosen.id);
-          applyProductFields(chosen);
+        if (!chosen) {
+          setLoadError('This saved product is unavailable. Choose another product from Listings.');
+          return;
         }
+        setCreationMode('REUSE');
+        setSelectedProductId(chosen.id);
+        applyProductFields(chosen);
       }
     } catch (e: any) {
-      setError(e?.message || 'Unable to load product and listing data.');
+      setLoadError(e?.message || 'Unable to load product and listing data.');
     } finally {
       setLoading(false);
     }
@@ -534,11 +541,11 @@ export function ListingEditorPage({
       showValidationError('Counter collection instructions must be between 5 and 300 characters.', 'listing-collection-input');
       return false;
     }
-    if (!Number.isFinite(originalRupees) || originalRupees < 11 || originalRupees > 10000) {
+    if (!Number.isFinite(originalPricePaise) || originalPricePaise < 1100 || originalPricePaise > 1_000_000) {
       showValidationError('Original price must be between ₹11 and ₹10,000.', 'listing-original-price');
       return false;
     }
-    if (!Number.isFinite(discountedRupees) || discountedRupees < 10 || discountedRupees >= originalRupees) {
+    if (!Number.isFinite(discountedPricePaise) || discountedPricePaise < 1000 || discountedPricePaise >= originalPricePaise) {
       showValidationError('Selling price must be at least ₹10 and strictly lower than original price.', 'listing-selling-price');
       return false;
     }
@@ -619,8 +626,8 @@ export function ListingEditorPage({
           body: JSON.stringify({
             productId: selectedProductId,
             locationId,
-            originalPricePaise: Math.round(originalRupees * 100),
-            discountedPricePaise: Math.round(discountedRupees * 100),
+            originalPricePaise,
+            discountedPricePaise,
             totalQty,
             maxPerOrder,
             pickupStart: selectedSlotWindow.pickupStart,
@@ -652,8 +659,8 @@ export function ListingEditorPage({
           dietaryType,
           portionLabel: portionLabel.trim() || undefined,
           imageUrl,
-          originalPricePaise: Math.round(originalRupees * 100),
-          discountedPricePaise: Math.round(discountedRupees * 100),
+          originalPricePaise,
+          discountedPricePaise,
           totalQty,
           maxPerOrder,
           pickupStart: selectedSlotWindow.pickupStart,
@@ -697,8 +704,8 @@ export function ListingEditorPage({
         listingType,
         portionLabel: portionLabel.trim() || undefined,
         imageUrl,
-        originalPricePaise: Math.round(originalRupees * 100),
-        discountedPricePaise: Math.round(discountedRupees * 100),
+        originalPricePaise,
+        discountedPricePaise,
         totalQty,
         maxPerOrder,
         storageInstructions: storageInstructions.trim(),
@@ -823,9 +830,20 @@ export function ListingEditorPage({
     );
   }
 
+  if (loadError) {
+    return (
+      <div role="alert" className="space-y-4 rounded-2xl bg-white p-6 text-sm">
+        <p>{loadError}</p>
+        <button type="button" className="rounded-xl bg-[#0B5D3B] px-4 py-3 font-bold text-white"
+          onClick={() => void loadEditorData()}>Retry</button>
+        <Link className="ml-4 underline" to="/listings">Back to Listings</Link>
+      </div>
+    );
+  }
+
   const discountPct =
-    originalRupees > 0 && discountedRupees < originalRupees
-      ? calculateDiscountPercent(originalRupees * 100, discountedRupees * 100)
+    originalPricePaise > 0 && discountedPricePaise < originalPricePaise
+      ? calculateDiscountPercent(originalPricePaise, discountedPricePaise)
       : 0;
 
   const isExpiredOrArchivedEdit = Boolean(
@@ -1437,14 +1455,14 @@ export function ListingEditorPage({
               </section>
             )}
 
-            {/* Section 3: Daily Pricing, Quantity & Predefined 1-Hour Pickup Slot */}
+            {/* Section 3: Daily Pricing, Quantity & Pickup Window */}
             <section className="space-y-4 rounded-2xl border border-[#E4DDD0] bg-white p-5">
               <div>
                 <h2 className="text-sm font-extrabold text-[#18221D]">
                   {isCreateMode ? '3. Daily Pricing, Stock & Pickup Slot' : 'Pricing, Stock & Pickup Slot'}
                 </h2>
                 <p className="text-xs text-stone-500">
-                  Choose a 1-hour store pickup window and set today’s selling price and quantity.
+                  Choose a pickup window from 15 minutes to 12 hours, in 15-minute steps. The window locks once an order is confirmed.
                 </p>
               </div>
 
@@ -1485,9 +1503,10 @@ export function ListingEditorPage({
                     type="number"
                     min={10}
                     max={10000}
+                    step="0.01"
                     required
                     value={discountedRupees}
-                    onChange={(e) => setDiscountedRupees(Number(e.target.value))}
+                    onChange={(e) => setDiscountedRupees(e.target.value)}
                     className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-xs font-bold text-[#0B5D3B]"
                   />
                 </label>
@@ -1498,9 +1517,10 @@ export function ListingEditorPage({
                     type="number"
                     min={11}
                     max={10000}
+                    step="0.01"
                     required
                     value={originalRupees}
-                    onChange={(e) => setOriginalRupees(Number(e.target.value))}
+                    onChange={(e) => setOriginalRupees(e.target.value)}
                     className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 text-xs font-semibold"
                   />
                 </label>
@@ -1547,7 +1567,7 @@ export function ListingEditorPage({
                   {!isCreateMode && existingListing && (
                     slotLockedByOrders ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-3 py-1 text-[11px] font-bold text-amber-900">
-                        <Lock className="h-3 w-3" /> Locked by confirmed order
+                        <Lock className="h-3 w-3" /> Locked by reservation
                       </span>
                     ) : (
                       <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-bold text-[#0B5D3B]">
@@ -1565,14 +1585,14 @@ export function ListingEditorPage({
 
                 {!isCreateMode && !slotChangeEnabled && existingListing && (
                   <div className="rounded-xl border border-[#D8D0C2] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#18221D]">
-                    Current confirmed window:{' '}
+                    Current pickup window{' '}
                     <strong>
                       {formatIstDateTime(existingListing.pickupStart)} –{' '}
                       {formatIstTimeRange(existingListing.pickupStart, existingListing.pickupEnd)}
                     </strong>
                     {slotLockedByOrders && (
                       <span className="mt-1 block text-[11px] font-normal text-stone-600">
-                        Confirmed customer orders already exist for this window, so the pickup timing cannot be changed.
+                        A customer has reserved this batch. You cannot change the pickup time while it is reserved.
                       </span>
                     )}
                   </div>
@@ -1806,11 +1826,11 @@ export function ListingEditorPage({
                   <div className="flex items-baseline justify-between border-t border-[#E4DDD0] pt-3">
                     <div>
                       <span className="text-lg font-extrabold text-[#0B5D3B]">
-                        {formatInr(Math.max(0, Math.round(discountedRupees * 100)))}
+                        {formatInr(Math.max(0, discountedPricePaise || 0))}
                       </span>
-                      {originalRupees > discountedRupees && (
+                      {originalPricePaise > discountedPricePaise && (
                         <span className="ml-1.5 text-xs text-stone-400 line-through">
-                          {formatInr(Math.round(originalRupees * 100))}
+                          {formatInr(originalPricePaise)}
                         </span>
                       )}
                       <div className="text-[10px] text-stone-500">

@@ -1,9 +1,9 @@
 import { formatInr, SupportedLocale } from '@dezzlr/shared';
 import { t } from '../lib/translations';
 
-export type PricingBreakdownMode = 'due' | 'paid' | 'refunded' | 'summary';
+type PricingBreakdownMode = 'due' | 'paid' | 'refunded' | 'summary';
 
-export interface PricingBreakdownProps {
+interface PricingBreakdownProps {
   foodSubtotalPaise: number;
   platformFeePaise: number;
   platformFeeTaxPaise?: number;

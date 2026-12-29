@@ -21,6 +21,7 @@ import { getAppConfig, validateEnvObject } from '../../src/config/env';
 import { DatabaseService } from '../../src/database/database.service';
 import { resetAdminPassword } from '../../src/database/cli-reset-admin-password';
 import { AuditService } from '../../src/modules/audit/audit.service';
+import { PlatformSettingsService } from '../../src/modules/platform/platform-settings.service';
 import { AuthService } from '../../src/modules/auth/auth.service';
 
 describe('Password Recovery, Email Providers & Admin Reset CLI Unit Tests', () => {
@@ -51,6 +52,19 @@ describe('Password Recovery, Email Providers & Admin Reset CLI Unit Tests', () =
       verifyPasswordResetOtpHash(secret, 'otp-1', 'user-1', 'EMAIL', 'zmrnyb@gmail.com', '000000', hash),
     ).toBe(false);
   });
+
+  test.each(['disabled', 'auto', 'smtp', 'resend'] as const)(
+    'public config reports effective production email delivery for %s', async mode => {
+      const settings = new PlatformSettingsService(
+        { query: async () => [{}] } as unknown as DatabaseService,
+        { ...baseConfig, NODE_ENV: 'production', EMAIL_PROVIDER: mode,
+          RESEND_API_KEY: undefined, SMTP_HOST: undefined }, {} as AuditService,
+      );
+      await expect(settings.getPublicConfig()).resolves.toMatchObject({
+        emailOtpEnabled: mode === 'smtp' || mode === 'resend',
+      });
+    },
+  );
 
   test('resolveEmailProvider and envSchema validate EMAIL_PROVIDER modes cleanly', () => {
     const consoleP = new ConsoleEmailProvider({ ...baseConfig, NODE_ENV: 'development' });
@@ -104,7 +118,7 @@ describe('Password Recovery, Email Providers & Admin Reset CLI Unit Tests', () =
         ...process.env,
         NODE_ENV: 'production',
         DB_PASSWORD: 'prod_strong_mysql_password_9876',
-        CORS_ORIGINS: 'https://dezzlr.in',
+        CORS_ORIGINS: 'https://dezzlr.com',
         PAYMENT_PROVIDER: 'razorpay',
         RAZORPAY_KEY_ID: 'rzp_live_actualkey123456',
         RAZORPAY_KEY_SECRET: 'actual_razorpay_live_secret_9876543210',
@@ -138,7 +152,7 @@ describe('Password Recovery, Email Providers & Admin Reset CLI Unit Tests', () =
         ...baseConfig,
         EMAIL_PROVIDER: 'resend',
         RESEND_API_KEY: 're_test_key',
-        EMAIL_FROM: 'Dezzlr <no-reply@dezzlr.in>',
+        EMAIL_FROM: 'Dezzlr <no-reply@dezzlr.com>',
       });
       await resend.sendPasswordResetOtp('zmrnyb@gmail.com', '654321', {
         fullName: 'Nayaab',

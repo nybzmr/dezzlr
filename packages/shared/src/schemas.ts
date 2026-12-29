@@ -9,13 +9,10 @@ import {
   DietaryType,
   DISPUTE_KINDS,
   DISPUTE_RESOLUTIONS,
-  DOCUMENT_TYPES,
   INCIDENT_SEVERITIES,
   INCIDENT_STATUSES,
   LISTING_CATEGORIES,
   LISTING_TYPES,
-  NO_SHOW_DEFAULT_OUTCOMES,
-  OFFLINE_PAYMENT_METHODS,
   PASSWORD_RECOVERY_CHANNELS,
   SUPPORTED_LOCALES,
   TAX_MODES,
@@ -44,7 +41,9 @@ export const indianPhoneSchema = z
     }
   });
 
+export const PRIVACY_NOTICE_VERSION = 'pilot-1';
 export const registerCustomerSchema = z.object({
+  noticeVersion: z.literal(PRIVACY_NOTICE_VERSION),
   email: z.string().email().max(190),
   password: z.string().min(8).max(128),
   fullName: z.string().trim().min(2).max(120),
@@ -83,6 +82,7 @@ export const loginSchema = z.object({
 });
 
 export const googleSignInSchema = z.object({
+  noticeVersion: z.literal(PRIVACY_NOTICE_VERSION).optional(),
   idToken: z.string().trim().min(8).max(4096),
 });
 export type GoogleSignInInput = z.infer<typeof googleSignInSchema>;
@@ -214,11 +214,6 @@ export const registerPushTokenSchema = z.object({
   deviceName: z.string().trim().max(120).optional(),
 });
 
-export const submitDocumentMetadataSchema = z.object({
-  docType: z.enum(DOCUMENT_TYPES),
-  documentNumber: z.string().trim().min(3).max(80),
-});
-
 export const createLocationSchema = z.object({
   name: z.string().trim().min(2).max(120),
   addressLine1: z.string().trim().min(4).max(240),
@@ -314,13 +309,15 @@ export interface IstEndTimeOption {
   isNextDay: boolean;
 }
 
-function parseIstDateBaseUtcMs(istDateStr: string): number | null {
+export function parseIstDateBaseUtcMs(istDateStr: string): number | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(istDateStr.trim());
   if (!match) return null;
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  return Date.UTC(year, month - 1, day, 0, 0, 0, 0) - IST_OFFSET_MS;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.toISOString().slice(0, 10) !== match[0]) return null;
+  return date.getTime() - IST_OFFSET_MS;
 }
 
 function format12hClockFromMinutes(totalMinutes: number): string {
@@ -748,6 +745,7 @@ export function resolveListingDietary(input: {
 }
 
 export const updateProfileSchema = z.object({
+  noticeVersion: z.literal(PRIVACY_NOTICE_VERSION).optional(),
   fullName: z.string().trim().min(2).max(120).optional(),
   email: z.string().email().max(190).optional(),
   preferredLocale: z.enum(SUPPORTED_LOCALES).optional(),
@@ -1007,6 +1005,9 @@ export const createReservationSchema = z.object({
     .max(20),
   pickupSlotStart: z.string().datetime().optional(),
   pickupSlotEnd: z.string().datetime().optional(),
+}).refine(v => Boolean(v.pickupSlotStart) === Boolean(v.pickupSlotEnd), {
+  path: ['pickupSlotEnd'],
+  message: 'Provide both pickup window boundaries or neither',
 });
 
 export const initiatePaymentSchema = z.object({
@@ -1040,12 +1041,8 @@ export const confirmQrCollectionSchema = z
 
 export const merchantCancelOrderSchema = z.object({
   reason: z.string().trim().min(4).max(300),
+  listingId: z.string().uuid().optional(),
   unsafeFood: z.boolean().default(false),
-});
-
-export const sellerNoShowDecisionSchema = z.object({
-  outcome: z.enum(['RESOLD', 'UNSOLD']),
-  note: z.string().trim().max(300).optional(),
 });
 
 export const createReviewSchema = z.object({
@@ -1063,19 +1060,18 @@ export const createSupportTicketSchema = z.object({
 
 export const updatePlatformSettingsSchema = z
   .object({
+    maxOrderValuePaise: z.number().int().min(1).max(2147483647).optional(),
+    maxDailyOrders: z.number().int().min(1).max(1000000).optional(),
+    maxActiveShops: z.number().int().min(1).max(10000).optional(),
+    reservationsPaused: z.boolean().optional(),
+    inviteOnly: z.boolean().optional(),
     feePercentBps: z.number().int().min(0).max(5000).optional(),
     feeMinPaise: z.number().int().min(0).max(50000).optional(),
     feeMaxPaise: z.number().int().min(0).max(50000).optional(),
     taxMode: z.enum(TAX_MODES).optional(),
     taxRateBps: z.number().int().min(0).max(2800).optional(),
-    cancellationRefundCutoffMinutes: z.number().int().min(0).max(1440).optional(),
-    refundFeeOnEarlyCancel: z.boolean().optional(),
-    sellerDecisionHours: z.number().int().min(1).max(168).optional(),
-    noShowDefaultOutcome: z.enum(NO_SHOW_DEFAULT_OUTCOMES).optional(),
     payoutHoldHours: z.number().int().min(0).max(720).optional(),
     maxOpenHoldsPerUser: z.number().int().min(1).max(20).optional(),
-    cancellationPolicyText: z.string().trim().min(10).max(600).optional(),
-    noShowPolicyText: z.string().trim().min(10).max(600).optional(),
     grievanceOfficerName: z.string().trim().min(2).max(120).optional(),
     grievanceOfficerEmail: z.string().email().max(190).optional(),
     grievanceOfficerPhone: z.string().trim().min(6).max(30).optional(),
@@ -1084,7 +1080,7 @@ export const updatePlatformSettingsSchema = z
     defaultLat: z.number().min(-90).max(90).optional(),
     defaultLng: z.number().min(-180).max(180).optional(),
     defaultRadiusKm: z.number().int().min(1).max(50).optional(),
-  })
+  }).strict()
   .superRefine((v, ctx) => {
     if (
       v.feeMinPaise !== undefined &&
@@ -1209,7 +1205,6 @@ export type UpdateListingInput = z.infer<typeof updateListingSchema>;
 export type CreateReservationInput = z.infer<typeof createReservationSchema>;
 export type InspectQrInput = z.infer<typeof inspectQrSchema>;
 export type ConfirmQrCollectionInput = z.infer<typeof confirmQrCollectionSchema>;
-export type SellerNoShowDecisionInput = z.infer<typeof sellerNoShowDecisionSchema>;
 export type UpsertPayoutAccountInput = z.infer<typeof upsertPayoutAccountSchema>;
 export type CreatePayoutBatchInput = z.infer<typeof createPayoutBatchSchema>;
 export type MarkPayoutBatchPaidInput = z.infer<typeof markPayoutBatchPaidSchema>;

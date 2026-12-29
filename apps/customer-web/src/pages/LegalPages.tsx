@@ -1,3 +1,4 @@
+import { CANCELLATION_POLICY, MISSED_PICKUP_POLICY, PAYMENT_EXCEPTIONS } from '@dezzlr/shared';
 import { ArrowLeft, FileText, ShieldCheck } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAuthCart } from '../context/AuthCartContext';
@@ -50,6 +51,7 @@ function PolicyShell({
           {children}
         </div>
 
+        <p className="text-sm font-bold">Pilot draft · Lawyer review pending</p>
         {publicConfig?.grievanceOfficer && (
           <footer className="rounded-2xl border border-[#E6DFD1] bg-[#FAF7F2] p-4 text-xs text-stone-700">
             <div className="flex items-center gap-1.5 font-extrabold text-[#18221D]">
@@ -88,7 +90,7 @@ export function PrivacyPolicyPage() {
           2. How Your Data Is Used
         </h2>
         <p>
-          Your information is used strictly to show nearby verified stores, verify your pickup QR code and mobile identity, process online payments and refunds, send order updates or store availability alerts (when opted in), and maintain food-safety traceability.
+          Your information is used strictly to show nearby verified stores, verify your pickup QR code and mobile identity, process online payments and refunds, provide order and security messages in your inbox, deliver optional push and store alerts when enabled, and maintain food-safety traceability.
         </p>
       </section>
 
@@ -97,7 +99,7 @@ export function PrivacyPolicyPage() {
           3. What Stores Can See
         </h2>
         <p>
-          Partner stores only receive your first name and order reservation details needed to prepare and hand over your order during collection. Stores do not have access to your payment card details or personal login credentials.
+          The collection screen shows your first name and order details. Reviews, reports and disputes can also include information you submit. Stores do not have access to your payment card details or personal login credentials.
         </p>
       </section>
 
@@ -106,7 +108,7 @@ export function PrivacyPolicyPage() {
           4. Account Deletion & Financial Record Retention
         </h2>
         <p>
-          You may permanently delete and anonymize your personal account from the Account Deletion page once active orders settle. Anonymized financial ledgers, invoices, refund references, and dispute records are retained as required by applicable tax and payment laws.
+          Account deletion is available once active orders and disputes close. It removes profile contacts, devices, preferences and inbox messages and ends access. Internal IDs, consent history, transaction and case records remain linkable. Backups, service providers and unresolved reports can retain personal data. Contact support to request review.
         </p>
       </section>
     </PolicyShell>
@@ -124,7 +126,7 @@ export function TermsConditionsPage() {
           1. Marketplace Role
         </h2>
         <p>
-          Dezzlr operates an online marketplace connecting customers with FSSAI-verified bakeries, cafes, restaurants, and food stores offering itemized surplus food during scheduled pickup slots.
+          Dezzlr operates an online marketplace connecting customers with participating bakeries, cafes, restaurants, and food stores offering itemized surplus food during scheduled pickup slots.
         </p>
       </section>
 
@@ -135,6 +137,9 @@ export function TermsConditionsPage() {
         <p>
           Customers pay the listed food price together with any applicable platform fee and taxes online at checkout. Once confirmed, stores cannot request extra payment at the pickup counter for items covered by your receipt.
         </p>
+        <p>{CANCELLATION_POLICY}</p>
+        <p>{MISSED_PICKUP_POLICY}</p>
+        <p>{PAYMENT_EXCEPTIONS}</p>
       </section>
 
       <section className="space-y-2">
@@ -142,7 +147,7 @@ export function TermsConditionsPage() {
           3. Confirmed Pickup Slot & Collection
         </h2>
         <p>
-          Each confirmed reservation guarantees the exact product name, itemized food price, and confirmed 1-hour pickup window shown on your ticket. Present your QR ticket or 6-character code within the pickup slot at the store counter.
+          The ticket records the item, price and confirmed pickup window. Present your QR ticket or pickup code within the pickup slot at the store counter.
         </p>
       </section>
 
@@ -159,9 +164,6 @@ export function TermsConditionsPage() {
 }
 
 export function RefundPolicyPage() {
-  const { publicConfig } = useAuthCart();
-  const policies = publicConfig?.policies;
-
   return (
     <PolicyShell
       title="Cancellation and Refund Policy"
@@ -172,14 +174,8 @@ export function RefundPolicyPage() {
           1. Customer Cancellations
         </h2>
         <p>
-          {policies?.cancellationPolicyText ??
-            'Cancel at least 30 minutes before pickup start for a full refund (food + platform fee). Later cancellations go to the seller-decision flow. Merchant cancellations or food-safety blocks always receive a full refund including the platform fee.'}
+          {CANCELLATION_POLICY}
         </p>
-        {policies && (
-          <p className="text-xs text-stone-600">
-            Standard early-cancellation cutoff: {policies.cancellationRefundCutoffMinutes} minutes before pickup window start.
-          </p>
-        )}
       </section>
 
       <section className="space-y-2">
@@ -187,8 +183,7 @@ export function RefundPolicyPage() {
           2. Missed Pickups (No-Shows)
         </h2>
         <p>
-          {policies?.noShowPolicyText ??
-            'If you do not collect within the pickup window, the merchant has 12 hours to mark the order resold (food amount refunded; platform fee kept) or unsold (merchant keeps the food amount). If no decision is made in time, the food amount is refunded automatically.'}
+          {MISSED_PICKUP_POLICY}
         </p>
       </section>
 
@@ -197,7 +192,7 @@ export function RefundPolicyPage() {
           3. Store Cancellations & Food-Safety Holds
         </h2>
         <p>
-          If a store cancels your reservation or halts distribution due to a freshness or food-safety issue, 100% of your payment (food price + platform fee) is refunded automatically.
+          If a store cancels your reservation or halts distribution due to a freshness or food-safety issue, the system requests a full refund including fees and applicable tax. Check Orders and contact support if it remains pending or fails.
         </p>
       </section>
 
@@ -206,8 +201,9 @@ export function RefundPolicyPage() {
           4. Order Disputes
         </h2>
         <p>
-          If a store was closed during your confirmed slot, you arrived on time and were unable to collect, or received an incorrect order, you may raise a dispute from your Orders page within the dispute window for admin review.
+          Report a closed store or an unsuccessful pickup within 24 hours of the missed pickup. Report wrong or unsafe food within 24 hours of collection. Open the order and select the dispute option. If the dispute is decided in your favour, we refund the full payment including the platform fee.
         </p>
+        <p>{PAYMENT_EXCEPTIONS}</p>
       </section>
     </PolicyShell>
   );

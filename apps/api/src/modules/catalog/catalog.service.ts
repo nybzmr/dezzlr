@@ -1,7 +1,6 @@
-import crypto from 'node:crypto';
+import { insertId } from '../../database/identifiers';
 import { Inject, Injectable } from '@nestjs/common';
 import { PoolConnection, RowDataPacket } from 'mysql2/promise';
-import { z } from 'zod';
 import {
   Allergen,
   CreateListingInput,
@@ -67,7 +66,7 @@ function normalizedSetEq(a: string[], b: string[]): boolean {
   return sa.length === sb.length && sa.every((v, idx) => v === sb[idx]);
 }
 
-export function mapProductRow(row: RowDataPacket) {
+function mapProductRow(row: RowDataPacket) {
   return {
     id: String(row.id),
     merchantId: String(row.merchant_id),
@@ -92,7 +91,7 @@ export function mapProductRow(row: RowDataPacket) {
   };
 }
 
-export function mapListingRow(row: RowDataPacket) {
+function mapListingRow(row: RowDataPacket) {
   return {
     id: String(row.id),
     merchantId: String(row.merchant_id),
@@ -160,7 +159,6 @@ export class CatalogService {
       if (subscribers.length === 0) return;
       const storeName = String(subscribers[0]!.business_name);
       const locName = String(subscribers[0]!.location_name);
-      const batchTag = crypto.randomBytes(3).toString('hex');
       for (const sub of subscribers) {
         const userId = String(sub.user_id);
         const favNotifId = await this.notifications.create({
@@ -176,7 +174,7 @@ export class CatalogService {
           title: `${storeName} just listed tonight`,
           body: `${listingTitle} is now available at ${locName}.`,
           metadata: { listingId, locationId },
-          dedupeKey: `notify:fav:${listingId}:${userId}:${batchTag}`,
+          dedupeKey: `notify:fav:${listingId}:${userId}:${favNotifId}`,
           notificationId: favNotifId,
         });
       }
@@ -245,11 +243,10 @@ export class CatalogService {
       allergens: input.allergens,
       dietaryTags: input.dietaryTags,
     });
-    const productId = crypto.randomUUID();
     const listingType = input.listingType ?? 'ITEM';
 
     return this.db.withTransaction(async (conn) => {
-      await conn.execute(
+      const productId = await insertId('products', productId => conn.execute(
         `INSERT INTO products
           (id, merchant_id, title, description, category, listing_type, dietary_type,
            portion_label, image_url, allergens_json, dietary_tags_json,
@@ -270,7 +267,7 @@ export class CatalogService {
           input.storageInstructions,
           input.collectionInstructions,
         ],
-      );
+      ));
 
       await this.audit.record(
         {
@@ -515,9 +512,12 @@ export class CatalogService {
        FROM food_listings fl
        JOIN merchant_locations ml ON ml.id = fl.location_id
        WHERE fl.merchant_id = ?
+         AND (? = 'MERCHANT_OWNER' OR EXISTS(SELECT 1 FROM merchant_staff ms
+           WHERE ms.merchant_id=fl.merchant_id AND ms.user_id=? AND ms.is_active=1
+             AND (ms.location_id IS NULL OR ms.location_id=fl.location_id)))
          ${archiveClause}
        ORDER BY fl.created_at DESC`,
-      [merchantId],
+      [merchantId,user.role,user.id],
     );
     return rows.map(mapListingRow);
   }
@@ -581,7 +581,7 @@ export class CatalogService {
       this.assertMerchantComplianceForActive(merchantRows[0]);
     }
 
-    let targetListingId: string = crypto.randomUUID();
+    let targetListingId: string;
     const status = publishImmediately ? 'ACTIVE' : 'DRAFT';
     const maxPerOrder = input.maxPerOrder ?? 5;
 
@@ -759,8 +759,8 @@ export class CatalogService {
         if (existingProduct[0]) {
           productId = String(existingProduct[0].id);
         } else {
-          productId = crypto.randomUUID();
-          await conn.execute(
+          const { title, description, category, imageUrl, storageInstructions, collectionInstructions } = input;
+          productId = await insertId('products', productId => conn.execute(
             `INSERT INTO products
               (id, merchant_id, title, description, category, listing_type, dietary_type,
                portion_label, image_url, allergens_json, dietary_tags_json,
@@ -769,19 +769,19 @@ export class CatalogService {
             [
               productId,
               merchantId,
-              input.title,
-              input.description,
-              input.category,
+              title,
+              description,
+              category,
               listingType,
               resolvedDiet.dietaryType,
               input.portionLabel ?? null,
-              input.imageUrl,
+              imageUrl,
               JSON.stringify(resolvedDiet.allergens),
               JSON.stringify(resolvedDiet.dietaryTags),
-              input.storageInstructions,
-              input.collectionInstructions,
+              storageInstructions,
+              collectionInstructions,
             ],
-          );
+          ));
         }
 
         details = {
@@ -870,7 +870,7 @@ export class CatalogService {
           ],
         );
       } else {
-        await conn.execute(
+        targetListingId = await insertId('food_listings', targetListingId => conn.execute(
           `INSERT INTO food_listings
             (id, merchant_id, product_id, location_id, title, description, category, listing_type, image_url,
              original_price_paise, discounted_price_paise, total_qty, available_qty, reserved_qty, collected_qty,
@@ -905,7 +905,7 @@ export class CatalogService {
             details.portionLabel,
             status,
           ],
-        );
+        ));
 
         if (replacedSourceRow && !replacedSourceRow.archived_at) {
           const prevStatus = String(replacedSourceRow.status);
@@ -978,7 +978,7 @@ export class CatalogService {
 
     if (status === 'ACTIVE') {
       await this.notifyUsualSubscribers(
-        targetListingId,
+        createdResult.mapped.id,
         input.locationId,
         createdResult.title,
       );
@@ -1267,6 +1267,7 @@ export class CatalogService {
       if (!existing) {
         throw Errors.notFound('LISTING_NOT_FOUND', 'Listing not found');
       }
+      await this.merchants.assertStaffCanOperateLocation(user, merchantId, String(existing.location_id));
       this.assertListingMutable(
         existing,
         'Blocked listings cannot be activated by merchants',

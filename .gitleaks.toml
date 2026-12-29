@@ -1,0 +1,22 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "Exact synthetic validation inputs and local development example"
+condition = "AND"
+paths = ['(?:^|/)(?:\.env\.example|apps/api/test/unit/(?:core|google-auth|password-recovery|razorpay-gateway)\.spec\.ts)$']
+regexes = [
+  '^1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c$',
+  '^3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c$',
+  '^4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d$',
+  '^7c6b5a49382716f5e4d3c2b1a0f9e8d7c6b5a4f3e2$',
+  '^9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c$',
+  '^ZGV2LW9ubHktcGF5b3V0LWtleS1jaGFuZ2UtcHJvZCE=$',
+  '^actual_razorpay_live_secret_9876543210$',
+  '^prod-qr-secret-key-with-at-least-32-characters-03$',
+  '^rzp_secret_123456$',
+  '^wrong-secret-at-least-32-chars-long$',
+]

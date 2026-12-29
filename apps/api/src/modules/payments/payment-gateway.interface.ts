@@ -33,6 +33,7 @@ export interface RefundResult {
 }
 
 export interface CapturePaymentInput {
+  simulatedOrderId?: string;
   gatewayPaymentId: string;
   amountPaise: number;
   currency: string;
@@ -54,7 +55,7 @@ export interface PaymentGateway {
     gatewayPaymentId: string;
     amountPaise: number;
     reason: string;
-    ref?: string;
+    ref: string;
   }): Promise<RefundResult>;
   fetchRefunds(paymentId: string): Promise<GatewayRefundDetails[]>;
 }

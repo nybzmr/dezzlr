@@ -1,3 +1,4 @@
+import { useDialogFocus } from './useDialogFocus';
 import { useEffect, useId } from 'react';
 
 export interface ConfirmDialogProps {
@@ -29,6 +30,7 @@ export function ConfirmDialog({
   onCancel,
 }: ConfirmDialogProps) {
   const titleId = useId();
+  const dialog = useDialogFocus<HTMLDivElement>(open);
   const messageId = useId();
 
   useEffect(() => {
@@ -58,11 +60,13 @@ export function ConfirmDialog({
       }}
     >
       <div
+        ref={dialog}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={messageId}
-        className="w-full max-w-sm rounded-2xl border border-[#E6DFD1] bg-[#FCF9F3] p-5 shadow-xl"
+        className="max-h-[90dvh] w-full overflow-y-auto max-w-sm rounded-2xl border border-[#E6DFD1] bg-[#FCF9F3] p-5 shadow-xl"
         onClick={(event) => event.stopPropagation()}
       >
         <h2 id={titleId} className="text-base font-bold text-[#18231D]">

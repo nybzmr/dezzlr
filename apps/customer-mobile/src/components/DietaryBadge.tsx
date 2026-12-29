@@ -3,7 +3,7 @@ import Svg, { Polygon } from 'react-native-svg';
 import { DietaryType, SupportedLocale } from '@dezzlr/shared';
 import { t } from '../i18n/translations';
 
-export function resolveMobileDietaryType(
+function resolveMobileDietaryType(
   dietaryType?: string | null,
   allergens?: string[],
   dietaryTags?: string[],

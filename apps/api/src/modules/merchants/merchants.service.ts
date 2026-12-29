@@ -1,4 +1,6 @@
-import crypto from 'node:crypto';
+import { lockPilot, checkShopLimit } from '../platform/pilot';
+import { PoolConnection } from 'mysql2/promise';
+import { insertId } from '../../database/identifiers';
 import { Inject, Injectable } from '@nestjs/common';
 import { RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
@@ -115,6 +117,10 @@ export class MerchantsService {
 
   async getMerchantDashboardProfile(user: AuthUser) {
     const merchantId = await this.resolveMerchantIdForUser(user);
+    const owner = user.role === 'MERCHANT_OWNER';
+    const [pilot] = await this.db.query<RowDataPacket[]>(`SELECT s.*,COALESCE(d.reservations,0) AS used
+      FROM platform_settings s LEFT JOIN pilot_daily_usage d ON d.ist_day=DATE(UTC_TIMESTAMP()+INTERVAL 330 MINUTE)
+      WHERE s.id='default'`);
     const [merchantRows, locations, documents, staff, profileRequests] = await Promise.all([
       this.db.query<RowDataPacket[]>(
         'SELECT * FROM merchants WHERE id = ? LIMIT 1',
@@ -151,31 +157,36 @@ export class MerchantsService {
       ),
     ]);
 
+    const membership = staff.find(row=>row.user_id===user.id && row.is_active);
+    if (!owner && !membership) throw Errors.forbidden('STAFF_ACCESS_DENIED','Inactive or missing staff membership');
     const m = merchantRows[0];
     if (!m) throw Errors.notFound('MERCHANT_NOT_FOUND', 'Merchant profile not found');
 
     return {
+      staffRole:membership?.staff_role,
+      pilot: pilot && {paused:Boolean(pilot.reservations_paused),daily:Number(pilot.max_daily_orders),
+        used:Number(pilot.used),maxPaise:Number(pilot.max_order_value_paise),shops:Number(pilot.max_active_shops)},
       merchant: {
         id: m.id,
         businessName: m.business_name,
-        legalName: m.legal_name,
+        legalName: owner ? m.legal_name : undefined,
         businessType: m.business_type,
         publicDescription: m.public_description ?? null,
         logoUrl: m.logo_url ?? null,
         coverImageUrl: m.cover_image_url ?? null,
         openingHoursText: m.opening_hours_text ?? null,
-        publicContactPhone: m.public_contact_phone ?? m.contact_phone ?? null,
-        fssaiLicenseNo: m.fssai_license_no,
+        publicContactPhone: m.public_contact_phone ?? (owner ? m.contact_phone : null) ?? null,
+        fssaiLicenseNo: owner ? m.fssai_license_no : undefined,
         fssaiValidUntil: m.fssai_valid_until,
         fssaiStatus: m.fssai_status,
-        gstNo: m.gst_no,
-        contactPhone: m.contact_phone,
+        gstNo: owner ? m.gst_no : undefined,
+        contactPhone: owner ? m.contact_phone : undefined,
         verificationStatus: m.verification_status,
-        verificationNotes: m.verification_notes,
+        verificationNotes: owner ? m.verification_notes : undefined,
         verifiedAt: m.verified_at,
         createdAt: m.created_at,
       },
-      locations: locations.map((l) => ({
+      locations: locations.filter(l=>owner || !membership?.location_id || l.id===membership.location_id).map((l) => ({
         id: l.id,
         name: l.name,
         addressLine1: l.address_line1,
@@ -191,7 +202,7 @@ export class MerchantsService {
         avgRating: Number(l.avg_rating),
         reviewCount: Number(l.review_count),
       })),
-      documents: documents.map((d) => ({
+      documents: (owner ? documents : []).map((d) => ({
         id: d.id,
         docType: d.doc_type,
         documentNumber: d.document_number,
@@ -204,7 +215,7 @@ export class MerchantsService {
         reviewedAt: d.reviewed_at,
         createdAt: d.created_at,
       })),
-      staff: staff.map((s) => ({
+      staff: (owner ? staff : []).map((s) => ({
         id: s.id,
         userId: s.user_id,
         fullName: s.full_name,
@@ -215,7 +226,7 @@ export class MerchantsService {
         locationName: s.location_name,
         isActive: Boolean(s.is_active),
       })),
-      profileRequests: profileRequests.map((pr) => ({
+      profileRequests: (owner ? profileRequests : []).map((pr) => ({
         id: String(pr.id),
         businessName: pr.business_name ? String(pr.business_name) : null,
         publicDescription: pr.public_description ? String(pr.public_description) : null,
@@ -291,9 +302,8 @@ export class MerchantsService {
       buffer: file.buffer,
     });
 
-    const docId = crypto.randomUUID();
-    await this.db.withTransaction(async (conn) => {
-      await conn.execute(
+    const docId = await this.db.withTransaction(async (conn) => {
+      const docId = await insertId('merchant_documents', docId => conn.execute(
         `INSERT INTO merchant_documents
           (id, merchant_id, doc_type, document_number, file_name, storage_key, mime_type, file_size_bytes, sha256_hex, file_url, status)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'PENDING')`,
@@ -308,7 +318,7 @@ export class MerchantsService {
           saved.fileSizeBytes,
           saved.sha256Hex,
         ],
-      );
+      ));
 
       await conn.execute(
         `UPDATE merchants
@@ -338,6 +348,7 @@ export class MerchantsService {
         },
         conn,
       );
+      return docId;
     });
 
     return {
@@ -368,14 +379,22 @@ export class MerchantsService {
     };
   }
 
+  private async changeActiveShops<T>(write: (conn: PoolConnection) => Promise<T>, activating: boolean) {
+    return this.db.withTransaction(async conn => {
+      const limits = await lockPilot(conn, true);
+      const result = await write(conn);
+      if (activating) await checkShopLimit(conn, Number(limits.max_active_shops));
+      return result;
+    });
+  }
+
   async createLocation(
     user: AuthUser,
     input: z.infer<typeof createLocationSchema>,
     meta?: { ip?: string; requestId?: string },
   ) {
     const merchantId = await this.resolveMerchantIdForUser(user);
-    const locationId = crypto.randomUUID();
-    await this.db.execute(
+    const locationId = await this.changeActiveShops(conn => insertId('merchant_locations', locationId => conn.execute(
       `INSERT INTO merchant_locations
         (id, merchant_id, name, address_line1, neighborhood, city, postal_code, lat, lng, location, phone, pickup_instructions, pickup_slots_json, is_active)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ST_GeomFromText(?, 4326, 'axis-order=long-lat'), ?, ?, ?, 1)`,
@@ -394,7 +413,7 @@ export class MerchantsService {
         input.pickupInstructions,
         JSON.stringify([...DEFAULT_STORE_PICKUP_SLOTS]),
       ],
-    );
+    )), true);
 
     await this.audit.record({
       actorUserId: user.id,
@@ -440,11 +459,11 @@ export class MerchantsService {
     const nextActive =
       input.isActive !== undefined ? (input.isActive ? 1 : 0) : Number(existing.is_active);
 
-    await this.db.execute(
+    const write = (executor: Pick<DatabaseService | PoolConnection, 'execute'>) => executor.execute(
       `UPDATE merchant_locations
        SET name = ?, address_line1 = ?, neighborhood = ?, city = ?, postal_code = ?,
            lat = ?, lng = ?, location = ST_GeomFromText(?, 4326, 'axis-order=long-lat'),
-           phone = ?, pickup_instructions = ?, pickup_slots_json = ?, is_active = ?
+           phone = ?, pickup_instructions = ?, pickup_slots_json = ?, is_active = COALESCE(?, is_active)
        WHERE id = ? AND merchant_id = ?`,
       [
         nextName,
@@ -458,11 +477,14 @@ export class MerchantsService {
         nextPhone,
         nextInstructions,
         JSON.stringify(nextSlots),
-        nextActive,
+        input.isActive === undefined ? null : nextActive,
         locationId,
         merchantId,
       ],
     );
+
+    if (input.isActive === undefined) await write(this.db);
+    else await this.changeActiveShops(async conn => { await write(conn); }, input.isActive);
 
     await this.audit.record({
       actorUserId: user.id,
@@ -490,10 +512,10 @@ export class MerchantsService {
   ) {
     const merchantId = await this.resolveMerchantIdForUser(user);
     await this.assertLocationBelongsToMerchant(merchantId, locationId);
-    await this.db.execute(
+    await this.changeActiveShops(conn => conn.execute(
       'UPDATE merchant_locations SET is_active = ? WHERE id = ? AND merchant_id = ?',
       [isActive ? 1 : 0, locationId, merchantId],
-    );
+    ), isActive);
     return { id: locationId, isActive };
   }
 
@@ -516,11 +538,8 @@ export class MerchantsService {
       throw Errors.conflict('EMAIL_EXISTS', 'A user with this email already exists');
     }
 
-    const staffUserId = crypto.randomUUID();
-    const membershipId = crypto.randomUUID();
-
-    await this.db.withTransaction(async (conn) => {
-      await conn.execute(
+    const { membershipId, staffUserId } = await this.db.withTransaction(async (conn) => {
+      const staffUserId = await insertId('users', staffUserId => conn.execute(
         `INSERT INTO users (id, email, phone, password_hash, full_name, role, status)
          VALUES (?, ?, ?, ?, ?, 'MERCHANT_STAFF', 'ACTIVE')`,
         [
@@ -530,8 +549,8 @@ export class MerchantsService {
           hashPassword(input.password),
           input.fullName,
         ],
-      );
-      await conn.execute(
+      ));
+      const membershipId = await insertId('merchant_staff', membershipId => conn.execute(
         `INSERT INTO merchant_staff (id, merchant_id, location_id, user_id, staff_role, is_active)
          VALUES (?, ?, ?, ?, ?, 1)`,
         [
@@ -541,7 +560,7 @@ export class MerchantsService {
           staffUserId,
           input.staffRole,
         ],
-      );
+      ));
       await this.audit.record(
         {
           actorUserId: user.id,
@@ -555,6 +574,7 @@ export class MerchantsService {
         },
         conn,
       );
+      return { membershipId, staffUserId };
     });
 
     return { id: membershipId, userId: staffUserId, email, staffRole: input.staffRole };
@@ -667,7 +687,7 @@ export class MerchantsService {
       }
 
       const requiresApproval = String(merchant.verification_status) === 'VERIFIED';
-      const requestId = crypto.randomUUID();
+      let requestId: string;
 
       if (requiresApproval) {
         await conn.execute(
@@ -679,7 +699,7 @@ export class MerchantsService {
           [merchantId],
         );
 
-        await conn.execute(
+        requestId = await insertId('merchant_profile_requests', requestId => conn.execute(
           `INSERT INTO merchant_profile_requests
             (id, merchant_id, requested_by_user_id, business_name, public_description, logo_url, cover_image_url, opening_hours_text, public_contact_phone, status)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
@@ -694,7 +714,7 @@ export class MerchantsService {
             input.openingHoursText ?? null,
             input.publicContactPhone ?? null,
           ],
-        );
+        ));
       } else {
         await conn.execute(
           `UPDATE merchants
@@ -722,7 +742,7 @@ export class MerchantsService {
           ],
         );
 
-        await conn.execute(
+        requestId = await insertId('merchant_profile_requests', requestId => conn.execute(
           `INSERT INTO merchant_profile_requests
             (id, merchant_id, requested_by_user_id, business_name, public_description, logo_url, cover_image_url, opening_hours_text, public_contact_phone, status, review_notes, reviewed_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'APPROVED', 'Applied directly prior to store verification approval', NOW(3))`,
@@ -737,7 +757,7 @@ export class MerchantsService {
             input.openingHoursText ?? null,
             input.publicContactPhone ?? null,
           ],
-        );
+        ));
       }
 
       await this.audit.record(
@@ -776,7 +796,6 @@ export class MerchantsService {
            SUM(CASE WHEN status = 'EXPIRED' THEN 1 ELSE 0 END) AS expired_orders,
            SUM(CASE WHEN status = 'MERCHANT_CANCELLED' THEN 1 ELSE 0 END) AS merchant_cancelled_orders,
            SUM(CASE WHEN status = 'REFUNDED' THEN 1 ELSE 0 END) AS refunded_orders,
-           SUM(CASE WHEN status = 'NO_SHOW' THEN 1 ELSE 0 END) AS no_show_pending_orders,
            SUM(CASE WHEN status = 'NO_SHOW_FORFEITED' THEN 1 ELSE 0 END) AS no_show_forfeited_orders,
            COALESCE(SUM(CASE WHEN status = 'COLLECTED' THEN COALESCE(merchant_confirmed_amount_paise, food_subtotal_paise) ELSE 0 END), 0) AS direct_food_collected_paise,
            COALESCE(SUM(CASE WHEN status = 'COLLECTED' AND merchant_confirmed_payment_method = 'UPI' THEN COALESCE(merchant_confirmed_amount_paise, food_subtotal_paise) ELSE 0 END), 0) AS direct_upi_paise,
@@ -844,7 +863,6 @@ export class MerchantsService {
         expiredOrders: Number(os.expired_orders ?? 0),
         merchantCancelledOrders: Number(os.merchant_cancelled_orders ?? 0),
         refundedOrders: Number(os.refunded_orders ?? 0),
-        noShowPendingOrders: Number(os.no_show_pending_orders ?? 0),
         noShowForfeitedOrders: Number(os.no_show_forfeited_orders ?? 0),
       },
       prepaidSummary: {
@@ -853,7 +871,6 @@ export class MerchantsService {
         noShowForfeitsPaise: Number(os.no_show_forfeits_paise ?? 0),
         refundsPaise: Number(os.refunds_paise ?? 0),
         platformFeesPaise: Number(os.platform_fees_paise ?? 0),
-        noShowPendingOrders: Number(os.no_show_pending_orders ?? 0),
         noShowForfeitedOrders: Number(os.no_show_forfeited_orders ?? 0),
       },
       directFoodCollection: {

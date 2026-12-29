@@ -3,7 +3,7 @@ import { hmacSha256Base64Url, timingSafeEqualString } from '../../common/crypto'
 
 export const CHECKOUT_TOKEN_TTL_SECONDS = 600; // 10 minutes
 
-export interface CheckoutTokenPayload {
+interface CheckoutTokenPayload {
   attemptId: string;
   customerId: string;
   exp: number;

@@ -1,3 +1,4 @@
+import { TaskPage } from '@dezzlr/shared-ui';
 import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
@@ -387,6 +388,186 @@ export function StoreProfilePage({
       setAddingBranch(false);
     }
   };
+
+  if (showAddBranch) {
+    return (
+      <TaskPage>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h1 id="add-branch-modal-title" className="text-base font-extrabold text-[#18221D]">
+              Add Store Counter / Branch
+            </h1>
+            <p className="mt-0.5 text-xs text-stone-500">
+              Use current GPS while at the counter or enter the street address manually.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={addingBranch}
+            onClick={() => setShowAddBranch(false)}
+            aria-label="Go back"
+            className="rounded-lg p-2 text-stone-600 hover:bg-stone-100 hover:text-stone-700"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {addBranchErr && (
+          <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800">
+            {addBranchErr}
+          </div>
+        )}
+
+        <form onSubmit={handleAddBranch} className="mt-4 space-y-3 text-xs">
+          <div className="flex justify-end">
+            <AsyncButton
+              type="button"
+              busy={detectingNewBranchGps}
+              busyLabel="Detecting..."
+              icon={<LocateFixed className="h-3.5 w-3.5" />}
+              disabled={addingBranch}
+              onClick={() => void detectCurrentStoreLocation('NEW')}
+              className="rounded-xl border border-[#0B5D3B] bg-[#EFF7F1] px-3 py-1.5 text-[11px] font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
+            >
+              Use Current Location (GPS)
+            </AsyncButton>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="block font-bold text-[#18221D]">
+              Branch / Counter Name
+              <input
+                required
+                minLength={2}
+                disabled={addingBranch}
+                value={newBranchName}
+                onChange={(e) => setNewBranchName(e.target.value)}
+                placeholder="e.g. Station Road Counter"
+                className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
+              />
+            </label>
+            <label className="block font-bold text-[#18221D]">
+              Counter Phone (optional)
+              <input
+                disabled={addingBranch}
+                value={newBranchPhone}
+                onChange={(e) => setNewBranchPhone(e.target.value)}
+                placeholder="+91..."
+                className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
+              />
+            </label>
+            <label className="block font-bold text-[#18221D] sm:col-span-2">
+              Street Address
+              <input
+                required
+                minLength={4}
+                disabled={addingBranch}
+                value={newBranchAddress}
+                onChange={(e) => setNewBranchAddress(e.target.value)}
+                placeholder="Shop number, street, landmark"
+                className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
+              />
+            </label>
+            <label className="block font-bold text-[#18221D]">
+              Locality / Area
+              <input
+                required
+                disabled={addingBranch}
+                value={newBranchNeighborhood}
+                onChange={(e) => setNewBranchNeighborhood(e.target.value)}
+                placeholder="Sadar Bazaar"
+                className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
+              />
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block font-bold text-[#18221D]">
+                City
+                <input
+                  required
+                  disabled={addingBranch}
+                  value={newBranchCity}
+                  onChange={(e) => setNewBranchCity(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
+                />
+              </label>
+              <label className="block font-bold text-[#18221D]">
+                PIN Code
+                <input
+                  required
+                  disabled={addingBranch}
+                  value={newBranchPostal}
+                  onChange={(e) => setNewBranchPostal(e.target.value)}
+                  placeholder="262701"
+                  className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
+                />
+              </label>
+            </div>
+          </div>
+
+          <label className="block font-bold text-[#18221D]">
+            Customer Counter Pickup Instructions
+            <input
+              required
+              minLength={5}
+              disabled={addingBranch}
+              value={newBranchInstructions}
+              onChange={(e) => setNewBranchInstructions(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
+            />
+          </label>
+
+          <CollapsibleSection title="Manual GPS Coordinates" defaultOpen={false}>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block font-bold text-[#18221D]">
+                Latitude
+                <input
+                  type="number"
+                  step="0.0001"
+                  required
+                  disabled={addingBranch}
+                  value={newBranchLat}
+                  onChange={(e) => setNewBranchLat(Number(e.target.value))}
+                  className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 font-mono"
+                />
+              </label>
+              <label className="block font-bold text-[#18221D]">
+                Longitude
+                <input
+                  type="number"
+                  step="0.0001"
+                  required
+                  disabled={addingBranch}
+                  value={newBranchLng}
+                  onChange={(e) => setNewBranchLng(Number(e.target.value))}
+                  className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 font-mono"
+                />
+              </label>
+            </div>
+          </CollapsibleSection>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              disabled={addingBranch || detectingNewBranchGps}
+              onClick={() => setShowAddBranch(false)}
+              className="rounded-xl border border-[#D8D0C2] bg-white px-4 py-2 font-bold text-stone-700 hover:bg-stone-50 disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <AsyncButton
+              type="submit"
+              busy={addingBranch}
+              busyLabel="Adding Branch..."
+              disabled={detectingNewBranchGps}
+              className="rounded-xl bg-[#0B5D3B] px-5 py-2 font-bold text-white hover:bg-[#08452B]"
+            >
+              Save New Branch
+            </AsyncButton>
+          </div>
+        </form>
+      </TaskPage>
+    );
+  }
 
   return (
     <div className="space-y-5">
@@ -1043,197 +1224,6 @@ export function StoreProfilePage({
         </div>
       </div>
 
-      {/* Add Store Branch Modal */}
-      {showAddBranch && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="add-branch-modal-title"
-          onClick={() => {
-            if (!addingBranch) setShowAddBranch(false);
-          }}
-        >
-          <div
-            className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[#E4DDD0] bg-white p-5 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2 id="add-branch-modal-title" className="text-base font-extrabold text-[#18221D]">
-                  Add Store Counter / Branch
-                </h2>
-                <p className="mt-0.5 text-xs text-stone-500">
-                  Use current GPS while at the counter or enter the street address manually.
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={addingBranch}
-                onClick={() => setShowAddBranch(false)}
-                aria-label="Close modal"
-                className="rounded-lg p-1 text-stone-400 hover:bg-stone-100 hover:text-stone-700"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {addBranchErr && (
-              <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800">
-                {addBranchErr}
-              </div>
-            )}
-
-            <form onSubmit={handleAddBranch} className="mt-4 space-y-3 text-xs">
-              <div className="flex justify-end">
-                <AsyncButton
-                  type="button"
-                  busy={detectingNewBranchGps}
-                  busyLabel="Detecting..."
-                  icon={<LocateFixed className="h-3.5 w-3.5" />}
-                  disabled={addingBranch}
-                  onClick={() => void detectCurrentStoreLocation('NEW')}
-                  className="rounded-xl border border-[#0B5D3B] bg-[#EFF7F1] px-3 py-1.5 text-[11px] font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
-                >
-                  Use Current Location (GPS)
-                </AsyncButton>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label className="block font-bold text-[#18221D]">
-                  Branch / Counter Name
-                  <input
-                    required
-                    minLength={2}
-                    disabled={addingBranch}
-                    value={newBranchName}
-                    onChange={(e) => setNewBranchName(e.target.value)}
-                    placeholder="e.g. Station Road Counter"
-                    className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
-                  />
-                </label>
-                <label className="block font-bold text-[#18221D]">
-                  Counter Phone (optional)
-                  <input
-                    disabled={addingBranch}
-                    value={newBranchPhone}
-                    onChange={(e) => setNewBranchPhone(e.target.value)}
-                    placeholder="+91..."
-                    className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
-                  />
-                </label>
-                <label className="block font-bold text-[#18221D] sm:col-span-2">
-                  Street Address
-                  <input
-                    required
-                    minLength={4}
-                    disabled={addingBranch}
-                    value={newBranchAddress}
-                    onChange={(e) => setNewBranchAddress(e.target.value)}
-                    placeholder="Shop number, street, landmark"
-                    className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
-                  />
-                </label>
-                <label className="block font-bold text-[#18221D]">
-                  Locality / Area
-                  <input
-                    required
-                    disabled={addingBranch}
-                    value={newBranchNeighborhood}
-                    onChange={(e) => setNewBranchNeighborhood(e.target.value)}
-                    placeholder="Sadar Bazaar"
-                    className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
-                  />
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="block font-bold text-[#18221D]">
-                    City
-                    <input
-                      required
-                      disabled={addingBranch}
-                      value={newBranchCity}
-                      onChange={(e) => setNewBranchCity(e.target.value)}
-                      className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
-                    />
-                  </label>
-                  <label className="block font-bold text-[#18221D]">
-                    PIN Code
-                    <input
-                      required
-                      disabled={addingBranch}
-                      value={newBranchPostal}
-                      onChange={(e) => setNewBranchPostal(e.target.value)}
-                      placeholder="262701"
-                      className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
-                    />
-                  </label>
-                </div>
-              </div>
-
-              <label className="block font-bold text-[#18221D]">
-                Customer Counter Pickup Instructions
-                <input
-                  required
-                  minLength={5}
-                  disabled={addingBranch}
-                  value={newBranchInstructions}
-                  onChange={(e) => setNewBranchInstructions(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2"
-                />
-              </label>
-
-              <CollapsibleSection title="Manual GPS Coordinates" defaultOpen={false}>
-                <div className="grid grid-cols-2 gap-3">
-                  <label className="block font-bold text-[#18221D]">
-                    Latitude
-                    <input
-                      type="number"
-                      step="0.0001"
-                      required
-                      disabled={addingBranch}
-                      value={newBranchLat}
-                      onChange={(e) => setNewBranchLat(Number(e.target.value))}
-                      className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 font-mono"
-                    />
-                  </label>
-                  <label className="block font-bold text-[#18221D]">
-                    Longitude
-                    <input
-                      type="number"
-                      step="0.0001"
-                      required
-                      disabled={addingBranch}
-                      value={newBranchLng}
-                      onChange={(e) => setNewBranchLng(Number(e.target.value))}
-                      className="mt-1 w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2 font-mono"
-                    />
-                  </label>
-                </div>
-              </CollapsibleSection>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  disabled={addingBranch || detectingNewBranchGps}
-                  onClick={() => setShowAddBranch(false)}
-                  className="rounded-xl border border-[#D8D0C2] bg-white px-4 py-2 font-bold text-stone-700 hover:bg-stone-50 disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-                <AsyncButton
-                  type="submit"
-                  busy={addingBranch}
-                  busyLabel="Adding Branch..."
-                  disabled={detectingNewBranchGps}
-                  className="rounded-xl bg-[#0B5D3B] px-5 py-2 font-bold text-white hover:bg-[#08452B]"
-                >
-                  Save New Branch
-                </AsyncButton>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
 
       <ConfirmDialog
         open={confirmOverwriteReq}

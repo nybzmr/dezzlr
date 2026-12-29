@@ -134,6 +134,14 @@ describe('RazorpayGateway HTTP & simulated lookups', () => {
     );
   });
 
+  test.each(['failed', 'unknown', undefined])('does not credit an unconfirmed refund (%s)', async status => {
+    const gateway = new RazorpayGateway({ ...getAppConfig(true), PAYMENT_PROVIDER: 'razorpay' });
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ id: 'rfnd_test', status }) });
+    await expect(gateway.refundPayment({
+      gatewayPaymentId: 'pay_test', amountPaise: 100, reason: 'Test', ref: 'refund-test-123',
+    })).rejects.toThrow(/refund/i);
+  });
+
   test('refundPayment sends notes.ref and fetchRefunds parses Razorpay refunds in razorpay mode; simulated mode remembers refunds by ref', async () => {
     const prodCfg = {
       ...getAppConfig(true),
@@ -176,6 +184,7 @@ describe('RazorpayGateway HTTP & simulated lookups', () => {
     });
     expect(rRes).toEqual({ gatewayRefundId: 'rfnd_rzp_1', status: 'PROCESSED' });
     const [, postInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(postInit.headers).toMatchObject({ 'X-Refund-Idempotency': 'ref-uuid-1' });
     expect(JSON.parse(String(postInit.body))).toEqual({
       amount: 5000,
       notes: { reason: 'Goodwill', ref: 'ref-uuid-1' },

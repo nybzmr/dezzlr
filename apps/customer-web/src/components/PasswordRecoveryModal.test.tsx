@@ -33,6 +33,7 @@ describe('PasswordSecurityModal', () => {
     render(
       <PasswordSecurityModal
         userEmail="user@example.com"
+        emailOtpEnabled
         emailVerified={true}
         phoneVerified={true}
         userPhone="+919876543210"

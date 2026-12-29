@@ -1,9 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   FlatList,
-  Image,
   Modal,
   Pressable,
   RefreshControl,
@@ -20,45 +19,15 @@ import { Ionicons } from '@expo/vector-icons';
 import { useQuery } from '@tanstack/react-query';
 import { router } from 'expo-router';
 import {
-  calculateOrderTotals,
-  DEFAULT_RESERVATION_FEE_CONFIG,
-  DietaryType,
+  DiscoveryStoreSummary,
+  includedFees,
   formatInr,
   LAKHIMPUR_LOCALITIES,
-  LISTING_TYPE_LABELS,
-  ListingType,
 } from '@dezzlr/shared';
-import { DietaryBadge } from '../../src/components/DietaryBadge';
-import { PickupSlotBanner } from '../../src/components/PickupSlotBanner';
+import { ShopImage } from '../../src/components/ShopImage';
 import { useMobile } from '../../src/context/MobileContext';
 import { t } from '../../src/i18n/translations';
-import { ASSET_BASE_URL, mobileFetch } from '../../src/lib/api';
-
-interface DiscoveryItem {
-  id: string;
-  locationId: string;
-  businessName: string;
-  locationName: string;
-  neighborhood: string;
-  avgRating: number;
-  reviewCount: number;
-  title: string;
-  description: string;
-  category: string;
-  listingType: ListingType;
-  dietaryType?: DietaryType;
-  portionLabel?: string | null;
-  imageUrl: string;
-  originalPricePaise: number;
-  discountedPricePaise: number;
-  availableQty: number;
-  soldTonightCount?: number;
-  pickupStart: string;
-  pickupEnd: string;
-  allergens: string[];
-  dietaryTags: string[];
-  estimatedPlatformFeePaise?: number;
-}
+import { mobileFetch } from '../../src/lib/api';
 
 type DietFilter = 'ALL' | 'VEG' | 'EGG' | 'NON_VEG';
 
@@ -69,7 +38,6 @@ export default function TonightScreen() {
     locality,
     setLocality,
     radiusKm,
-    publicConfig,
     favorites,
     isFavorited,
     toggleFavorite,
@@ -91,50 +59,22 @@ export default function TonightScreen() {
   const [locModalOpen, setLocModalOpen] = useState(false);
   const [gpsStatusMsg, setGpsStatusMsg] = useState('');
 
+  const hi = locale === 'hi';
+  const filters = new URLSearchParams();
+  if (dietFilter !== 'ALL') filters.set('dietaryType', dietFilter);
+  if (under200) filters.set('maxTotalPaise', '19999');
+  if (before9Pm) filters.set('pickupEndBy21Ist', '1');
+  const query = new URLSearchParams(filters.toString());
+  query.set('lat', String(locality.lat));
+  query.set('lng', String(locality.lng));
+  query.set('radiusKm', String(radiusKm));
+  if (search.trim()) query.set('q', search.trim());
+  const path = `/discovery/stores?${query.toString()}`;
   const { data, isLoading, isError, refetch, isFetching } = useQuery({
-    queryKey: [
-      'mobile-discovery',
-      locality.lat,
-      locality.lng,
-      radiusKm,
-      search,
-      dietFilter,
-    ],
-    queryFn: async () => {
-      const qs = new URLSearchParams({
-        lat: String(locality.lat),
-        lng: String(locality.lng),
-        radiusKm: String(radiusKm),
-      });
-      if (search.trim()) qs.set('q', search.trim());
-      if (dietFilter !== 'ALL') qs.set('dietaryType', dietFilter);
-      return mobileFetch<{ items: DiscoveryItem[] }>(
-        `/discovery/listings?${qs.toString()}`,
-        { auth: false },
-      );
-    },
+    queryKey: ['mobile-discovery', path],
+    queryFn: () => mobileFetch<{ items: DiscoveryStoreSummary[] }>(path, { auth: false }),
   });
-
-  const feeRule = publicConfig?.feeRule ?? DEFAULT_RESERVATION_FEE_CONFIG;
-
-  const items = useMemo(() => {
-    const raw = data?.items ?? [];
-    return raw.filter((item) => {
-      if (under200 && item.discountedPricePaise > 20_000) return false;
-      if (before9Pm) {
-        const endDate = new Date(item.pickupEnd);
-        if (endDate.getHours() > 21 || (endDate.getHours() === 21 && endDate.getMinutes() > 0)) {
-          return false;
-        }
-      }
-      return true;
-    });
-  }, [data?.items, before9Pm, under200]);
-
-  const totalRemaining = useMemo(
-    () => items.reduce((acc, item) => acc + item.availableQty, 0),
-    [items],
-  );
+  const items = data?.items ?? [];
 
   const handleUseGps = async () => {
     setGpsStatusMsg('');
@@ -171,106 +111,46 @@ export default function TonightScreen() {
     }
   };
 
-  const renderCard = ({ item }: { item: DiscoveryItem }) => {
-    const imgSrc = item.imageUrl.startsWith('/assets/')
-      ? `${ASSET_BASE_URL}${item.imageUrl}`
-      : item.imageUrl;
-    const totals = calculateOrderTotals(item.discountedPricePaise, feeRule);
-    const allInclusivePaise = totals.totalPayablePaise;
+  const renderCard = ({ item }: { item: DiscoveryStoreSummary }) => {
     const bellActive = isFavorited(item.locationId);
-
+    const suffix = filters.toString();
     return (
-      <Pressable
-        onPress={() => router.push(`/listing/${item.id}`)}
-        style={[
-          styles.card,
-          numColumns > 1 ? { flex: 1, marginHorizontal: 6 } : undefined,
-        ]}
-      >
-        <View style={styles.imageWrap}>
-          <Image source={{ uri: imgSrc }} style={styles.cardImage} />
-          <View style={styles.stockBadge}>
-            <Text style={styles.stockBadgeText}>
-              {item.availableQty === 1
-                ? t(locale, 'lastOneLabel')
-                : `${item.availableQty} ${t(locale, 'leftLabel')}`}
+      <View style={[styles.card, numColumns > 1 && { flex: 1, marginHorizontal: 6 }]}>
+        <Pressable accessibilityRole="button"
+          onPress={() => router.push(`/stores/${item.locationId}${suffix ? '?' + suffix : ''}`)}>
+          <View style={styles.imageWrap}>
+            <ShopImage path={item.coverImageUrl} style={styles.cardImage} />
+            <View style={styles.stockBadge}>
+              <Text style={styles.stockBadgeText}>
+                {item.activeListingCount} {hi ? 'आइटम' : item.activeListingCount === 1 ? 'offer' : 'offers'}
+              </Text>
+            </View>
+          </View>
+          <View style={styles.cardBody}>
+            <Text style={styles.cardTitle}>{item.businessName}</Text>
+            <Text style={styles.storeLine}>
+              {item.locationName} · {item.neighborhood} · {(item.distanceMeters / 1000).toFixed(1)} km
+            </Text>
+            {item.reviewCount > 0 && (
+              <Text style={styles.ratingText}>★ {item.avgRating.toFixed(1)} ({item.reviewCount})</Text>
+            )}
+            <Text style={styles.priceNow}>
+              {hi ? 'शुरुआती मूल्य' : 'From'} {formatInr(item.startingFromTotalPaise)}
+            </Text>
+            <Text style={styles.desc}>
+              {includedFees(locale, item.startingPlatformFeePaise, item.startingPlatformFeeTaxPaise)}
             </Text>
           </View>
-          <Pressable
-            onPress={() => void handleBellPress(item.locationId)}
-            style={[styles.bellBtn, bellActive && styles.bellBtnActive]}
-          >
-            <Ionicons
-              name={bellActive ? 'notifications' : 'notifications-outline'}
-              size={18}
-              color={bellActive ? '#0B5D3B' : '#18221D'}
-            />
-          </Pressable>
-        </View>
-
-        <View style={styles.cardBody}>
-          <View style={styles.titleRow}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.cardTitle} numberOfLines={2}>
-                {item.title}
-              </Text>
-              <Text style={styles.storeLine}>
-                {item.businessName} · {item.neighborhood}
-              </Text>
-            </View>
-            <DietaryBadge
-              dietaryType={item.dietaryType}
-              allergens={item.allergens}
-              dietaryTags={item.dietaryTags}
-              locale={locale}
-              compact
-            />
-          </View>
-
-          <View style={styles.metaRow}>
-            <View style={styles.typePill}>
-              <Text style={styles.typePillText}>
-                {LISTING_TYPE_LABELS[item.listingType] ?? item.listingType}
-              </Text>
-            </View>
-            {item.portionLabel ? (
-              <Text style={styles.portionText}>{item.portionLabel}</Text>
-            ) : null}
-            {item.reviewCount > 0 ? (
-              <Text style={styles.ratingText}>
-                ★ {Number(item.avgRating).toFixed(1)} ({item.reviewCount})
-              </Text>
-            ) : null}
-          </View>
-
-          <PickupSlotBanner
-            pickupStart={item.pickupStart}
-            pickupEnd={item.pickupEnd}
-            locale={locale}
-            variant="card"
-          />
-
-          <View style={styles.priceRow}>
-            <View style={styles.priceLeft}>
-              <Text style={styles.priceNow}>
-                {formatInr(allInclusivePaise)}
-              </Text>
-              <Text style={styles.priceWorth}>
-                {formatInr(item.originalPricePaise)} {t(locale, 'worthLabel')}
-              </Text>
-              {item.soldTonightCount ? (
-                <Text style={styles.goneText}>
-                  · {item.soldTonightCount} {t(locale, 'goneTonightLabel')}
-                </Text>
-              ) : null}
-            </View>
-          </View>
-
-          <Text style={styles.desc} numberOfLines={2}>
-            {item.description}
-          </Text>
-        </View>
-      </Pressable>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={hi ? 'दुकान के अलर्ट' : 'Shop alerts'}
+          accessibilityState={{ selected: bellActive }}
+          onPress={() => void handleBellPress(item.locationId)}
+          style={[styles.bellBtn, bellActive && styles.bellBtnActive]}>
+          <Ionicons name={bellActive ? 'notifications' : 'notifications-outline'} size={20} color="#0B5D3B" />
+        </Pressable>
+      </View>
     );
   };
 
@@ -322,7 +202,7 @@ export default function TonightScreen() {
           <View style={styles.heroCountRow}>
             <Text style={styles.heroTitle}>{t(locale, 'navTonight')}</Text>
             <Text style={styles.heroCount}>
-              {totalRemaining} items {t(locale, 'leftLabel')}
+              {items.length} {hi ? 'दुकानें' : 'shops'}
             </Text>
           </View>
 
@@ -330,6 +210,8 @@ export default function TonightScreen() {
           <View style={styles.searchWrap}>
             <Ionicons name="search" size={16} color="#5E6B63" />
             <TextInput
+              maxLength={100}
+              accessibilityLabel={t(locale, 'searchPlaceholder')}
               value={search}
               onChangeText={setSearch}
               placeholder={t(locale, 'searchPlaceholder')}
@@ -381,7 +263,7 @@ export default function TonightScreen() {
                   before9Pm && styles.filterChipTextActive,
                 ]}
               >
-                Before 9 PM
+                {hi ? 'रात 9 बजे तक' : 'Ends by 9 pm IST'}
               </Text>
             </Pressable>
 
@@ -395,7 +277,7 @@ export default function TonightScreen() {
                   under200 && styles.filterChipTextActive,
                 ]}
               >
-                Under ₹200
+                {hi ? '₹200 से कम' : 'Under ₹200'}
               </Text>
             </Pressable>
           </ScrollView>
@@ -414,7 +296,7 @@ export default function TonightScreen() {
             {favorites.map((fav) => (
               <Pressable
                 key={fav.locationId}
-                onPress={() => setSearch(fav.businessName)}
+                onPress={() => router.push(`/stores/${fav.locationId}`)}
                 style={styles.usualChip}
               >
                 <Ionicons name="notifications" size={14} color="#0B5D3B" />
@@ -468,7 +350,7 @@ export default function TonightScreen() {
       ) : null}
 
       <View style={[styles.sectionPad, { maxWidth, alignSelf: 'center', width: '100%' }]}>
-        <Text style={styles.sectionHeading}>{t(locale, 'allNearbyHeading')}</Text>
+        <Text style={styles.sectionHeading}>{hi ? 'आस-पास की दुकानें' : 'Nearby shops'}</Text>
       </View>
     </View>
   );
@@ -479,7 +361,7 @@ export default function TonightScreen() {
         key={numColumns}
         data={items}
         numColumns={numColumns}
-        keyExtractor={(item) => item.id}
+        keyExtractor={(item) => item.locationId}
         renderItem={renderCard}
         ListHeaderComponent={headerComponent}
         contentContainerStyle={{ paddingBottom: 30 }}
@@ -501,7 +383,7 @@ export default function TonightScreen() {
           ) : (
             <View style={[styles.emptyBox, { maxWidth: 520, alignSelf: 'center' }]}>
               <Text style={styles.emptyText}>
-                {isError ? t(locale, 'offlineRetry') : t(locale, 'noDeals')}
+                {isError ? t(locale, 'offlineRetry') : hi ? 'अभी कोई दुकान नहीं मिली' : 'No matching shops right now'}
               </Text>
               <Pressable onPress={() => void refetch()} style={styles.retryBtn}>
                 <Text style={styles.retryBtnText}>{t(locale, 'retry')}</Text>
@@ -688,28 +570,10 @@ const styles = StyleSheet.create({
   },
   bellBtnActive: { backgroundColor: '#E3F2EA' },
   cardBody: { padding: 14, gap: 8 },
-  titleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 },
-  cardTitle: { fontSize: 16, fontWeight: '900', color: '#18221D' },
-  storeLine: { fontSize: 12, fontWeight: '700', color: '#0B5D3B', marginTop: 2 },
-  metaRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
-  typePill: {
-    borderRadius: 999,
-    backgroundColor: '#F6F1E7',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-  },
-  typePillText: { fontSize: 10, fontWeight: '800', color: '#4F5B54' },
-  portionText: { fontSize: 11, fontWeight: '600', color: '#5E6B63' },
+  cardTitle: { fontSize: 18, fontWeight: '900', color: '#18221D' },
+  storeLine: { fontSize: 13, fontWeight: '600', color: '#0B5D3B' },
   ratingText: { fontSize: 11, fontWeight: '800', color: '#8A5A00' },
-  priceRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' },
-  priceLeft: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', gap: 6 },
   priceNow: { fontSize: 20, fontWeight: '900', color: '#0B5D3B' },
-  priceWorth: {
-    fontSize: 12,
-    color: '#6E7A72',
-    textDecorationLine: 'line-through',
-  },
-  goneText: { fontSize: 11, fontWeight: '700', color: '#5E6B63' },
   desc: { fontSize: 12, color: '#4F5B54', lineHeight: 17 },
   emptyBox: {
     margin: 20,

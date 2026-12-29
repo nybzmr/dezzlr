@@ -7,38 +7,16 @@ import {
   Wallet,
 } from 'lucide-react';
 import {
+  type FinanceSummaryResponse,
   formatInr,
   formatPayableStatusLabel,
   formatSignedInr,
 } from '@dezzlr/shared';
 import { AsyncButton } from '@dezzlr/shared-ui';
+import { financeRange } from '../lib/finance-range';
 import { ApiError, apiFetch } from '../lib/api';
 
-interface FinanceSummaryResponse {
-  from: string | null;
-  to: string | null;
-  orderCount: number;
-  grossChargedPaise: number;
-  refundedPaise: number;
-  platformFeeRetainedPaise: number;
-  merchantSharePaise: number;
-  merchantPayableByStatus: Record<string, number>;
-  paidOutPaise: number;
-  checkPaise: number;
-  unsettledCaptured: {
-    orderCount: number;
-    amountPaise: number;
-  };
-}
-
 type RangePreset = 'ALL' | 'TODAY' | '7D' | '30D' | 'CUSTOM';
-
-function isoDateLocal(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
 
 export function FinancePage({
   onError,
@@ -87,20 +65,16 @@ export function FinancePage({
     void loadSummary('', '');
   }, [loadSummary]);
 
-  const applyPreset = (nextPreset: RangePreset, daysBack: number | null) => {
+  const applyPreset = (nextPreset: RangePreset, days: number | null) => {
     setPreset(nextPreset);
     if (nextPreset === 'CUSTOM') return;
-    if (daysBack === null) {
+    if (days === null) {
       setFromDate('');
       setToDate('');
       void loadSummary('', '');
       return;
     }
-    const end = new Date();
-    const start = new Date();
-    start.setDate(start.getDate() - daysBack);
-    const f = isoDateLocal(start);
-    const t = isoDateLocal(end);
+    const { from: f, to: t } = financeRange(days);
     setFromDate(f);
     setToDate(t);
     void loadSummary(f, t);
@@ -125,7 +99,7 @@ export function FinancePage({
             {(
               [
                 ['ALL', 'All Time', null],
-                ['TODAY', 'Today', 0],
+                ['TODAY', 'Today', 1],
                 ['7D', 'Last 7d', 7],
                 ['30D', 'Last 30d', 30],
                 ['CUSTOM', 'Custom Range', null],
@@ -245,6 +219,15 @@ export function FinancePage({
               Settled Orders: <strong>{summary.orderCount}</strong>
             </div>
           </div>
+
+          <section className="rounded-2xl border border-stone-200 bg-white p-4">
+            <h3 className="font-bold">Duplicate charges</h3>
+            <p className="text-sm">Refunded · {formatInr(summary.duplicateCharges.refundedPaise)}</p>
+            <p className={summary.duplicateCharges.outstandingPaise ? 'font-bold text-amber-800' : 'text-sm'}>
+              Awaiting refund · {formatInr(summary.duplicateCharges.outstandingPaise)}
+            </p>
+            <p className="text-xs text-stone-600">Extra charges are tracked separately from order revenue. Check refund jobs for delays.</p>
+          </section>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
             <div className="rounded-2xl border border-[#E4DDD0] bg-white p-4">

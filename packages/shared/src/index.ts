@@ -1,5 +1,7 @@
 export * from './constants';
 export * from './dispute';
+export * from './discovery';
+export * from './finance';
 export * from './formatters';
 export * from './lakhimpur';
 export * from './money';

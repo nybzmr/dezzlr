@@ -3,7 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { formatIstDate, formatIstTime, SupportedLocale } from '@dezzlr/shared';
 import { t } from '../i18n/translations';
 
-export function formatSlotWindow(
+function formatSlotWindow(
   startIso?: string | null,
   endIso?: string | null,
   locale: SupportedLocale = 'en',

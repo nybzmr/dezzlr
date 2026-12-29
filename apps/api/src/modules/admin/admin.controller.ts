@@ -101,6 +101,7 @@ export class AdminController {
 
   @Get('documents/:docId/file')
   @Header('Cache-Control', 'private, no-store')
+  @Header('Cross-Origin-Resource-Policy', 'same-origin')
   async downloadMerchantDoc(
     @Param('docId') docId: string,
     @Res() res: Response,
@@ -109,7 +110,7 @@ export class AdminController {
     res.setHeader('Content-Type', file.mimeType);
     res.setHeader(
       'Content-Disposition',
-      `inline; filename="${file.fileName.replace(/"/g, '')}"`,
+      `attachment; filename="${file.fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}"`,
     );
     res.send(file.buffer);
   }
@@ -165,7 +166,7 @@ export class AdminController {
     body: z.infer<typeof updateUserStatusSchema>,
     @Req() req: RequestWithContext,
   ) {
-    return this.admin.updateUserStatus(user, id, body.status, {
+    return this.admin.updateUserStatus(user, id, body, {
       ip: req.ip,
       requestId: req.requestId,
     });
@@ -222,5 +223,11 @@ export class AdminController {
   @Get('audit-logs')
   listAuditLogs() {
     return this.admin.listAuditLogs();
+  }
+
+  @Get('sms-usage')
+  @Header('Cache-Control', 'private, no-store')
+  getSmsUsage() {
+    return this.admin.getSmsUsage();
   }
 }

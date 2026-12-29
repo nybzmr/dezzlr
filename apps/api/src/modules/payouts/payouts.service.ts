@@ -1,4 +1,7 @@
-import crypto from 'node:crypto';
+import { insertId } from '../../database/identifiers';
+import { getFinanceSummary } from './finance-summary';
+import { parseDateRange } from '../../common/date-range';
+import { checkPayoutLedger } from './payout-ledger';
 import { Inject, Injectable } from '@nestjs/common';
 import { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import {
@@ -15,7 +18,7 @@ import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../auth/auth.types';
 import { MerchantsService } from '../merchants/merchants.service';
 
-export interface CreatePayableInput {
+interface CreatePayableInput {
   orderId: string;
   merchantId: string;
   amountPaise: number;
@@ -23,14 +26,6 @@ export interface CreatePayableInput {
   disputeStatus?: string;
   payoutHoldHours: number;
   now?: Date;
-}
-
-function parseIstDateBoundary(dateStr: string | undefined, endOfDay: boolean): Date | null {
-  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) return null;
-  const parsed = new Date(
-    `${dateStr.trim()}${endOfDay ? 'T23:59:59.999+05:30' : 'T00:00:00.000+05:30'}`,
-  );
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
 function formatPaiseToRupeesString(paise: number): string {
@@ -50,23 +45,6 @@ function csvCell(value: string, sanitizeFormula = false): string {
     return `"${text.replace(/"/g, '""')}"`;
   }
   return text;
-}
-
-function parseDateParam(raw: string | undefined, isEndBoundary: boolean): Date | null {
-  if (!raw || raw.trim().length === 0) return null;
-  const trimmed = raw.trim();
-  let parsed: Date;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    parsed = new Date(
-      isEndBoundary ? `${trimmed}T23:59:59.999Z` : `${trimmed}T00:00:00.000Z`,
-    );
-  } else {
-    parsed = new Date(trimmed);
-  }
-  if (Number.isNaN(parsed.getTime())) {
-    throw Errors.badRequest('INVALID_DATE_RANGE', `Invalid date parameter: ${raw}`);
-  }
-  return parsed;
 }
 
 function maskPayoutAccount(row: RowDataPacket) {
@@ -128,14 +106,13 @@ export class PayoutsService {
         : input.payoutHoldHours <= 0
           ? 'ELIGIBLE'
           : 'PENDING_HOLD';
-    const payableId = crypto.randomUUID();
 
-    await conn.execute(
+    const payableId = await insertId('merchant_payables', payableId => conn.execute(
       `INSERT INTO merchant_payables
         (id, order_id, kind, merchant_id, amount_paise, status, eligible_at)
        VALUES (?, ?, 'PAYABLE', ?, ?, ?, ?)`,
       [payableId, input.orderId, input.merchantId, canonicalFoodPaise, initialStatus, eligibleAt],
-    );
+    ));
 
     return {
       payableId,
@@ -333,12 +310,12 @@ export class PayoutsService {
       return { created: false, amountPaise: 0 };
     }
 
-    await conn.execute(
+    await insertId('merchant_payables', rowId => conn.execute(
       `INSERT INTO merchant_payables
         (id, order_id, kind, merchant_id, amount_paise, status, eligible_at)
        VALUES (?, ?, 'ADJUSTMENT', ?, ?, 'ELIGIBLE', NOW(3))`,
-      [crypto.randomUUID(), orderId, String(payable.merchant_id), negAmount],
-    );
+      [rowId, orderId, String(payable.merchant_id), negAmount],
+    ));
 
     return { created: true, amountPaise: negAmount };
   }
@@ -412,7 +389,7 @@ export class PayoutsService {
         destinationChanged = !(sameHolder && sameUpi && sameIfsc && sameBankNumber);
       }
 
-      const accountId = existing ? String(existing.id) : crypto.randomUUID();
+      let accountId: string;
       const verifiedAt =
         !destinationChanged && existing?.verified_at ? existing.verified_at : null;
       const verifiedByAdminId =
@@ -421,6 +398,7 @@ export class PayoutsService {
           : null;
 
       if (existing) {
+        accountId = String(existing.id);
         await conn.execute(
           `UPDATE merchant_payout_accounts
            SET account_holder_name = ?,
@@ -443,7 +421,7 @@ export class PayoutsService {
           ],
         );
       } else {
-        await conn.execute(
+        accountId = await insertId('merchant_payout_accounts', accountId => conn.execute(
           `INSERT INTO merchant_payout_accounts
             (id, merchant_id, account_holder_name, upi_vpa, bank_account_enc, bank_ifsc, bank_account_last4, verified_at, verified_by_admin_id)
            VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
@@ -456,7 +434,7 @@ export class PayoutsService {
             newBankIfsc,
             newLast4,
           ],
-        );
+        ));
       }
 
       await this.audit.record(
@@ -540,12 +518,11 @@ export class PayoutsService {
       lineWhere.push('(o.order_number LIKE ? OR COALESCE(pbi.utr, \'\') LIKE ? OR mp.id LIKE ?)');
       lineParams.push(like, like, like);
     }
-    const fromBoundary = parseIstDateBoundary(filters?.fromDate, false);
+    const { start: fromBoundary, end: toBoundary } = parseDateRange(filters?.fromDate, filters?.toDate);
     if (fromBoundary) {
       lineWhere.push('mp.created_at >= ?');
       lineParams.push(fromBoundary);
     }
-    const toBoundary = parseIstDateBoundary(filters?.toDate, true);
     if (toBoundary) {
       lineWhere.push('mp.created_at <= ?');
       lineParams.push(toBoundary);
@@ -1113,17 +1090,19 @@ export class PayoutsService {
         );
       }
 
-      const batchId = crypto.randomUUID();
+      if (!Number.isSafeInteger(candidates.totalPaise) || candidates.totalPaise > 2_147_483_647) {
+        throw Errors.conflict('PAYOUT_TOTAL_TOO_LARGE', 'Payout total exceeds the database amount limit');
+      }
       const merchantCount = candidates.merchants.length;
       const totalPaise = candidates.totalPaise;
       const batchedPayableIds = candidates.merchants.flatMap((g) => g.payableIds);
 
-      await conn.execute(
+      const batchId = await insertId('payout_batches', batchId => conn.execute(
         `INSERT INTO payout_batches
           (id, created_by_admin_id, status, total_paise, merchant_count, notes)
          VALUES (?, ?, 'DRAFT', ?, ?, ?)`,
         [batchId, admin.id, totalPaise, merchantCount, input.notes ?? null],
-      );
+      ));
 
       const createdItems: Array<{
         id: string;
@@ -1135,8 +1114,7 @@ export class PayoutsService {
       }> = [];
 
       for (const group of candidates.merchants) {
-        const itemId = crypto.randomUUID();
-        await conn.execute(
+        const itemId = await insertId('payout_batch_items', itemId => conn.execute(
           `INSERT INTO payout_batch_items
             (id, batch_id, merchant_id, amount_paise, payable_count, payout_method, destination_snapshot)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -1149,7 +1127,7 @@ export class PayoutsService {
             group.payoutMethod,
             group.destinationSnapshot,
           ],
-        );
+        ));
 
         createdItems.push({
           id: itemId,
@@ -1321,7 +1299,7 @@ export class PayoutsService {
       }
 
       const [items] = await conn.query<RowDataPacket[]>(
-        `SELECT pbi.id, pbi.payout_method, pbi.destination_snapshot, pbi.amount_paise,
+        `SELECT pbi.id, pbi.merchant_id, pbi.paid_at, pbi.payable_count, pbi.payout_method, pbi.destination_snapshot, pbi.amount_paise,
                 m.business_name, mpa.account_holder_name
          FROM payout_batch_items pbi
          JOIN merchants m ON m.id = pbi.merchant_id
@@ -1331,6 +1309,7 @@ export class PayoutsService {
         [batchId],
       );
 
+      await checkPayoutLedger(conn, batch, items);
       if (String(batch.status) === 'DRAFT') {
         await conn.execute(
           `UPDATE payout_batches SET status = 'EXPORTED' WHERE id = ? AND status = 'DRAFT'`,
@@ -1400,6 +1379,7 @@ export class PayoutsService {
         'SELECT * FROM payout_batch_items WHERE batch_id = ? ORDER BY id ASC FOR UPDATE',
         [batchId],
       );
+      await checkPayoutLedger(conn, batch, itemRows);
       const itemMap = new Map<string, RowDataPacket>();
       for (const row of itemRows) {
         itemMap.set(String(row.id), row);
@@ -1451,7 +1431,7 @@ export class PayoutsService {
       const paidCount = itemRows.filter((r) => Boolean(r.paid_at)).length;
       const allPaid = itemRows.length > 0 && paidCount === itemRows.length;
       const nextBatchStatus = allPaid ? 'PAID' : String(batch.status);
-      const batchPaidAt = allPaid ? now : batch.paid_at;
+      const batchPaidAt = batch.paid_at ?? (allPaid ? now : null);
 
       if (allPaid && String(batch.status) !== 'PAID') {
         await conn.execute(
@@ -1490,118 +1470,7 @@ export class PayoutsService {
     });
   }
 
-  async getFinanceSummary(query: { from?: string; to?: string }) {
-    const fromDate = parseDateParam(query.from, false);
-    const toDate = parseDateParam(query.to, true);
-    if (fromDate && toDate && fromDate.getTime() > toDate.getTime()) {
-      throw Errors.badRequest('INVALID_DATE_RANGE', 'from cannot be after to');
-    }
-
-    const dateConditions: string[] = [];
-    const dateParams: unknown[] = [];
-    if (fromDate) {
-      dateConditions.push('o.created_at >= ?');
-      dateParams.push(fromDate);
-    }
-    if (toDate) {
-      dateConditions.push('o.created_at <= ?');
-      dateParams.push(toDate);
-    }
-    const dateFilterSql =
-      dateConditions.length > 0 ? ` AND ${dateConditions.join(' AND ')}` : '';
-
-    const [orderRows, payableStatusRows, unsettledRows] = await Promise.all([
-      this.db.query<RowDataPacket[]>(
-        `SELECT
-           COUNT(*) AS order_count,
-           COALESCE(SUM(o.amount_charged_paise), 0) AS gross_charged_paise,
-           COALESCE(SUM(o.refunded_paise), 0) AS refunded_paise,
-           COALESCE(SUM(
-             CASE
-               WHEN o.settlement_outcome = 'REFUNDED_FULL' THEN 0
-               ELSE LEAST(
-                 o.reservation_fee_paise + o.reservation_fee_tax_paise,
-                 GREATEST(0, o.amount_charged_paise - o.refunded_paise)
-               )
-             END
-           ), 0) AS platform_fee_retained_paise
-         FROM orders o
-         WHERE o.settlement_outcome IS NOT NULL
-           AND EXISTS (
-             SELECT 1 FROM payment_attempts pa
-             WHERE pa.order_id = o.id
-               AND pa.status IN ('CAPTURED', 'PARTIALLY_REFUNDED', 'REFUNDED')
-           )${dateFilterSql}`,
-        dateParams,
-      ),
-      this.db.query<RowDataPacket[]>(
-        `SELECT mp.status, COALESCE(SUM(mp.amount_paise), 0) AS total_paise
-         FROM merchant_payables mp
-         JOIN orders o ON o.id = mp.order_id
-         WHERE o.settlement_outcome IS NOT NULL${dateFilterSql}
-         GROUP BY mp.status`,
-        dateParams,
-      ),
-      this.db.query<RowDataPacket[]>(
-        `SELECT
-           COUNT(*) AS order_count,
-           COALESCE(SUM(o.amount_charged_paise), 0) AS amount_paise
-         FROM orders o
-         WHERE o.settlement_outcome IS NULL
-           AND o.reservation_fee_payment_status IN ('PAID', 'REFUND_PENDING')${dateFilterSql}`,
-        dateParams,
-      ),
-    ]);
-
-    const agg = orderRows[0];
-    const orderCount = Number(agg?.order_count ?? 0);
-    const grossChargedPaise = Number(agg?.gross_charged_paise ?? 0);
-    const refundedPaise = Number(agg?.refunded_paise ?? 0);
-    const platformFeeRetainedPaise = Number(agg?.platform_fee_retained_paise ?? 0);
-
-    const merchantPayableByStatus: Record<string, number> = {
-      PENDING_HOLD: 0,
-      ELIGIBLE: 0,
-      HELD_DISPUTE: 0,
-      BATCHED: 0,
-      PAID: 0,
-      VOID: 0,
-    };
-    for (const row of payableStatusRows) {
-      merchantPayableByStatus[String(row.status)] = Number(row.total_paise ?? 0);
-    }
-
-    const paidOutPaise = merchantPayableByStatus.PAID!;
-    const merchantSharePaise =
-      merchantPayableByStatus.PENDING_HOLD! +
-      merchantPayableByStatus.ELIGIBLE! +
-      merchantPayableByStatus.HELD_DISPUTE! +
-      merchantPayableByStatus.BATCHED! +
-      merchantPayableByStatus.PAID!;
-
-    const checkPaise =
-      grossChargedPaise -
-      refundedPaise -
-      platformFeeRetainedPaise -
-      merchantSharePaise;
-
-    const unsettled = unsettledRows[0];
-
-    return {
-      from: fromDate ? fromDate.toISOString() : null,
-      to: toDate ? toDate.toISOString() : null,
-      orderCount,
-      grossChargedPaise,
-      refundedPaise,
-      platformFeeRetainedPaise,
-      merchantSharePaise,
-      merchantPayableByStatus,
-      paidOutPaise,
-      checkPaise,
-      unsettledCaptured: {
-        orderCount: Number(unsettled?.order_count ?? 0),
-        amountPaise: Number(unsettled?.amount_paise ?? 0),
-      },
-    };
+  getFinanceSummary(query: { from?: string; to?: string }) {
+    return getFinanceSummary(this.db, query);
   }
 }

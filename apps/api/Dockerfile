@@ -23,14 +23,26 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV RUN_MIGRATIONS_ON_START=true
 
-COPY --chown=node:node --from=builder /app/package.json ./
-COPY --chown=node:node --from=builder /app/node_modules ./node_modules
-COPY --chown=node:node --from=builder /app/packages/shared/package.json ./packages/shared/
+COPY package.json package-lock.json ./
+COPY packages/shared/package.json packages/shared/
+COPY apps/api/package.json apps/api/
+COPY apps/admin/package.json apps/admin/
+COPY apps/customer-mobile/package.json apps/customer-mobile/
+COPY apps/customer-web/package.json apps/customer-web/
+COPY apps/merchant/package.json apps/merchant/
+
+# The shared lock marks TypeScript devOptional through mobile peers.
+# Exclude optional packages only in the API runner, never in web or native builds.
+RUN npm ci --omit=dev --omit=optional --workspace=@dezzlr/shared --workspace=@dezzlr/api && npm cache clean --force
+
 COPY --chown=node:node --from=builder /app/packages/shared/dist ./packages/shared/dist
-COPY --chown=node:node --from=builder /app/apps/api/package.json ./apps/api/
 COPY --chown=node:node --from=builder /app/apps/api/dist ./apps/api/dist
 COPY --chown=node:node --from=builder /app/apps/api/public ./apps/api/public
 COPY --chown=node:node --from=builder /app/apps/api/migrations ./apps/api/migrations
+
+RUN mkdir -p /var/dezzlr/private-uploads /var/dezzlr/public-media \
+    && chown node:node /var/dezzlr/private-uploads /var/dezzlr/public-media \
+    && chmod 700 /var/dezzlr/private-uploads /var/dezzlr/public-media
 
 RUN mkdir -p /app/.dev/private-uploads && chown node:node /app /app/.dev /app/.dev/private-uploads /app/apps /app/apps/api /app/packages /app/packages/shared
 

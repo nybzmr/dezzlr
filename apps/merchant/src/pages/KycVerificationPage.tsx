@@ -161,7 +161,10 @@ export function KycVerificationPage({
     try {
       const blob = await fetchProtectedBlob(`/merchant/documents/${docId}/file`);
       const url = URL.createObjectURL(blob);
-      window.open(url, '_blank', 'noopener,noreferrer');
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'verification-document';
+      link.click();
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (error) {
       const text = error instanceof ApiError ? error.message : 'Unable to open document.';
@@ -310,7 +313,7 @@ export function KycVerificationPage({
                           onClick={() => void viewPrivateDoc(doc.id)}
                           className="rounded-lg border border-[#D8D0C2] bg-[#FAF7F2] px-2.5 py-1 text-[11px] font-bold text-[#0B5D3B] hover:bg-emerald-50"
                         >
-                          View File
+                          Download file for isolated review
                         </AsyncButton>
                       )}
                     </div>

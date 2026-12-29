@@ -7,13 +7,12 @@ export const ALL_DISPUTE_KINDS: DisputeKind[] = [
   'I_WAS_THERE',
   'STORE_CLOSED',
   'WRONG_FOOD',
+  'UNSAFE_FOOD',
   'OTHER',
 ];
 
 export interface DisputeEligibilityInput {
   status: OrderStatus | string;
-  sellerDecision?: string | null;
-  sellerDecisionAt?: Date | string | null;
   noShowAt?: Date | string | null;
   collectedAt?: Date | string | null;
   hasExistingDispute: boolean;
@@ -50,17 +49,9 @@ export function evaluateDisputeEligibility(
 
   if (status === 'COLLECTED') {
     anchorMs = toTimestampMs(input.collectedAt);
-    allowedKinds = ['WRONG_FOOD'];
-  } else if (status === 'NO_SHOW' || status === 'NO_SHOW_FORFEITED') {
-    anchorMs = toTimestampMs(input.sellerDecisionAt) ?? toTimestampMs(input.noShowAt);
-    allowedKinds = [...ALL_DISPUTE_KINDS];
-  } else if (
-    status === 'CANCELLED' &&
-    (input.sellerDecision === 'RESOLD' ||
-      input.sellerDecision === 'UNSOLD' ||
-      input.sellerDecision === 'DEFAULT_REFUND')
-  ) {
-    anchorMs = toTimestampMs(input.sellerDecisionAt);
+    allowedKinds = ['WRONG_FOOD', 'UNSAFE_FOOD'];
+  } else if (status === 'NO_SHOW_FORFEITED') {
+    anchorMs = toTimestampMs(input.noShowAt);
     allowedKinds = [...ALL_DISPUTE_KINDS];
   } else {
     return {

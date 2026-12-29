@@ -1,3 +1,4 @@
+import { TaskPage } from '@dezzlr/shared-ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -48,7 +49,6 @@ const ACTIVE_ORDER_STATUSES = new Set([
   'RESERVED',
   'PAYMENT_PENDING',
   'CONFIRMED',
-  'NO_SHOW',
   'REFUND_REQUIRED',
 ]);
 
@@ -68,7 +68,7 @@ function wasOrderPaid(
     ['PAID', 'REFUND_PENDING', 'PARTIALLY_REFUNDED', 'REFUNDED'].includes(
       order.reservationFeePaymentStatus,
     ) ||
-    ['CONFIRMED', 'COLLECTED', 'NO_SHOW', 'NO_SHOW_FORFEITED', 'REFUND_REQUIRED', 'REFUNDED'].includes(
+    ['CONFIRMED', 'COLLECTED', 'NO_SHOW_FORFEITED', 'REFUND_REQUIRED', 'REFUNDED'].includes(
       order.status,
     ) ||
     money.refundedPaise > 0
@@ -181,6 +181,17 @@ function WindowCountdown({
   );
 }
 
+function paymentResultMessage(locale: SupportedLocale, status: string) {
+  switch (status) {
+    case 'CONFIRMED': return t(locale, 'paymentConfirmedMessage');
+    case 'REFUND_REQUIRED': return t(locale, 'refundProcessingMessage');
+    case 'REFUNDED': return t(locale, 'status_REFUNDED');
+    case 'CANCELLED': return t(locale, 'cancelledHoldReleased');
+    case 'EXPIRED': return t(locale, 'holdExpiredMessage');
+    default: return '';
+  }
+}
+
 export function OrdersPage() {
   const {
     session,
@@ -192,7 +203,7 @@ export function OrdersPage() {
 
   const [orders, setOrders] = useState<CustomerOrder[]>([]);
   const toast = useToast();
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [actionMessage, setActionMessage] = useState('');
   const [tab, setTab] = useState<'ACTIVE' | 'PAST'>('ACTIVE');
@@ -264,11 +275,9 @@ export function OrdersPage() {
         setOrders((prev) =>
           prev.map((o) => (o.id === updated.id ? updated : o)),
         );
-        if (updated.status === 'CONFIRMED') {
-          setActionMessage(t(locale, 'paymentConfirmedMessage'));
-          setPollingOrderId(null);
-        } else if (updated.status === 'EXPIRED' || updated.status === 'CANCELLED') {
-          setActionMessage(t(locale, 'holdExpiredMessage'));
+        if (!['RESERVED', 'FEE_PENDING', 'PAYMENT_PENDING'].includes(updated.status)) {
+          setActionMessage(paymentResultMessage(locale, updated.status));
+          setError('');
           setPollingOrderId(null);
         }
       } catch {
@@ -327,13 +336,16 @@ export function OrdersPage() {
         },
       );
 
-      if (init.provider === 'simulated_razorpay' && isSimulatedCheckoutAllowed) {
+      if (init.provider === 'SIMULATED_RAZORPAY' && isSimulatedCheckoutAllowed) {
         setSimOutcome('success');
         setSimError('');
         setSimModal({ order, init });
         return;
       }
 
+      if (init.provider !== 'RAZORPAY') {
+        throw new Error(t(locale, 'paymentInitFailed'));
+      }
       await openRazorpayCheckout({
         orderId: order.id,
         keyId: init.keyId,
@@ -343,10 +355,11 @@ export function OrdersPage() {
         contact: session?.user.phone ?? '',
         orderNumber: order.orderNumber,
         reservationExpiresAt: init.reservationExpiresAt || order.reservationExpiresAt,
-        onOrderRefreshed: async () => {
-          const msg = t(locale, 'paymentConfirmedMessage');
+        onOrderRefreshed: async (status) => {
+          const msg = paymentResultMessage(locale, status);
+          setError('');
           setActionMessage(msg);
-          toast.success(msg);
+          if (status === 'CONFIRMED') toast.success(msg);
           setPollingOrderId(null);
           await loadOrders();
         },
@@ -412,7 +425,7 @@ export function OrdersPage() {
     setError('');
     setSimError('');
     try {
-      const simRes = await apiFetch<{ delayedRes?: { status?: string } }>(
+      const simRes = await apiFetch<{ status?: string; first?: { status?: string }; delayedRes?: { status?: string } }>(
         `/orders/${simModal.order.id}/payment/simulate`,
         {
           method: 'POST',
@@ -420,23 +433,12 @@ export function OrdersPage() {
         },
       );
       setSimModal(null);
-      if (
-        simOutcome === 'success' ||
-        simOutcome === 'duplicate_webhook' ||
-        simRes?.delayedRes?.status === 'CONFIRMED'
-      ) {
-        const msg = t(locale, 'paymentConfirmedMessage');
-        setActionMessage(msg);
-        toast.success(msg);
-      } else if (simOutcome === 'failure') {
-        const msg = t(locale, 'cancelledHoldReleased');
-        setActionMessage(msg);
-        toast.info(msg);
-      } else {
-        const msg = t(locale, 'refundProcessingMessage');
-        setActionMessage(msg);
-        toast.info(msg);
-      }
+      const status = simRes.status ?? simRes.first?.status ?? simRes.delayedRes?.status;
+      const msg = simOutcome === 'failure'
+        ? t(locale, 'paymentRetryable')
+        : paymentResultMessage(locale, status ?? '');
+      setActionMessage(msg);
+      if (status === 'CONFIRMED') toast.success(msg);
       await loadOrders();
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : t(locale, 'paymentVerifyFailed');
@@ -457,19 +459,11 @@ export function OrdersPage() {
     setCancelError('');
     setActionMessage('');
     try {
-      const res = await apiFetch<{
-        id: string;
-        status: string;
-        refundEligible?: boolean;
-      }>(`/orders/${order.id}/cancel`, {
+      await apiFetch(`/orders/${order.id}/cancel`, {
         method: 'POST',
         body: JSON.stringify({}),
       });
-      const msg = res.refundEligible
-        ? t(locale, 'cancelledBeforeCutoff')
-        : order.status === 'CONFIRMED'
-          ? t(locale, 'cancelledLateDecisionPending')
-          : t(locale, 'cancelledHoldReleased');
+      const msg = t(locale, 'cancelledHoldReleased');
       setActionMessage(msg);
       toast.success(msg);
       setCancelTarget(null);
@@ -554,8 +548,53 @@ export function OrdersPage() {
     );
   }
 
+  if (disputeOrder) {
+    return (
+      <DisputeModal
+        order={disputeOrder}
+        locale={locale}
+        onClose={() => setDisputeOrder(null)}
+        onSubmitted={async () => {
+          setDisputeOrder(null);
+          const msg = t(locale, 'disputeSubmitted');
+          setActionMessage(msg);
+          toast.success(msg);
+          await loadOrders();
+        }}
+      />
+    );
+  }
+
+  if (phoneGateOrder) {
+    return (
+      <TaskPage>
+        <PhoneVerificationGate
+          initialPhone={session.user.phone}
+          locale={locale}
+          submitLabel={locale === 'hi' ? 'सत्यापित करें व भुगतान करें' : 'Verify & Pay'}
+          onCancel={() => setPhoneGateOrder(null)}
+          onVerified={async () => {
+            await refreshProfile();
+            const target = phoneGateOrder;
+            setPhoneGateOrder(null);
+            if (target) {
+              await startPayment(target);
+            }
+          }}
+        />
+      </TaskPage>
+    );
+  }
+
   return (
     <div className="space-y-5">
+      {searchParams.get('review') === '1' && activeOrders.some(o => o.id === searchParams.get('highlight')) && (
+        <p role="alert" className="mx-4 rounded-xl bg-amber-50 p-4 text-sm font-semibold text-amber-950">
+          {locale === 'hi' ? 'कीमत या पिकअप का समय बदल गया है। भुगतान से पहले नया विवरण देखें या आरक्षण छोड़ें।'
+            : 'The price or pickup time changed. Review the updated details before paying, or release the unpaid hold.'}
+        </p>
+      )}
+
       {/* Header Banner + Active / Past Segmented Tabs */}
       <section className="bg-[#0B5D3B] px-4 pt-5 pb-5 text-white md:rounded-3xl md:px-7 md:py-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -606,14 +645,14 @@ export function OrdersPage() {
       </section>
 
       {error && (
-        <div className="mx-4 flex items-start gap-2 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700 md:mx-0">
+        <div role="alert" className="mx-4 flex items-start gap-2 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700 md:mx-0">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>{error}</span>
         </div>
       )}
 
       {actionMessage && (
-        <div className="mx-4 flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-[#0B5D3B] md:mx-0">
+        <div role="status" className="mx-4 flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-[#0B5D3B] md:mx-0">
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>{actionMessage}</span>
         </div>
@@ -630,7 +669,7 @@ export function OrdersPage() {
               />
             ))}
           </div>
-        ) : visibleOrders.length === 0 ? (
+        ) : error && orders.length === 0 ? null : visibleOrders.length === 0 ? (
           <div className="mx-auto max-w-2xl space-y-5">
             <div className="rounded-3xl border border-[#E6DFD1] bg-white p-7 text-center shadow-xs">
               <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-[#E3F2EA] text-[#0B5D3B]">
@@ -943,7 +982,7 @@ export function OrdersPage() {
 
                       {order.status === 'EXPIRED' && (
                         <div className="rounded-xl border border-stone-200 bg-stone-50 p-2.5 text-xs text-stone-700">
-                          Online payment was not completed within the 5-minute hold window, so held items returned to the store.
+                          {locale === 'hi' ? 'होल्ड की समय सीमा समाप्त हो गई है।' : 'Your unpaid hold expired.'}
                         </div>
                       )}
 
@@ -1209,24 +1248,6 @@ export function OrdersPage() {
                     </div>
                   )}
 
-                  {/* No-show / Refunding notices */}
-                  {order.status === 'NO_SHOW' && (
-                    <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
-                      <div className="font-extrabold">
-                        {t(locale, 'noShowPendingTitle')}
-                      </div>
-                      {order.noShow?.deadlineAt && (
-                        <div className="mt-0.5 text-[11px] font-semibold">
-                          {t(locale, 'noShowDeadlineLabel')}:{' '}
-                          {formatIstDateTime(order.noShow.deadlineAt)}
-                        </div>
-                      )}
-                      <p className="mt-1 text-[11px] text-amber-900">
-                        {t(locale, 'noShowPendingNote')}
-                      </p>
-                    </div>
-                  )}
-
                   {order.status === 'REFUND_REQUIRED' && (
                     <div className="rounded-2xl border border-sky-200 bg-sky-50 p-3 text-xs font-semibold text-sky-900">
                       {t(locale, 'refundProcessingMessage')}
@@ -1373,14 +1394,6 @@ export function OrdersPage() {
                                 </>
                               )}
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => setCancelTarget(order)}
-                              disabled={busyOrderId === order.id}
-                              className="rounded-xl border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50 disabled:opacity-50"
-                            >
-                              {t(locale, 'cancelOrder')}
-                            </button>
                           </div>
                         </div>
                       </div>
@@ -1404,7 +1417,7 @@ export function OrdersPage() {
                           {t(locale, 'checkingPaymentStatus')}
                         </div>
                       )}
-
+                      <p className="text-sm font-bold text-stone-900">{t(locale, 'policyLine1')}</p>
                       <div className="flex flex-wrap gap-2">
                         <AsyncButton
                           type="button"
@@ -1552,64 +1565,16 @@ export function OrdersPage() {
         </div>
       )}
 
-      {/* Dispute Modal */}
-      {disputeOrder && (
-        <DisputeModal
-          order={disputeOrder}
-          locale={locale}
-          onClose={() => setDisputeOrder(null)}
-          onSubmitted={async () => {
-            setDisputeOrder(null);
-            const msg = t(locale, 'disputeSubmitted');
-            setActionMessage(msg);
-            toast.success(msg);
-            await loadOrders();
-          }}
-        />
-      )}
 
-      {/* Inline Phone Verification Gate */}
-      {phoneGateOrder && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-        >
-          <div className="w-full max-w-md">
-            <PhoneVerificationGate
-              initialPhone={session.user.phone}
-              locale={locale}
-              submitLabel={locale === 'hi' ? 'सत्यापित करें व भुगतान करें' : 'Verify & Pay'}
-              onCancel={() => setPhoneGateOrder(null)}
-              onVerified={async () => {
-                await refreshProfile();
-                const target = phoneGateOrder;
-                setPhoneGateOrder(null);
-                if (target) {
-                  await startPayment(target);
-                }
-              }}
-            />
-          </div>
-        </div>
-      )}
+
+
 
       <ConfirmDialog
-        open={Boolean(cancelTarget)}
-        title={
-          cancelTarget?.status === 'CONFIRMED'
-            ? 'Cancel reservation?'
-            : 'Release reservation hold?'
-        }
-        message={
-          cancelTarget
-            ? cancelTarget.status === 'CONFIRMED'
-              ? `Cancel order ${cancelTarget.orderNumber} from ${cancelTarget.businessName}?`
-              : `Release unpaid hold ${cancelTarget.orderNumber}?`
-            : 'Cancel this order?'
-        }
+        open={Boolean(cancelTarget && ['RESERVED', 'PAYMENT_PENDING', 'FEE_PENDING'].includes(cancelTarget.status))}
+        title={t(locale, 'cancelHold')}
+        message={`${t(locale, 'cancelHold')} · ${cancelTarget?.orderNumber ?? ''}?`}
         error={cancelError}
-        confirmLabel={t(locale, 'cancelOrder')}
+        confirmLabel={t(locale, 'cancelHold')}
         cancelLabel={t(locale, 'cancel')}
         tone="danger"
         busy={Boolean(cancelTarget && busyOrderId === cancelTarget.id)}

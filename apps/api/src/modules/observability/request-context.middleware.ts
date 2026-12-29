@@ -8,6 +8,11 @@ export interface RequestWithContext extends Request {
   rawBody?: Buffer;
 }
 
+// Use the registered Express pattern, never identifiers or a query string.
+export function requestRoute(req: RequestWithContext): string {
+  return typeof req.route?.path === 'string' ? req.route.path : 'unmatched';
+}
+
 @Injectable()
 export class RequestContextMiddleware implements NestMiddleware {
   constructor(
@@ -18,8 +23,8 @@ export class RequestContextMiddleware implements NestMiddleware {
   use(req: RequestWithContext, res: Response, next: NextFunction): void {
     const incoming = req.header('x-request-id');
     const requestId =
-      incoming && incoming.trim().length > 0
-        ? incoming.trim().slice(0, 64)
+      incoming && /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(incoming)
+        ? incoming
         : crypto.randomUUID();
     req.requestId = requestId;
     res.setHeader('x-request-id', requestId);
@@ -34,7 +39,7 @@ export class RequestContextMiddleware implements NestMiddleware {
       this.obs.log('info', 'http_request', {
         requestId,
         method: req.method,
-        path: req.originalUrl,
+        path: requestRoute(req),
         statusCode: res.statusCode,
         durationMs: Number(durationMs.toFixed(2)),
       });

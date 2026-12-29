@@ -1,4 +1,5 @@
-import crypto from 'node:crypto';
+import { insertId } from './identifiers';
+import { databaseTls } from './database-tls';
 import mysql, { Connection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { z } from 'zod';
 import { hashPassword } from '../common/crypto';
@@ -16,13 +17,13 @@ export type AdminResetDbConnection = Pick<
 
 const resetAdminInputSchema = z.object({
   email: z
-    .string({ required_error: 'ADMIN_EMAIL is required' })
+    .string({ error: 'ADMIN_EMAIL is required' })
     .trim()
     .email('ADMIN_EMAIL must be a valid email address')
     .max(190)
     .transform((v) => v.toLowerCase()),
   newPassword: z
-    .string({ required_error: 'ADMIN_NEW_PASSWORD is required' })
+    .string({ error: 'ADMIN_NEW_PASSWORD is required' })
     .min(12, 'ADMIN_NEW_PASSWORD must be at least 12 characters')
     .max(128),
 });
@@ -83,11 +84,11 @@ export async function resetAdminPassword(
       'UPDATE refresh_tokens SET revoked_at = NOW(3) WHERE user_id = ? AND revoked_at IS NULL',
       [userId],
     );
-    await conn.execute<ResultSetHeader>(
+    await insertId('audit_logs', rowId => conn.execute<ResultSetHeader>(
       `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, entity_type, entity_id, after_json, request_id)
        VALUES (?, NULL, 'SYSTEM', 'ADMIN_PASSWORD_RESET_CLI', 'user', ?, ?, 'cli-reset-admin-password')`,
-      [crypto.randomUUID(), userId, JSON.stringify({ email })],
-    );
+      [rowId, userId, JSON.stringify({ email })],
+    ));
 
     await conn.commit();
     return { userId, email };
@@ -113,12 +114,7 @@ async function main(): Promise<void> {
     database: dbCfg.DB_NAME,
     timezone: 'Z',
     allowPublicKeyRetrieval: true,
-    ssl:
-      dbCfg.DB_SSL_MODE === 'required'
-        ? { rejectUnauthorized: true }
-        : dbCfg.DB_SSL_MODE === 'preferred'
-          ? { rejectUnauthorized: false }
-          : undefined,
+    ssl: databaseTls(dbCfg.DB_SSL_MODE),
   });
 
   try {

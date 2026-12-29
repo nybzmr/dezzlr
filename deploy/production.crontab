@@ -1,0 +1,7 @@
+# Root user crontab (merge with existing entries). Host clock in IST.
+SHELL=/bin/bash
+PATH=/usr/local/bin:/usr/bin:/bin
+*/5 * * * * cd /opt/dezzlr/current && . /etc/dezzlr/ops.sh && bash deploy/operate.sh watch
+2 * * * * cd /opt/dezzlr/current && . /etc/dezzlr/ops.sh && bash deploy/operate.sh hourly
+*/5 * * * * cd /opt/dezzlr/current && . /etc/dezzlr/ops.sh && bash deploy/operate.sh binlog
+12,27,42,57 * * * * cd /opt/dezzlr/current && . /etc/dezzlr/ops.sh && bash deploy/operate.sh verify

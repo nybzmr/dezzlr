@@ -181,7 +181,7 @@ export class RazorpayGateway implements PaymentGateway {
     if (this.providerName === 'SIMULATED_RAZORPAY') {
       return {
         provider: 'SIMULATED_RAZORPAY',
-        gatewayOrderId: `order_sim_${crypto.randomBytes(8).toString('hex')}`,
+        gatewayOrderId: `order_sim_${crypto.randomUUID()}`,
       };
     }
 
@@ -254,7 +254,7 @@ export class RazorpayGateway implements PaymentGateway {
       }
       return {
         id: input.gatewayPaymentId,
-        orderId: existing?.orderId ?? '',
+        orderId: existing?.orderId ?? input.simulatedOrderId ?? '',
         status: 'captured',
         amountPaise: input.amountPaise,
         currency: input.currency,
@@ -446,7 +446,7 @@ export class RazorpayGateway implements PaymentGateway {
     gatewayPaymentId: string;
     amountPaise: number;
     reason: string;
-    ref?: string;
+    ref: string;
   }): Promise<RefundResult> {
     if (this.providerName === 'SIMULATED_RAZORPAY') {
       const notes: Record<string, string> = { reason: input.reason };
@@ -467,7 +467,7 @@ export class RazorpayGateway implements PaymentGateway {
         }
       }
 
-      const gatewayRefundId = `rfnd_sim_${crypto.randomBytes(8).toString('hex')}`;
+      const gatewayRefundId = `rfnd_sim_${input.ref}`;
       existing.push({
         id: gatewayRefundId,
         paymentId: input.gatewayPaymentId,
@@ -495,6 +495,7 @@ export class RazorpayGateway implements PaymentGateway {
         headers: {
           Authorization: this.getBasicAuthHeader(),
           'Content-Type': 'application/json',
+          'X-Refund-Idempotency': input.ref,
         },
         body: JSON.stringify({
           amount: input.amountPaise,
@@ -508,6 +509,9 @@ export class RazorpayGateway implements PaymentGateway {
       throw new Error(`Razorpay refund failed (${res.status}): ${body}`);
     }
     const data = (await res.json()) as { id: string; status?: string };
+    if (!data.id || (data.status !== 'processed' && data.status !== 'pending')) {
+      throw new Error('Razorpay refund was not accepted');
+    }
     return {
       gatewayRefundId: data.id,
       status: data.status === 'pending' ? 'PENDING' : 'PROCESSED',

@@ -36,18 +36,23 @@ export function calculateReservationFee(
   foodSubtotalPaise: number,
   config: ReservationFeeConfig = DEFAULT_RESERVATION_FEE_CONFIG,
 ): ReservationFeeBreakdown {
-  if (!Number.isInteger(foodSubtotalPaise) || foodSubtotalPaise < 0) {
+  if (!Number.isSafeInteger(foodSubtotalPaise) || foodSubtotalPaise < 0) {
     throw new Error('foodSubtotalPaise must be a non-negative integer');
   }
-  if (!Number.isInteger(config.feePercentBps) || config.feePercentBps < 0 || config.feePercentBps > 5000) {
+  if (!Number.isSafeInteger(config.feePercentBps) || config.feePercentBps < 0 || config.feePercentBps > 5000) {
     throw new Error('feePercentBps must be between 0 and 5000');
   }
-  if (!Number.isInteger(config.feeMinPaise) || !Number.isInteger(config.feeMaxPaise) || config.feeMaxPaise < config.feeMinPaise) {
+  if (!Number.isSafeInteger(config.feeMinPaise) || !Number.isSafeInteger(config.feeMaxPaise) ||
+      config.feeMinPaise < 0 || config.feeMaxPaise < config.feeMinPaise) {
     throw new Error('Invalid reservation fee min/max bounds');
   }
 
+  if (!Number.isSafeInteger(config.taxRateBps) || config.taxRateBps < 0 || config.taxRateBps > 2800) {
+    throw new Error('taxRateBps must be between 0 and 2800');
+  }
+
   // Integer rounding of percentage in paise: (subtotal * bps + 5000) / 10000
-  const rawFeePaise = Math.floor((foodSubtotalPaise * config.feePercentBps + 5000) / 10000);
+  const rawFeePaise = roundedPercentage(foodSubtotalPaise, config.feePercentBps);
   // Nearest whole rupee in integer paise: floor((raw + 50) / 100) * 100
   const roundedWholeRupeePaise = Math.floor((rawFeePaise + 50) / 100) * 100;
   const reservationFeePaise = Math.min(
@@ -57,16 +62,16 @@ export function calculateReservationFee(
 
   let reservationFeeTaxPaise = 0;
   if (config.taxMode === 'GST_EXCLUSIVE' && config.taxRateBps > 0) {
-    reservationFeeTaxPaise = Math.floor(
-      (reservationFeePaise * config.taxRateBps + 5000) / 10000,
-    );
+    reservationFeeTaxPaise = roundedPercentage(reservationFeePaise, config.taxRateBps);
   }
 
+  const payNowPaise = reservationFeePaise + reservationFeeTaxPaise;
+  assertNonNegativeInt(payNowPaise, 'payNowPaise');
   return {
     foodSubtotalPaise,
     reservationFeePaise,
     reservationFeeTaxPaise,
-    payNowPaise: reservationFeePaise + reservationFeeTaxPaise,
+    payNowPaise,
     payAtPickupPaise: foodSubtotalPaise,
     configSnapshot: { ...config },
   };
@@ -90,21 +95,22 @@ export function calculateOrderTotals(
   const fee = calculateReservationFee(foodSubtotalPaise, config);
   const platformFeePaise = fee.reservationFeePaise;
   const platformFeeTaxPaise = fee.reservationFeeTaxPaise;
+  const totalPayablePaise = foodSubtotalPaise + fee.payNowPaise;
+  assertNonNegativeInt(totalPayablePaise, 'totalPayablePaise');
 
   return {
     foodSubtotalPaise,
     platformFeePaise,
     platformFeeTaxPaise,
-    totalPayablePaise: foodSubtotalPaise + platformFeePaise + platformFeeTaxPaise,
+    totalPayablePaise,
   };
 }
 
 export const SETTLEMENT_CALCULATION_OUTCOMES = [
-  'EARLY_CANCEL_FULL',
-  'EARLY_CANCEL_FOOD_ONLY',
+  'CUSTOMER_DISPUTE',
   'MERCHANT_CANCEL',
-  'NOSHOW_RESOLD',
-  'NOSHOW_UNSOLD',
+  'ADMIN_FOOD_ONLY',
+  'MISSED_PICKUP',
   'COLLECTED',
 ] as const;
 export type SettlementCalculationOutcome =
@@ -123,8 +129,14 @@ export interface SettlementBreakdown {
   platformRetainedPaise: number;
 }
 
+function roundedPercentage(paise: number, bps: number): number {
+  const numerator = paise * bps + 5000;
+  assertNonNegativeInt(numerator, 'percentage numerator');
+  return Math.floor(numerator / 10000);
+}
+
 function assertNonNegativeInt(value: number, name: string): void {
-  if (!Number.isInteger(value) || value < 0) {
+  if (!Number.isSafeInteger(value) || value < 0) {
     throw new Error(`${name} must be a non-negative integer`);
   }
 }
@@ -167,7 +179,7 @@ export function calculateSettlement(
 
   let result: SettlementBreakdown;
   switch (outcome) {
-    case 'EARLY_CANCEL_FULL':
+    case 'CUSTOMER_DISPUTE':
     case 'MERCHANT_CANCEL':
       result = {
         refundToCustomerPaise: order.amountChargedPaise,
@@ -175,15 +187,14 @@ export function calculateSettlement(
         platformRetainedPaise: 0,
       };
       break;
-    case 'EARLY_CANCEL_FOOD_ONLY':
-    case 'NOSHOW_RESOLD':
+    case 'ADMIN_FOOD_ONLY':
       result = {
         refundToCustomerPaise: order.foodSubtotalPaise,
         merchantShareLiabilityPaise: 0,
         platformRetainedPaise: feeAndTaxPaise,
       };
       break;
-    case 'NOSHOW_UNSOLD':
+    case 'MISSED_PICKUP':
     case 'COLLECTED':
       result = {
         refundToCustomerPaise: 0,

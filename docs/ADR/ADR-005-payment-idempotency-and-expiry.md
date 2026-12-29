@@ -1,20 +1,26 @@
-# ADR-005: Payment Idempotency, Delayed Webhooks & Reservation Expiry
+# ADR 005 · Separate event delivery from settlement
 
-- **Status**: Accepted
-- **Date**: 2026-12-04
+This record explains the settlement rules for payment developers.
+
+**Status** Accepted
 
 ## Context
 
-In surplus food reservations, inventory is scarce (often 1–10 items). Payment gateways (like Razorpay) deliver webhooks asynchronously, can retry identically multiple times, or can deliver `payment.captured` slightly after a 5-minute reservation window expires.
+A checkout callback, a webhook and a reconciliation pass can describe the same charge. Two distinct charges can also refer to one order.
+
+## Options
+
+- Deduplicating by order is simple but hides an extra charge. Event IDs alone miss callbacks and separate events for the same payment.
+- Track event, charge and order identities independently. This adds receipt and reversal records but distinguishes replay from overpayment.
 
 ## Decision
 
-1. **Idempotent Payment Attempts**: Every checkout initialization takes/generates a client `idempotencyKey` (`UNIQUE` per attempt) and creates a `gateway_order_id`. Retrying checkout returns the existing active payment intent instead of creating duplicate charges.
-2. **Webhook Deduplication & Signature Verification**:
-   - All Razorpay webhook payloads are verified against the raw request body using `HMAC-SHA256` (`X-Razorpay-Signature`) and `crypto.timingSafeEqual`.
-   - `payment_webhook_events` enforces `UNIQUE (provider, provider_event_id)`. Duplicate deliveries immediately return `200 OK` (`deduplicated: true`) without side effects.
-3. **Grace Window & Delayed Capture Protection**:
-   - Reservations hold inventory for `RESERVATION_TTL_SECONDS` (300s). The expiry worker sweeps holds once `NOW(3) > reservation_expires_at + RESERVATION_EXPIRY_GRACE_SECONDS` (10s grace for in-flight checkout callbacks).
-   - If a `payment.captured` event arrives while order is still `RESERVED` (or `PAYMENT_PENDING`), the transaction locks the order row (`FOR UPDATE`), transitions `orders.status -> CONFIRMED`, generates `qr_nonce` + `pickup_code`, and schedules customer notification.
-   - If a delayed `payment.captured` arrives **after** the reservation already moved to `EXPIRED` and stock returned to the public pool, we **never oversell**: the order moves to `REFUND_REQUIRED` and an atomic `AUTO_REFUND` background job refunds the payment and notifies the customer.
-4. **Failure Release**: If `payment.failed` arrives while `RESERVED`, inventory is released immediately (`available_qty += qty`, `reserved_qty -= qty`), preventing artificial stock starvation.
+The API claims signed events by provider and event ID. One attempt settles an order even after refund. Each distinct extra charge has a separate reversal. A receipt number combines the UTC date with an 80-bit suffix. An index collision retries only the confirmation update under the same locks.
+
+## Consequences
+
+A crash after settlement can be reconciled without issuing another ticket. Reconcile outstanding extra charges separately from sale totals. [ADR 010](ADR-010-late-payment.md) covers expired holds.
+
+## Evidence
+
+[Concurrent and delayed payment tests](../../apps/api/test/integration/marketplace.spec.ts).
