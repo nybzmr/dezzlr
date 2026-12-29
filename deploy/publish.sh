@@ -10,7 +10,7 @@ for service in api web; do
   if [[ $service == web ]]; then file=deploy/web.Dockerfile; fi
   repo="$REGISTRY/dezzlr-$service"
   tag="$repo:$REVISION-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-  git archive HEAD | docker buildx build --platform linux/arm64 -f "$file" --load -t "$tag" -
+  git archive HEAD | docker buildx build --pull --no-cache --platform linux/arm64 -f "$file" --load -t "$tag" -
   docker image save -o "$RUNNER_TEMP/$service.tar" "$tag"
   python3 scripts/image-layers.py "$RUNNER_TEMP/$service.tar" "$RUNNER_TEMP/$service-layers"
   docker run --rm --network none -v "$RUNNER_TEMP/$service-layers:/layers:ro" \
