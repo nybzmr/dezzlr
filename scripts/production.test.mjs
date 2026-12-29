@@ -70,7 +70,12 @@ test('missing production credentials prevent startup', () => {
     'SMS_TEMPLATE_ID', 'SMS_SENDER_ID']) {
     const value = env[key];
     env[key] = '';
-    assert.throws(() => compose('config', '--quiet'), new RegExp(key));
+    if (key.startsWith('SMS_')) {
+      const rendered = JSON.parse(compose('config', '--format', 'json'));
+      assert.throws(() => validateEnvObject(rendered.services.api.environment), new RegExp(key));
+    } else {
+      assert.throws(() => compose('config', '--quiet'), new RegExp(key));
+    }
     env[key] = value;
   }
 });
@@ -223,6 +228,9 @@ if (process.argv.includes('--boot')) {
       sql('CREATE TABLE replay_probe (id INT PRIMARY KEY); INSERT INTO replay_probe VALUES (42)');
       recovery('binlog');
       recovery('verify');
+      // A second rotation must update the log pointer and preserve the full.
+      recovery('binlog');
+      recovery('verify');
       const source = recovery('extract', 'latest', 'source').toString();
       const server = recovery('extract', 'latest', 'server').toString().split('\t')[0];
       assert.match(server, /^[0-9a-f-]{36}$/);
@@ -230,6 +238,8 @@ if (process.argv.includes('--boot')) {
       const [, file, position] = source.match(/SOURCE_LOG_FILE='(binlog\.\d+)', SOURCE_LOG_POS=(\d+)/);
       const bytes = recovery('extract', 'latest', file);
       assert.equal(bytes.subarray(0, 4).toString('hex'), 'fe62696e');
+      // A replacement host has no local snapshot pointers or cached index.
+      assert.equal(spawnSync('docker', ['volume','rm',project+'-restic-cache'], {env}).status, 0);
       compose('down', '--volumes');
       compose('up', '--wait', 'mysql');
       schema('prepare-restore');
@@ -252,7 +262,7 @@ if (process.argv.includes('--boot')) {
         'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" "$MYSQL_DATABASE" -Nse "SELECT COUNT(*) FROM users"').trim(), '2');
       console.log('Restored both users and both upload probes into fresh volumes');
     } finally {
-      spawnSync('docker', ['volume', 'rm', project + '-repo'], { env });
+      spawnSync('docker', ['volume', 'rm', project + '-repo', project + '-restic-cache'], { env });
       compose('down', '--volumes');
       if (!prebuilt) spawnSync('docker', ['image', 'rm', env.API_IMAGE, env.WEB_IMAGE], { env });
     }

@@ -1,3 +1,26 @@
+(staging_guard) {
+	# Match the TCP peer, never a forwarded address. Run before every handle.
+	@outside {
+		host staging.dezzlr.com staging-merchant.dezzlr.com staging-admin.dezzlr.com staging-api.dezzlr.com
+		not remote_ip {$STAGING_TESTER_IP:192.0.2.1}
+	}
+	route @outside {
+		@probe {
+			method GET
+			expression `{http.request.orig_uri} == "/api/v1/config/public"`
+		}
+		@callback {
+			host staging-api.dezzlr.com
+			method POST
+			expression `{http.request.orig_uri} == "/api/v1/payments/webhooks/razorpay"`
+		}
+		reverse_proxy @probe api:3001
+		# Preserve the original body for signature verification in the API.
+		reverse_proxy @callback api:3001
+		respond 403
+	}
+}
+
 (api) {
 	handle /api/* {
 		reverse_proxy api:3001
@@ -27,20 +50,40 @@
 }
 
 {$CUSTOMER_DOMAIN} {
-	import portal customer "script-src 'self' https://checkout.razorpay.com; frame-src https://api.razorpay.com; connect-src 'self' https://api.razorpay.com https://lumberjack.razorpay.com"
+	route {
+		import staging_guard
+		handle {
+			import portal customer "script-src 'self' https://checkout.razorpay.com; frame-src https://api.razorpay.com; connect-src 'self' https://api.razorpay.com https://lumberjack.razorpay.com"
+		}
+	}
 }
 
 {$MERCHANT_DOMAIN} {
-	import portal merchant "script-src 'self'; connect-src 'self' https://nominatim.openstreetmap.org https://api.bigdatacloud.net"
+	route {
+		import staging_guard
+		handle {
+			import portal merchant "script-src 'self'; connect-src 'self' https://nominatim.openstreetmap.org https://api.bigdatacloud.net"
+		}
+	}
 }
 
 {$ADMIN_DOMAIN} {
-	import portal admin "script-src 'self'"
+	route {
+		import staging_guard
+		handle {
+			import portal admin "script-src 'self'"
+		}
+	}
 }
 
 {$API_DOMAIN} {
-	import api
-	handle {
-		respond 404
+	route {
+		import staging_guard
+		handle {
+			import api
+			handle {
+				respond 404
+			}
+		}
 	}
 }

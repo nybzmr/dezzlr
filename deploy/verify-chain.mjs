@@ -1,6 +1,15 @@
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
+export function savedId(input) {
+  const summaries = input.trim().split('\n').map(line => JSON.parse(line))
+    .filter(record => record.message_type === 'summary');
+  const id = summaries[0]?.snapshot_id;
+  if (summaries.length !== 1 || typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id))
+    throw Error('Expected one complete backup snapshot ID');
+  return id;
+}
+
 export function snapshotIds(snapshots, host, now = Date.now()) {
   const latest = (tag, age) => {
     const snapshot = snapshots.filter(s => s.hostname === host && s.tags?.includes(tag))
@@ -36,7 +45,9 @@ export function verifyChain(source, server, files, now) {
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const input = readFileSync(0,'utf8');
-  if (process.argv[2] === 'ids') {
+  if (process.argv[2] === 'saved') {
+    console.log(savedId(input));
+  } else if (process.argv[2] === 'ids') {
     console.log(snapshotIds(JSON.parse(input),process.env.COMPOSE_PROJECT_NAME).join(' '));
   } else {
     verifyChain(process.argv[2],process.argv[3],input.trim().split('\n').map(line=>JSON.parse(line).path ?? ''),Date.now());

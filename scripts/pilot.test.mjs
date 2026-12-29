@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { manifest, validate, sha, compatible, environment } from '../deploy/release.mjs';
 import { checkHistory } from '../deploy/schema.mjs';
 import { business, sample } from '../deploy/metrics.mjs';
-import { verifyChain } from '../deploy/verify-chain.mjs';
+import { savedId, snapshotIds, verifyChain } from '../deploy/verify-chain.mjs';
 
 const digest = '@sha256:' + 'a'.repeat(64);
 const registry = '000000000000.dkr.ecr.ap-south-1.amazonaws.com/';
@@ -32,6 +32,7 @@ test('real Compose rendering rejects crossed domains, databases, providers and m
   for (const stage of ['production','staging']) {
     const env = parseEnv(readFileSync('deploy/'+stage+'.env.example','utf8'));
     for (const key of Object.keys(env)) if (!env[key]) env[key] = sha(key);
+    if (stage === 'staging') env.STAGING_TESTER_IP = '11.22.33.44'; // Syntax only, never contacted.
     env.RAZORPAY_KEY_ID = stage==='production' ? 'rzp_live_' + 'x' : 'rzp_test_' + 'x';
     const result = spawnSync('docker',['compose','--env-file','/dev/null','-p','dezzlr-'+stage,
       '-f','docker-compose.yml','config','--format','json'],
@@ -40,6 +41,16 @@ test('real Compose rendering rejects crossed domains, databases, providers and m
     const { services } = JSON.parse(result.stdout);
     environment(services,stage,images);
     for (const [service,key,value] of [
+      ['api','NODE_ENV','development'], ['api','PAYMENT_PROVIDER','simulated_razorpay'],
+      ['api','EMAIL_PROVIDER','auto'], ['mysql','MYSQL_DATABASE','wrong'],
+      ...(stage === 'staging' ? [
+        ['api','SMS_PROVIDER','msg91'], ['api','SMS_PROVIDER','console'],
+        ['api','SMS_ALERT_WEBHOOK_URL','https://example.invalid'], ['api','PUSH_DELIVERY_ENABLED','true'],
+        ['api','RAZORPAY_KEY_ID','rzp_test_'],
+        ...['','0.0.0.0/0','192.0.2.1','10.1.2.3','100.64.0.1','127.0.0.1','11.22.33.44 0.0.0.0/0']
+          .map(ip => ['web','STAGING_TESTER_IP',ip]),
+      ] : [['api','SMS_PROVIDER','disabled']]),
+      ...['SMS_AUTH_KEY','SMS_TEMPLATE_ID','SMS_SENDER_ID'].map(k => ['api',k,stage==='staging'?'unexpected':'']),
       ['api','DB_NAME','wrong'], ['api','RAZORPAY_KEY_ID',stage==='production'?'rzp_test_x':'rzp_live_x'],
       ['web','API_DOMAIN','example.invalid'], ['api','CORS_ORIGINS','*'],
       ['api','RUN_MIGRATIONS_ON_START','true'], ['api','DB_PASSWORD',env.MIGRATION_PASSWORD],
@@ -57,6 +68,20 @@ test('unexpected migration history stops the release', () => {
   checkHistory('001.sql\n002.sql',['001.sql','002.sql']);
   assert.throws(() => checkHistory('001.sql',['001.sql','002.sql']));
   assert.throws(() => checkHistory('001.sql\n002.sql',['001.sql']));
+});
+
+test('backup pointers require one complete summary and correctly ordered snapshots', () => {
+  const id = 'a'.repeat(64);
+  const summary = JSON.stringify({message_type:'summary',snapshot_id:id});
+  assert.equal(savedId('{"message_type":"status"}\n'+summary+'\n'),id);
+  for (const input of ['', '{}', summary+'\n'+summary, summary.replace(id,'latest'),
+    summary.replace(id,id.slice(0,8)), summary.replace('summary','status')])
+    assert.throws(() => savedId(input));
+  const now = Date.now();
+  const full = {hostname:'staging',tags:['full'],id,time:new Date(now).toISOString()};
+  const logs = {...full,tags:['binlog'],id:'b'.repeat(64)};
+  assert.throws(() => snapshotIds([full,{...logs,time:new Date(now-60000).toISOString()}],'staging',now));
+  assert.throws(() => snapshotIds([{...full,time:new Date(now-91*60000).toISOString()},logs],'staging',now));
 });
 
 test('missing tail or old rotation cannot send a healthy recovery heartbeat', () => {

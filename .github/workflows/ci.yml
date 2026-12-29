@@ -60,6 +60,12 @@ jobs:
           python3 -B scripts/pilot-probe.test.py
           for file in deploy/*.sh; do bash -n "$file"; done
 
+      - name: Verify tester-only staging HTTPS and signed webhook routing
+        run: |
+          docker pull caddy:2-alpine
+          docker pull node:22-alpine
+          node scripts/staging-edge.test.mjs
+
       - name: Browser journeys
         run: npm run test:e2e
 

@@ -17,7 +17,7 @@ Proposed records only. Inventory existing DNS and services first. Leave occupied
 
 Add AAAA only for working public IPv6 on the same host. No wildcard, www, separate checkout, assets, database or monitoring record is needed. Mail needs separate configuration below.
 
-Use [production](../deploy/production.env.example) or [staging](../deploy/staging.env.example) on **separate hosts**, with isolated secrets, data, provider accounts and backups. For staging substitute .env.staging throughout and use an internal Expo build, test credentials and restricted egress. Production-mode Compose selects real provider adapters even on staging. Never run it with live credentials for a rehearsal. For fully local checks use the disposable test below.
+Use [production](../deploy/production.env.example) or [staging](../deploy/staging.env.example) on **separate hosts**, with isolated secrets, data, provider accounts and backups. For staging substitute .env.staging throughout and use an internal Expo build, test credentials and restricted egress. Follow the [tester access procedure](PILOT_SETUP.md#tester-access-for-public-staging). Public staging uses Razorpay test mode with SMS, email and push disabled. For fully local checks use the disposable test below.
 
 Caddy takes the four names directly from Compose. Each portal uses its own /api/v1 proxy. Allow just that environment's three web origins. Keep Secure, HttpOnly refresh cookies host-only (omit Domain). All eight names share a browser site, so retain explicit Origin checks. Expo uses the API host directly. Use the same environment's API host for the payment webhook. See [operations](OPERATIONS.md) for recovery and releases.
 
@@ -49,7 +49,7 @@ docker compose exec -T -e ADMIN_EMAIL -e ADMIN_FULL_NAME -e ADMIN_PASSWORD api n
 unset ADMIN_EMAIL ADMIN_FULL_NAME ADMIN_PASSWORD
 ```
 
-Open each portal and fetch `/api/v1/config/public` on all four hosts. Check for Razorpay mode and disabled Google auth. This deployment uses existing email/password credentials with SMS verification and SMS recovery for eligible verified phones. Email OTP and Google sign-in are off. Forgot-password screens default to phone and use the public email availability flag. The reviewed signed-in account controls also use the availability flag. Test the signed mobile build separately.
+Open each portal and fetch `/api/v1/config/public` on all four hosts. Check for Razorpay mode and disabled Google auth. Production uses existing email/password credentials with SMS verification and SMS recovery for eligible verified phones. Email OTP and Google sign-in are off. Forgot-password screens default to phone and use the public email availability flag. The reviewed signed-in account controls also use the availability flag. Test the signed mobile build separately.
 
 Inside the API container, use `/health` for liveness and `/ready` for database readiness on port 3001. Send X-Metrics-Token to `/ready` and `/metrics` when METRICS_TOKEN is set. These probe endpoints are internal. Caddy proxies API paths and food illustrations. It serves Vite assets and SPA routes on the web origins.
 

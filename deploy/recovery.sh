@@ -35,9 +35,23 @@ cleanup() {
   docker volume rm "$work" >/dev/null
 }
 trap cleanup EXIT
+cache="$COMPOSE_PROJECT_NAME-restic-cache"
 restic() {
   docker run --rm -v "$work:/snapshot" "${mounts[@]}" -e RESTIC_REPOSITORY -e RESTIC_PASSWORD \
-    "$image" --no-cache "$@"
+    -v "$cache:/cache" "$image" --cache-dir /cache/restic "$@"
+}
+save_snapshot() {
+  # Fresh scratch files have no reusable parent. Skip parent discovery while
+  # retaining repository deduplication. Publish an ID only after a clean exit.
+  local id
+  id=$(restic backup --json --force --tag "$1" --host "$COMPOSE_PROJECT_NAME" /snapshot |
+    node deploy/verify-chain.mjs saved)
+  [[ $id =~ ^[a-f0-9]{64}$ ]] || exit 1
+  docker run --rm --network none -v "$cache:/cache" --entrypoint sh "$image" -ec '
+    umask 077
+    tmp=$(mktemp /cache/id.XXXXXX)
+    echo "$2" > "$tmp"
+    mv "$tmp" "/cache/$1.id"' sh "$1" "$id"
 }
 database() {
   docker compose exec -T mysql sh -ec 'export MYSQL_PWD="$MYSQL_PASSWORD"
@@ -69,7 +83,7 @@ case "${1:-}" in
       restart=false
       docker compose up --no-recreate --no-deps --wait api
     fi
-    restic backup --tag full --host "$COMPOSE_PROJECT_NAME" /snapshot
+    save_snapshot full
     ;;
   binlog)
     # Rotate before copying. Ignore the final (active) file. Recopy recent
@@ -87,11 +101,18 @@ case "${1:-}" in
     printf '%s\t%s\n' "$stamp" "${last##*/}" | scratch 'cat > /snapshot/server'
     docker run --rm --volumes-from "$(docker compose ps -q mysql):ro" -v "$work:/snapshot" \
       --entrypoint cp "$image" "${logs[@]}" /snapshot/
-    restic backup --tag binlog --host "$COMPOSE_PROJECT_NAME" /snapshot
+    save_snapshot binlog
     ;;
   verify)
-    ids=$(restic snapshots --json --host "$COMPOSE_PROJECT_NAME" | node deploy/verify-chain.mjs ids)
-    read -r full logs <<<"$ids"
+    # Local IDs are hints only. Fetch both exact snapshot records without
+    # cache and validate their project, tags, order and ages before use.
+    pair=$(docker run --rm --network none -v "$cache:/cache:ro" --entrypoint cat "$image" \
+      /cache/full.id /cache/binlog.id)
+    full=${pair%%$'\n'*}
+    logs=${pair#*$'\n'}
+    [[ $full =~ ^[a-f0-9]{64}$ && $logs =~ ^[a-f0-9]{64}$ && $full != "$logs" ]] || exit 1
+    ids=$(restic --no-cache snapshots --json "$full" "$logs" | node deploy/verify-chain.mjs ids)
+    [[ $ids == "$full $logs" ]] || exit 1
     source=$(restic dump "$full" /snapshot/source)
     server=$(restic dump "$logs" /snapshot/server)
     restic ls --json "$logs" | node deploy/verify-chain.mjs "$source" "$server"

@@ -63,6 +63,12 @@ bash deploy/recovery.sh init
 
 ### Schedule and data loss
 
+Backups use Restic `--force` to read the newly created scratch files without searching historical snapshots for a parent. Restic still deduplicates repository data. A private Docker volume named `<project>-restic-cache` holds the reusable metadata cache and the two latest successful snapshot IDs. Include this volume in disk monitoring and teardown inventories. Keep it separate from application containers.
+
+The scheduled verifier requests only those two snapshot records from the repository with caching disabled, then checks the archived coordinates and file list. Missing, mismatched or stale pointers must stop the healthy signal. On a healthy source after cache loss, investigate the alert and run a fresh hourly backup, binlog backup and verification in order. Never copy pointers between environments. On a replacement host discover the original archives with `snapshots` and follow the restore drill before starting any new backups. Recovery does not need the lost cache.
+
+During the soak, record backup duration, cache growth and S3 request costs. Index and object listings can still grow. Check an aged repository before signing off on the three-month cost. Retention changes and deletions require separate approval.
+
 The binlog job verifies the recovery chain after each five-minute upload. For this Compose project it checks a full snapshot within 90 minutes, a subsequent binlog snapshot and rotation under ten minutes old, matching source UUIDs and continuous filenames from the dump coordinate through the latest included log. A fresh rotation during a slow upload or more than 16 required logs may page the operator even if older archives can fill the gap. Investigate the complete chain. This metadata check cannot verify every byte or detect a stopped host. Require independent schedule, freshness and alert-delivery checks and timed replacement restores.
 
 After staging rehearsal, merge [production.crontab](../deploy/production.crontab) into the production root crontab. Verify paths, environment, logging and notifications. The template is inactive until installed. The operator verifies both archive tags after a trial run.

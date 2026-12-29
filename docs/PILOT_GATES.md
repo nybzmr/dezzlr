@@ -26,10 +26,27 @@ Local image IDs are evidence for the disposable drill only. Registry manifests u
 | Previous API | `0ad97f2e58cce113dfcdc83b3f2b31f6e2aa5afaa7cb0675a9776a54ef4416bb` |
 | Previous web | `8493d784db66248dc1b2dd73165935773bf6400edec8cff1fbbac86b98356f8b` |
 
+## Phase 3A local rehearsal
+
+Working tree based on `1df54d1`. These observations cover local preparation only. Retest the approved revision and its published digests.
+
+| Check run | Observed result |
+|---|---|
+| Offline dependency install, workspace build, typecheck, lint, unit tests | 213 tests passed across shared, API, web and portal suites |
+| Disposable MySQL integration suite | 81 passed with simulated payments, including duplicates, delayed capture and refunds |
+| Deployment, production configuration, mobile and benchmark bundle checks | 16 contract checks and four offline monitoring probe tests passed |
+| Isolated HTTPS checks via `node scripts/staging-edge.test.mjs` | 140 passed with a local CA and mock upstream. Covered four staging hosts, a missing tester address, spoofed headers, raw callback forwarding and production routes |
+
+The disposable Docker boot and recovery suite passed all eight tests. It checked the paused, invite-only 15-reservation setting and verified two log rotations. After losing the local cache and application volumes it restored two users and both upload probes, then replayed the post-dump marker from the encrypted log. The backup repository was a separate local volume.
+
+Live DNS, public certificates, the actual tester network, provider delivery, phone journeys, a 24-hour soak, S3 costs and timed remote restore remain untested for this candidate. Keep real orders paused.
+
 ## Before public staging
 
-- [ ] Owner approves spending, activation dates and any plan change separately. Confirm MFA, account recovery, recipient list, forecast alerts, remaining credits, launch and replacement capacity, egress controls and IAM isolation.
-- [ ] Register dezzlr.com and verify control. Approve the [DNS records](DEPLOYMENT.md#dns-plan-for-dezzlrcom). Confirm independent support mailbox delivery and replies.
+- [x] Owner confirmed MFA on the AWS project owner's Builder ID and retained 15 committed reservations per IST day. Builder ID MFA is owner-attested. The IAM root MFA field does not apply to this sign-in.
+- [ ] Owner approves spending, activation dates and any plan change separately. Confirm account recovery, operator MFA, effective project permissions, recipient list, forecast alerts, remaining credits, launch and replacement capacity, egress controls and IAM isolation.
+- [x] Owner confirmed dezzlr.com registration, registrant verification and registrar 2FA.
+- [ ] Confirm a dedicated [tester exit](PILOT_SETUP.md#tester-access-for-public-staging), the staging server address and the authorized teardown window. Approve the [DNS records](DEPLOYMENT.md#dns-plan-for-dezzlrcom). Confirm independent support mailbox delivery and replies.
 - [ ] Approve the release commit and hosted workflow. Review runtime advisories, remaining development findings and image scans. Preserve hosted checks, archive checksum and immutable image digests.
 - [ ] Provision isolated staging, only synthetic data and test keys. Verify no public SSH, MySQL, Node, readiness or metrics. Test TLS on all names and deny cross-environment origins. Confirm operator access and secret rotation.
 

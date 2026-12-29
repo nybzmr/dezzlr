@@ -17,6 +17,13 @@ import { SMS_PROVIDER, SmsProvider } from './sms-provider.interface';
         consoleProvider: ConsoleSmsProvider,
         msg91Provider: Msg91Provider,
       ): SmsProvider => {
+        if (config.SMS_PROVIDER === 'disabled') {
+          return {
+            async sendOtp() {
+              throw new Error('SMS delivery disabled');
+            },
+          };
+        }
         return config.SMS_PROVIDER === 'msg91' ? msg91Provider : consoleProvider;
       },
     },
