@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -54,7 +55,10 @@ jobs:
         run: bash scripts/test-mysql.sh npm run test:integration
 
       - name: Check deployment and mobile contracts
-        run: node --test scripts/{domains,ops,mobile-dependencies}.test.mjs apps/api/test/benchmarks/bundle.test.mjs
+        run: |
+          node --test scripts/{domains,ops,pilot,mobile-dependencies}.test.mjs apps/api/test/benchmarks/bundle.test.mjs
+          python3 -B scripts/pilot-probe.test.py
+          for file in deploy/*.sh; do bash -n "$file"; done
 
       - name: Browser journeys
         run: npm run test:e2e
@@ -94,3 +98,45 @@ jobs:
           path: |
             release.tar.gz
             release.sha256
+
+  pilot-images:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: test
+    environment: pilot-images
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare test tools before AWS authentication
+        run: |
+          npm ci
+          npm run build -w @dezzlr/shared
+          npm run build -w @dezzlr/api
+          if ! command -v mysqlbinlog; then
+            sudo apt-get update
+            sudo apt-get install -y mysql-client
+          fi
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.PILOT_PUBLISHER_ARN }}
+          aws-region: ap-south-1
+      - id: login
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: Build once and exercise the published ARM64 digests
+        env:
+          REGISTRY: ${{ steps.login.outputs.registry }}
+        run: bash deploy/publish.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pilot-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            pilot.tar
+            pilot.sha256
+          if-no-files-found: error

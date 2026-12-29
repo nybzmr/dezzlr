@@ -4,15 +4,15 @@ Operators use this runbook for infrastructure sizing, backup schedules, restorat
 
 ## Mumbai pilot
 
-The Mumbai pilot plan places Caddy, three web clients, the API, worker and MySQL on one Lightsail VM with 4 GB RAM, two vCPUs and 80 GB SSD. The production address stays reserved. Backups reside outside the host failure domain.
+Start with the [short runbook](PILOT_RUNBOOK.md) and [setup](PILOT_SETUP.md). The [three-month recommendation](PILOT_HOSTING.md) uses a Mumbai EC2 `t4g.small` and temporary isolated staging based on the [staging results](STAGING.md#decision-record). The earlier Lightsail 4 GB proposal remains a comparison option. The [single-host design](ADR/ADR-012-single-vm-backups.md) keeps Caddy, three web clients, API, worker and MySQL together with encrypted backups off-host. Reserve a production address only after a separate launch decision.
 
 ### Disposable staging
 
-A separate 2 GB VM supports functional tests. Its memory budget differs from production. Images can come from a trusted builder of matching architecture.
+The owner selected one temporary EC2 `t4g.small` in Mumbai for staging. Follow the [staging plan and approval steps](STAGING.md) before provisioning. Build Linux ARM64 images off-host. Measure the whole 2 GiB host during checkout, jobs and backups.
 
-The staging operator provisions a fresh VM, independent secrets and disposable data. Outbound traffic is limited to test providers. The four [staging names](DEPLOYMENT.md#dns-plan-for-dezzlrcom) point to the temporary address. The rehearsal covers TLS, readiness, portal journeys, backup and isolated recovery.
+Use a fresh VM, independent secrets and disposable data. Keep simulation private. Only the separately approved provider rehearsal uses the four [staging names](DEPLOYMENT.md#dns-plan-for-dezzlrcom) and restricted test-provider traffic. The rehearsal covers TLS, readiness, portal journeys, backup and isolated recovery.
 
-Teardown starts with staging DNS removal. The team retains the address until the DNS time to live expires. It disables probes and scheduled jobs, revokes temporary credentials and releases unused staging resources. Billing checks include retained disks, snapshots and addresses.
+For public rehearsals, remove staging DNS first and retain the address until the DNS time to live expires. For every run, disable probes and scheduled jobs, revoke temporary credentials and release unused staging resources. Billing checks include retained disks, snapshots and addresses.
 
 ### When to move MySQL
 
@@ -44,11 +44,11 @@ Installation, scheduled jobs and recovery use the same release directory, `COMPO
 
 ### Key custody before initialization
 
-The root-only file `/etc/dezzlr/ops.sh` has mode 0600 and stays outside the repository. It exports both Compose settings and the following secrets.
+The root-only file `/etc/dezzlr/ops.sh` has mode 0600 and stays outside the repository. Source the release’s `deploy/host.sh` to validate the manifest and load the project settings. The operations file exports the stage and the following secrets.
 
 - `OPS_ALERT_URL` points to a private HTTPS receiver for one environment.
 - `RESTIC_REPOSITORY` selects a separate [Restic repository](https://restic.readthedocs.io/en/stable/030_preparing_a_new_repo.html) per environment. The S3 endpoint, bucket and prefix identify the target.
-- `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` authorize only that prefix. Independent retention protects prior versions from the writer.
+- Restic uses short-lived instance role credentials. Restrict the role to its own bucket and permit deletion only for repository locks. Keep version recovery permissions separate.
 - `RESTIC_PASSWORD` unlocks repository keys. A password manager with multifactor authentication and a separate offline copy protect access after host loss.
 
 The recovery kit includes independent storage access, release identifiers, application secrets and the correct versions of `PAYOUT_DATA_KEY`. That key decrypts bank fields. It cannot unlock backups. A clean-machine restore validates the kit after rotation and before key removal.
@@ -56,16 +56,14 @@ The recovery kit includes independent storage access, release identifiers, appli
 Initialization runs once from the installed release for a new repository only.
 
 ```sh
-. /etc/dezzlr/ops.sh
+. deploy/host.sh
+docker pull "$RESTIC_IMAGE"
 bash deploy/recovery.sh init
-bash deploy/recovery.sh backup
-bash deploy/recovery.sh snapshots
-bash deploy/recovery.sh check
 ```
 
 ### Schedule and data loss
 
-The verification job runs at minutes 12, 27, 42 and 57. For this Compose project it checks a full snapshot within 90 minutes, a subsequent binlog snapshot within 15 minutes, matching source UUIDs and continuous filenames from the dump coordinate through the latest included log. A fresh rotation during a slow upload or more than 16 required logs may page the operator even if older archives can fill the gap. Investigate the complete chain. This metadata check cannot verify every byte or detect a stopped host. Require independent schedule, freshness and alert-delivery checks and timed replacement restores.
+The binlog job verifies the recovery chain after each five-minute upload. For this Compose project it checks a full snapshot within 90 minutes, a subsequent binlog snapshot and rotation under ten minutes old, matching source UUIDs and continuous filenames from the dump coordinate through the latest included log. A fresh rotation during a slow upload or more than 16 required logs may page the operator even if older archives can fill the gap. Investigate the complete chain. This metadata check cannot verify every byte or detect a stopped host. Require independent schedule, freshness and alert-delivery checks and timed replacement restores.
 
 After staging rehearsal, merge [production.crontab](../deploy/production.crontab) into the production root crontab. Verify paths, environment, logging and notifications. The template is inactive until installed. The operator verifies both archive tags after a trial run.
 
@@ -84,7 +82,7 @@ bash deploy/recovery.sh snapshots
 
 ### Recovery exposure
 
-Actual data loss depends on the last recoverable off-host point. The following deadlines are planning assumptions.
+The pilot requires an order and payment loss window of at most 15 minutes and a recovery time of at most 60 minutes. Validate both on a fresh server. The following estimates are planning assumptions.
 
 - A gap-free five-minute log chain with one minute for upload implies up to six minutes of database exposure.
 - Hourly dumps with ten minutes for completion imply up to 70 minutes of exposure. The same estimate applies to stable files. Binary logs contain no file bytes.
@@ -102,8 +100,12 @@ Operators must provision independent monitoring for remote completion and contin
 2. **Base restore.** The operator selects the full snapshot by environment and time. A log archive cannot serve as the base. The helper rejects a running API, existing tables and nonempty upload directories. Partial restores require fresh targets.
 
 ```sh
-docker compose build
-docker compose up --wait mysql
+. deploy/host.sh
+docker compose pull
+docker pull "$RESTIC_IMAGE"
+docker compose up --no-build --wait mysql
+node deploy/schema.mjs prepare-restore
+bash deploy/recovery.sh check
 bash deploy/recovery.sh snapshots
 bash deploy/recovery.sh restore "$SNAPSHOT_ID"
 ```
@@ -118,7 +120,7 @@ bash deploy/recovery.sh extract "$LOG_SNAPSHOT_ID" server > server.txt
 bash deploy/recovery.sh extract "$LOG_SNAPSHOT_ID" "$LOG_FILE" > "$LOG_FILE"
 ```
 
-The operator extracts each required closed log once. The sequence starts at `SOURCE_LOG_FILE` and stops at a gap, reset or source change. A compatible mysqlbinlog client identifies the last safe transaction. For a logical incident, replay must stop before the offending transaction. For complete files, one invocation uses `SOURCE_LOG_POS` as `START_POS`. This example covers two consecutive files on the isolated replacement.
+Use full 64-character snapshot IDs from the intended project. The server file records the source UUID, UTC rotation timestamp and last required file. The operator extracts each required closed log once. The sequence starts at `SOURCE_LOG_FILE` and stops at a gap, reset or source change. A compatible mysqlbinlog client identifies the last safe transaction. For a logical incident, replay must stop before the offending transaction. For complete files, one invocation uses `SOURCE_LOG_POS` as `START_POS`. This example covers two consecutive files on the isolated replacement.
 
 ```sh
 mysqlbinlog --no-defaults --verify-binlog-checksum --start-position="$START_POS" "$FIRST_FILE" "$NEXT_FILE" |
@@ -133,29 +135,13 @@ The disposable local drill requires mysqlbinlog on the host.
 node scripts/production.test.mjs --boot --replay
 ```
 
-4. **Acceptance.** The operator verifies migration filenames, counts, ledger balances, file hashes, file permissions and payout decryption. Gateway records establish outstanding captures and refunds. The operator reconciles bank transfers and SMS usage and inspects queued jobs before enabling one worker. Readiness, four public hosts and sign-in must pass. Caddy may require fresh certificates. The drill records elapsed time and data loss.
+4. **Acceptance.** Run `node deploy/schema.mjs check` before starting the API. Restore the pause and invite-only settings while fenced. The operator verifies migration filenames, counts, ledger balances, file hashes, file permissions and payout decryption. Gateway records establish outstanding captures and refunds. The operator reconciles bank transfers and SMS usage and inspects queued jobs before enabling one worker. Readiness, four public hosts and sign-in must pass. Caddy may require fresh certificates. The drill records elapsed time and data loss.
 
 ## Release and rollback
 
-CI runs on pull requests and pushes to main. Only a successful main push produces a release archive and SHA-256 checksum. The release engineer checks the commit and verifies the artifact checksum before extraction into an empty directory. A rollback requires the prior release, image IDs, migration list and configuration. Staging rehearsal covers migration compatibility.
+Follow the [short runbook](PILOT_RUNBOOK.md#deploy). Verify the identical protected archive and manifest checksum on both environments. Production Compose has no build sections. One explicit migrator runs on a new target. A database engine or migration hash change requires a separately approved rehearsal on a restored copy.
 
-```sh
-sha256sum -c release.sha256
-```
-
-The operator blocks writes at the edge and coordinates with cron. The release helper runs from the new directory with protected exports. It builds images, backs up data and checks readiness. A failed probe can leave the new version running. The operator checks the portals, configuration, TLS and logs before switching `/opt/dezzlr/current`. The release record includes the snapshot ID and commit.
-
-```sh
-bash deploy/operate.sh release
-```
-
-Rollback keeps traffic closed. The operator stops the API if integrity is uncertain. A compatible schema permits the prior directory and configuration. The current link changes only after readiness and smoke tests pass. Floating image tags can change rebuilds. Retained images allow exact rollback.
-
-Partial or incompatible schema changes require comparison of the migration register with actual tables. A forward repair or isolated restore must account for subsequent writes. Deployment volumes remain intact.
-
-```sh
-docker compose up --build --wait
-```
+Confirm the active directory after switching. For a failed application release use the [rollback procedure](PILOT_RUNBOOK.md#roll-back) while keeping the database and file volumes intact. Never clear migration intent, downgrade SQL or restore over existing data.
 
 ## Alerts and incident response
 
@@ -166,7 +152,7 @@ Provision external checks for cron and all four public configuration URLs. Confi
 ```sh
 node deploy/watch.mjs check
 docker compose ps
-docker compose logs --since 15m api
+node deploy/schema.mjs check
 ```
 
 - The incident lead records UTC start, environment, release and scope. Request IDs, route patterns and status codes allow correlation without personal data. First checks cover disk space, certificates and database readiness.

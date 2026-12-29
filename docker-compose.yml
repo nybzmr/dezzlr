@@ -1,31 +1,37 @@
 services:
   mysql:
-    image: mysql:8.4
+    image: ${MYSQL_IMAGE:?Use the reviewed MySQL digest}
     restart: unless-stopped
+    logging: &bounded-logs
+      driver: local
+      options: {max-size: "10m", max-file: "3"}
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set strong MYSQL_ROOT_PASSWORD}
       MYSQL_DATABASE: ${DB_NAME:-dezzlr}
-      MYSQL_USER: ${DB_USER:-dezzlr}
-      MYSQL_PASSWORD: ${DB_PASSWORD:?Set strong DB_PASSWORD}
+      MYSQL_USER: dezzlr_migrate
+      MYSQL_PASSWORD: ${MIGRATION_PASSWORD:?Set dedicated migration password}
     # Port 3306 is intentionally NOT published to the host in production compose.
     volumes:
       - dezzlr_mysql_data:/var/lib/mysql
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
-      - --max-connections=250
+      - --max-connections=60
+      - --innodb-buffer-pool-size=256M
+      - --sync-binlog=1
+      - --innodb-flush-log-at-trx-commit=1
+      - --binlog-expire-logs-seconds=604800
       - --default-time-zone=+00:00
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p\"$$MYSQL_ROOT_PASSWORD\""]
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysqladmin ping -h 127.0.0.1 -u root"]
       interval: 5s
       timeout: 5s
       retries: 20
 
   api:
-    build:
-      context: .
-      dockerfile: apps/api/Dockerfile
+    image: ${API_IMAGE:?Use the reviewed api digest}
     restart: unless-stopped
+    logging: *bounded-logs
     depends_on:
       mysql:
         condition: service_healthy
@@ -39,7 +45,9 @@ services:
       DB_HOST: ${DB_HOST:-mysql}
       DB_PORT: ${DB_PORT:-3306}
       DB_SSL_MODE: ${DB_SSL_MODE:-disabled}
-      DB_USER: ${DB_USER:-dezzlr}
+      DB_USER: dezzlr_app
+      DB_POOL_SIZE: "12"
+      RUN_MIGRATIONS_ON_START: "false"
       DB_PASSWORD: ${DB_PASSWORD:?Set strong DB_PASSWORD}
       DB_NAME: ${DB_NAME:-dezzlr}
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set 32+ char JWT_ACCESS_SECRET}
@@ -58,9 +66,9 @@ services:
       METRICS_TOKEN: ${METRICS_TOKEN:-}
       PRIVATE_UPLOAD_DIR: /var/dezzlr/private-uploads
       PAYMENT_PROVIDER: razorpay
-      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:?Set live RAZORPAY_KEY_ID}
-      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:?Set live RAZORPAY_KEY_SECRET}
-      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:?Set live RAZORPAY_WEBHOOK_SECRET}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:?Set environment-specific RAZORPAY_KEY_ID}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:?Set environment-specific RAZORPAY_KEY_SECRET}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:?Set environment-specific RAZORPAY_WEBHOOK_SECRET}
       DEFAULT_CITY: ${DEFAULT_CITY:-Lakhimpur}
       DEFAULT_STATE: ${DEFAULT_STATE:-Uttar Pradesh}
       DEFAULT_LAT: ${DEFAULT_LAT:-27.9462}
@@ -80,10 +88,9 @@ services:
       retries: 15
 
   web:
-    build:
-      context: .
-      dockerfile: deploy/web.Dockerfile
+    image: ${WEB_IMAGE:?Use the reviewed web digest}
     restart: unless-stopped
+    logging: *bounded-logs
     depends_on:
       api:
         condition: service_healthy

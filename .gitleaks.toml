@@ -20,3 +20,10 @@ regexes = [
   '^rzp_secret_123456$',
   '^wrong-secret-at-least-32-chars-long$',
 ]
+
+[[rules.allowlists]]
+description = "V8 compressed pointer size in Node Alpine image layers"
+condition = "AND"
+paths = ['(?:^|/)usr/local/include/node/v8-internal\.h$']
+regexTarget = "line"
+regexes = ['^\s*const int kApiTaggedSize = kApiInt32Size;\s*$']

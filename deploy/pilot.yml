@@ -1,0 +1,339 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: One Dezzlr environment in ap-south-1. Ingress closed on first install.
+Parameters:
+  Stage: {Type: String, AllowedValues: [staging, production]}
+  Vpc: {Type: AWS::EC2::VPC::Id}
+  PublicSubnet: {Type: AWS::EC2::Subnet::Id}
+  UbuntuArm64: {Type: AWS::EC2::Image::Id, Description: Reviewed Ubuntu 24.04 arm64 AMI with SSM agent}
+  Ingress: {Type: String, Default: closed, AllowedValues: [closed, web]}
+  OwnerEmail: {Type: String}
+  BackupEmail: {Type: String}
+Conditions:
+  PublicWeb: !Equals [!Ref Ingress, web]
+  Production: !Equals [!Ref Stage, production]
+Resources:
+  Vault:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      VersioningConfiguration: {Status: Enabled}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+  SecureTransport:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Vault
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource: [!GetAtt Vault.Arn, !Sub '${Vault.Arn}/*']
+            Condition: {Bool: {'aws:SecureTransport': 'false'}}
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: PilotHost
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [ssm:UpdateInstanceInformation, ssmmessages:CreateControlChannel,
+                  ssmmessages:CreateDataChannel, ssmmessages:OpenControlChannel, ssmmessages:OpenDataChannel,
+                  ecr:GetAuthorizationToken]
+                Resource: '*'
+              - Effect: Allow
+                Action: [ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability, ecr:BatchGetImage]
+                Resource:
+                  - !Sub 'arn:aws:ecr:ap-south-1:${AWS::AccountId}:repository/dezzlr-api'
+                  - !Sub 'arn:aws:ecr:ap-south-1:${AWS::AccountId}:repository/dezzlr-web'
+              - Effect: Allow
+                Action: [ssm:GetParameter]
+                Resource:
+                  - !Sub 'arn:aws:ssm:ap-south-1:${AWS::AccountId}:parameter/dezzlr/${Stage}/runtime'
+                  - !Sub 'arn:aws:ssm:ap-south-1:${AWS::AccountId}:parameter/dezzlr/${Stage}/operations'
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: '*'
+                Condition: {StringEquals: {'cloudwatch:namespace': !Sub 'Dezzlr/${Stage}'}}
+              - Effect: Allow
+                Action: [s3:ListBucket, s3:GetBucketLocation, s3:ListBucketMultipartUploads]
+                Resource: !GetAtt Vault.Arn
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:AbortMultipartUpload, s3:ListMultipartUploadParts]
+                Resource: !Sub '${Vault.Arn}/dezzlr-${Stage}/*'
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub '${Vault.Arn}/health/rotation'
+              - Effect: Allow
+                Action: s3:DeleteObject
+                Resource: !Sub '${Vault.Arn}/dezzlr-${Stage}/locks/*'
+  Profile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref Role]
+  Network:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: !Ref Vpc
+      GroupDescription: SSM access only until explicit HTTPS cutover
+      SecurityGroupIngress: !If
+        - PublicWeb
+        - - {IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0}
+          - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0}
+        - !Ref AWS::NoValue
+  Host:
+    Type: AWS::EC2::Instance
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      ImageId: !Ref UbuntuArm64
+      InstanceType: t4g.small
+      IamInstanceProfile: !Ref Profile
+      CreditSpecification: {CPUCredits: unlimited}
+      MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 1}
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          AssociatePublicIpAddress: true
+          SubnetId: !Ref PublicSubnet
+          GroupSet: [!Ref Network]
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs: {VolumeType: gp3, VolumeSize: 30, Encrypted: true, DeleteOnTermination: false}
+      Tags:
+        - {Key: Name, Value: !Sub 'dezzlr-${Stage}'}
+  PublicAddress:
+    Type: AWS::EC2::EIP
+    Condition: Production
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties: {Domain: vpc, InstanceId: !Ref Host}
+  Incidents:
+    Type: AWS::SNS::Topic
+    Properties:
+      Subscription:
+        - {Protocol: email, Endpoint: !Ref OwnerEmail}
+        - {Protocol: email, Endpoint: !Ref BackupEmail}
+  ProbeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: Monitor
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${Vault.Arn}/health/rotation'
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: '*'
+                Condition: {StringEquals: {'cloudwatch:namespace': !Sub 'Dezzlr/${Stage}'}}
+  Probe:
+    Type: AWS::Lambda::Function
+    Properties:
+      Handler: index.handler
+      Role: !GetAtt ProbeRole.Arn
+      Runtime: python3.13
+      Timeout: 25
+      Environment:
+        Variables: {STAGE: !Ref Stage, BUCKET: !Ref Vault}
+      Code:
+        ZipFile: |
+          import boto3, http.client, json, os
+          from datetime import datetime, timezone
+          def handler(event, context):
+              stage = os.environ['STAGE']
+              cw = boto3.client('cloudwatch')
+              try:
+                  obj = boto3.client('s3').get_object(Bucket=os.environ['BUCKET'], Key='health/rotation')
+                  stamp = datetime.strptime(obj['Body'].read(64).decode().strip(), '%Y-%m-%d %H:%M:%S')
+                  age = (datetime.now(timezone.utc) - stamp.replace(tzinfo=timezone.utc)).total_seconds()
+                  fresh = int(0 <= age < 600)
+              except Exception:
+                  fresh = 0
+              cw.put_metric_data(Namespace='Dezzlr/'+stage,
+                  MetricData=[dict(MetricName='RecoveryChain', Value=fresh)])
+              prefix = 'staging-' if stage == 'staging' else ''
+              hosts = ['staging' if prefix else '', *[prefix+s for s in ('merchant','admin','api')]]
+              for host in hosts:
+                  conn = http.client.HTTPSConnection((host+'.' if host else '')+'dezzlr.com', timeout=4)
+                  try:
+                      conn.request('GET', '/api/v1/config/public')
+                      res = conn.getresponse()
+                      if res.status != 200 or not isinstance(json.loads(res.read(65536)), dict):
+                          raise RuntimeError('Public check failed')
+                  finally:
+                      conn.close()
+              cw.put_metric_data(Namespace='Dezzlr/'+stage,
+                  MetricData=[dict(MetricName='Uptime', Value=1)])
+  Schedule:
+    Type: AWS::Events::Rule
+    Properties:
+      ScheduleExpression: rate(1 minute)
+      Targets: [{Id: Uptime, Arn: !GetAtt Probe.Arn, RetryPolicy: {MaximumRetryAttempts: 0}}]
+  Invoke:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref Probe
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt Schedule.Arn
+  UptimeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: !Sub 'Dezzlr/${Stage}'
+      MetricName: Uptime
+      ComparisonOperator: LessThanThreshold
+      Statistic: Minimum
+      Period: 60
+      EvaluationPeriods: 3
+      Threshold: 1
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Incidents]
+      OKActions: [!Ref Incidents]
+  RecoveryChainAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: !Sub 'Dezzlr/${Stage}'
+      MetricName: RecoveryChain
+      ComparisonOperator: LessThanThreshold
+      Statistic: Minimum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 1
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Incidents]
+      OKActions: [!Ref Incidents]
+  AvailableMiBAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: !Sub 'Dezzlr/${Stage}'
+      MetricName: AvailableMiB
+      ComparisonOperator: LessThanThreshold
+      Statistic: Minimum
+      Period: 60
+      EvaluationPeriods: 3
+      Threshold: 400
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Incidents]
+      OKActions: [!Ref Incidents]
+  DiskUsedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: !Sub 'Dezzlr/${Stage}'
+      MetricName: DiskUsed
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 3
+      Threshold: 75
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Incidents]
+      OKActions: [!Ref Incidents]
+  DiskCriticalAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: !Sub 'Dezzlr/${Stage}'
+      MetricName: DiskUsed
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 85
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Incidents]
+      OKActions: [!Ref Incidents]
+  PaymentFailuresAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: !Sub 'Dezzlr/${Stage}'
+      MetricName: PaymentFailures
+      ComparisonOperator: GreaterThanThreshold
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Incidents]
+      OKActions: [!Ref Incidents]
+  MonitorFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: !Sub 'Dezzlr/${Stage}'
+      MetricName: MonitorFailed
+      ComparisonOperator: GreaterThanThreshold
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 0
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Incidents]
+      OKActions: [!Ref Incidents]
+  StatusCheckFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed
+      Dimensions: [{Name: InstanceId, Value: !Ref Host}]
+      ComparisonOperator: GreaterThanThreshold
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 0
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Incidents]
+      OKActions: [!Ref Incidents]
+  CPUCreditBalanceAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/EC2
+      MetricName: CPUCreditBalance
+      Dimensions: [{Name: InstanceId, Value: !Ref Host}]
+      ComparisonOperator: LessThanThreshold
+      Statistic: Minimum
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 24
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Incidents]
+      OKActions: [!Ref Incidents]
+  CPUSurplusCreditsChargedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/EC2
+      MetricName: CPUSurplusCreditsCharged
+      Dimensions: [{Name: InstanceId, Value: !Ref Host}]
+      ComparisonOperator: GreaterThanThreshold
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Incidents]
+      OKActions: [!Ref Incidents]
+Outputs:
+  Instance: {Value: !Ref Host}
+  Address: {Value: !If [Production, !Ref PublicAddress, !GetAtt Host.PublicIp]}
+  Repository: {Value: !Sub 's3:https://s3.ap-south-1.amazonaws.com/${Vault}/dezzlr-${Stage}'}

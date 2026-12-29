@@ -5,7 +5,11 @@ umask 077
 : "${COMPOSE_PROJECT_NAME:?}" "${COMPOSE_ENV_FILES:?}" "${RESTIC_PASSWORD:?}"
 mounts=()
 case "${RESTIC_REPOSITORY:?}" in
-  s3:https://*) : "${AWS_ACCESS_KEY_ID:?}" "${AWS_SECRET_ACCESS_KEY:?}" ;;
+  s3:https://s3.ap-south-1.amazonaws.com/*)
+    [[ $COMPOSE_PROJECT_NAME == dezzlr-staging || $COMPOSE_PROJECT_NAME == dezzlr-production ]] || exit 2
+    [[ ${RESTIC_REPOSITORY##*/} == "$COMPOSE_PROJECT_NAME" ]] || exit 2
+    # Restic alone uses host networking for IMDSv2 (hop limit one).
+    mounts=(--network host -e AWS_DEFAULT_REGION=ap-south-1) ;;
   /repo) [[ $COMPOSE_PROJECT_NAME == dezzlr-test-* ]] || exit 2
          mounts=(-v "$COMPOSE_PROJECT_NAME-repo:/repo") ;;
   *) echo 'Expected remote S3 HTTPS repository' >&2; exit 2 ;;
@@ -17,7 +21,10 @@ docker compose config --format json | node -e '
     console.error("Bundled MySQL recovery only");
     process.exit(1);
   }'
-image=restic/restic:0.18.0
+image=${RESTIC_IMAGE:?}
+if [[ $RESTIC_REPOSITORY != /repo ]]; then
+  [[ $image =~ ^restic/restic@sha256:[0-9a-f]{64}$ ]] || exit 2
+fi
 work=$(docker volume create)
 scratch() {
   docker run --rm -i -v "$work:/snapshot" --entrypoint sh "$image" -ec "$1"
@@ -30,7 +37,7 @@ cleanup() {
 trap cleanup EXIT
 restic() {
   docker run --rm -v "$work:/snapshot" "${mounts[@]}" -e RESTIC_REPOSITORY -e RESTIC_PASSWORD \
-    -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY "$image" --no-cache "$@"
+    "$image" --no-cache "$@"
 }
 database() {
   docker compose exec -T mysql sh -ec 'export MYSQL_PWD="$MYSQL_PASSWORD"
@@ -41,12 +48,12 @@ files() {
 }
 case "${1:-}" in
   init|snapshots|check) restic "$1" ;;
-  hourly|backup)
+  hourly|backup|maintenance)
     running=$(docker compose ps --status running -q api)
     [[ -n $running ]] || exit 1
     docker compose exec -T api sh -ec 'test "$DB_HOST" = mysql && test "$DB_PORT" = 3306'
-    if [[ $1 == backup ]]; then
-      restart=true
+    if [[ $1 != hourly ]]; then
+      if [[ $1 == backup ]]; then restart=true; fi
       docker compose stop api
     fi
     # SOURCE coordinates require privileges unavailable to the application user.
@@ -67,6 +74,7 @@ case "${1:-}" in
   binlog)
     # Rotate before copying. Ignore the final (active) file. Recopy recent
     # closed logs for overlap across missed ticks and natural rotations.
+    stamp=$(database mysql -Nse 'SELECT @@server_uuid, UTC_TIMESTAMP()')
     listing=$(docker compose exec -T mysql sh -ec '
       MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root -Nse "FLUSH BINARY LOGS; SHOW BINARY LOGS"')
     logs=()
@@ -75,7 +83,8 @@ case "${1:-}" in
       logs+=("/var/lib/mysql/$name")
     done < <(printf '%s\n' "$listing" | sed '$d' | tail -16)
     [[ ${#logs[@]} -gt 0 ]] || exit 1
-    database mysql -Nse 'SELECT @@server_uuid, UTC_TIMESTAMP()' | scratch 'cat > /snapshot/server'
+    last=${logs[${#logs[@]}-1]}
+    printf '%s\t%s\n' "$stamp" "${last##*/}" | scratch 'cat > /snapshot/server'
     docker run --rm --volumes-from "$(docker compose ps -q mysql):ro" -v "$work:/snapshot" \
       --entrypoint cp "$image" "${logs[@]}" /snapshot/
     restic backup --tag binlog --host "$COMPOSE_PROJECT_NAME" /snapshot
@@ -86,6 +95,11 @@ case "${1:-}" in
     source=$(restic dump "$full" /snapshot/source)
     server=$(restic dump "$logs" /snapshot/server)
     restic ls --json "$logs" | node deploy/verify-chain.mjs "$source" "$server"
+    # The off-host probe reads only the verified rotation time, never database bytes.
+    if [[ ${PUBLISH_RECOVERY:-} == yes && $RESTIC_REPOSITORY != /repo ]]; then
+      bucket=${RESTIC_REPOSITORY#s3:https://s3.ap-south-1.amazonaws.com/}
+      printf '%s' "$server" | cut -f2 | aws s3 cp - "s3://${bucket%%/*}/health/rotation" --only-show-errors
+    fi
     ;;
   extract)
     [[ ! -t 1 ]] || { echo 'Redirect to a protected file' >&2; exit 2; }
@@ -94,15 +108,21 @@ case "${1:-}" in
       server) tag=binlog ;;
       *) [[ $3 =~ ^binlog\.[0-9]+$ ]] || exit 2; tag=binlog ;;
     esac
-    restic dump --tag "$tag" "${2:?snapshot ID required}" "/snapshot/$3"
+    restic dump --host "$COMPOSE_PROJECT_NAME" --tag "$tag" "${2:?snapshot ID required}" "/snapshot/$3"
     ;;
   restore)
+    if [[ $RESTIC_REPOSITORY != /repo ]]; then
+      [[ ${2:-} =~ ^[0-9a-f]{64}$ ]] || exit 2
+      restic snapshots --json --host "$COMPOSE_PROJECT_NAME" --tag full | node -e '
+        const snapshots = JSON.parse(require("fs").readFileSync(0,"utf8"));
+        if (!snapshots.some(s => s.id === process.argv[1])) process.exit(1)' "$2"
+    fi
     running=$(docker compose ps --status running -q api)
     [[ -z $running ]] || exit 1
     tables=$(echo 'SHOW TABLES' | database mysql -N)
     [[ -z $tables ]] || { echo 'Restore requires an empty database' >&2; exit 1; }
     files sh -ec 'test -z "$(ls -A private-uploads)" && test -z "$(ls -A public-media)"'
-    restic restore --tag full "${2:?snapshot ID required}" --target / --verify
+    restic restore --host "$COMPOSE_PROJECT_NAME" --tag full "${2:?snapshot ID required}" --target / --verify
     scratch 'test -s /snapshot/db.sql && test -s /snapshot/files.tar'
     scratch 'cat /snapshot/db.sql' | database mysql
     scratch 'cat /snapshot/files.tar' | files tar xf -

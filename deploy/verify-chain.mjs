@@ -12,19 +12,25 @@ export function snapshotIds(snapshots, host, now = Date.now()) {
     return snapshot;
   };
   const full = latest('full',90);
-  const logs = latest('binlog',15);
+  const logs = latest('binlog',10);
   if (Date.parse(logs.time) < Date.parse(full.time)) throw Error('Full backup lacks subsequent archive');
   return [full.id,logs.id];
 }
 
 // Each archive includes up to sixteen overlapping closed logs. Fail closed if
 // the latest archive alone cannot bridge the full dump, even on heavy rotation.
-export function verifyChain(source, server, files) {
+export function verifyChain(source, server, files, now) {
   const first = Number(source.match(/SOURCE_LOG_FILE='binlog\.(\d+)', SOURCE_LOG_POS=\d+/)?.[1]);
-  const uuid = server.split('\t')[0];
+  const [uuid, rotation, last] = server.split('\t');
+  if (now !== undefined) {
+    const age = now - Date.parse(rotation + 'Z');
+    if (!(age >= 0 && age < 600000)) throw Error('Stale recovery point');
+  }
   if (!/^[0-9a-f-]{36}$/.test(uuid) || !source.includes('\n'+uuid+'\t')) throw Error('Archive server mismatch');
   const numbers = files.map(p => Number(p.match(/^\/snapshot\/binlog\.(\d+)$/)?.[1]))
     .filter(n => n >= first).sort((a,b)=>a-b);
+  if (now !== undefined && (!/^binlog\.\d+$/.test(last) || Number(last.slice(7)) !== numbers.at(-1)))
+    throw Error('Archive tail missing');
   if (!numbers.length || numbers.some((n,i)=>n!==first+i)) throw Error('Incomplete recovery chain');
 }
 
@@ -33,6 +39,6 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (process.argv[2] === 'ids') {
     console.log(snapshotIds(JSON.parse(input),process.env.COMPOSE_PROJECT_NAME).join(' '));
   } else {
-    verifyChain(process.argv[2],process.argv[3],input.trim().split('\n').map(line=>JSON.parse(line).path ?? ''));
+    verifyChain(process.argv[2],process.argv[3],input.trim().split('\n').map(line=>JSON.parse(line).path ?? ''),Date.now());
   }
 }

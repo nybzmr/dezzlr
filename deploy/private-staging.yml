@@ -1,0 +1,98 @@
+# Standalone file for disposable, tunnel-only simulation. Never merge with production.
+x-common: &common
+  platform: linux/arm64
+  pull_policy: never
+  restart: unless-stopped
+  logging:
+    driver: local
+    options: {max-size: "10m", max-file: "3"}
+  networks: [isolated]
+
+services:
+  mysql:
+    <<: *common
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: dezzlr_staging
+      MYSQL_USER: dezzlr_staging
+      MYSQL_PASSWORD: ${STAGE_DB:?missing staging database password}
+      MYSQL_ROOT_PASSWORD: ${STAGE_ROOT:?missing staging root password}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-time-zone=+00:00
+      - --max-connections=60
+      - --innodb-buffer-pool-size=256M
+    volumes: [dezzlr_mysql_data:/var/lib/mysql]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+
+  api:
+    <<: *common
+    image: dezzlr-staging-api:${STAGE_RELEASE:?missing staging image tag}
+    depends_on:
+      mysql: {condition: service_healthy}
+    environment:
+      NODE_ENV: staging
+      API_HOST: 0.0.0.0
+      API_PORT: "3001"
+      TRUST_PROXY: "true"
+      COOKIE_SECURE: "true"
+      CORS_ORIGINS: https://shop.localhost:8443,https://merchant.localhost:8443,https://admin.localhost:8443
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_USER: dezzlr_staging
+      DB_NAME: dezzlr_staging
+      DB_PASSWORD: ${STAGE_DB:?}
+      DB_POOL_SIZE: "12"
+      DB_SSL_MODE: disabled
+      JWT_ACCESS_SECRET: ${STAGE_ACCESS:?}
+      JWT_REFRESH_SECRET: ${STAGE_REFRESH:?}
+      QR_SIGNING_SECRET: ${STAGE_QR:?}
+      DOCUMENT_SIGNING_SECRET: ${STAGE_DOCUMENT:?}
+      CHECKOUT_TOKEN_SECRET: ${STAGE_CHECKOUT:?}
+      OTP_HMAC_SECRET: ${STAGE_OTP:?}
+      METRICS_TOKEN: ${STAGE_METRICS:?}
+      PAYOUT_DATA_KEY: ${STAGE_PAYOUT:?}
+      RAZORPAY_WEBHOOK_SECRET: ${STAGE_HOOK:?}
+      PRIVATE_UPLOAD_DIR: /var/dezzlr/private-uploads
+      JOB_WORKER_ENABLED: "true"
+      PAYMENT_PROVIDER: simulated_razorpay
+      SMS_PROVIDER: console
+      EMAIL_PROVIDER: disabled
+      PUSH_DELIVERY_ENABLED: "false"
+    volumes:
+      - dezzlr_private_uploads:/var/dezzlr/private-uploads
+      - dezzlr_public_media:/var/dezzlr/public-media
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/ready',{headers:{'X-Metrics-Token':process.env.METRICS_TOKEN}}).then(r=>process.exit(r.ok?0:1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+
+  web:
+    <<: *common
+    image: dezzlr-staging-web:${STAGE_RELEASE:?}
+    depends_on:
+      api: {condition: service_healthy}
+    networks: [isolated, tunnel]
+    environment:
+      CUSTOMER_DOMAIN: shop.localhost
+      MERCHANT_DOMAIN: merchant.localhost
+      ADMIN_DOMAIN: admin.localhost
+      API_DOMAIN: api.localhost
+    ports: ["127.0.0.1:8443:443"]
+    volumes: [dezzlr_caddy_data:/data]
+
+networks:
+  isolated:
+    internal: true
+  tunnel: {}
+volumes:
+  dezzlr_mysql_data:
+  dezzlr_private_uploads:
+  dezzlr_public_media:
+  dezzlr_caddy_data:
