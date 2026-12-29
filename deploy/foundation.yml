@@ -3,8 +3,19 @@ Description: Dezzlr shared release repositories and restricted GitHub publisher 
 Parameters:
   GitHubProviderArn:
     Type: String
-    AllowedPattern: 'arn:aws:iam::[0-9]{12}:oidc-provider/token.actions.githubusercontent.com'
+    Default: ''
+    AllowedPattern: '^$|^arn:aws:iam::[0-9]{12}:oidc-provider/token[.]actions[.]githubusercontent[.]com$'
+Conditions:
+  RegisterGitHub: !Equals [!Ref GitHubProviderArn, '']
 Resources:
+  GitHub:
+    Condition: RegisterGitHub
+    Type: AWS::IAM::OIDCProvider
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
   Api:
     Type: AWS::ECR::Repository
     DeletionPolicy: Retain
@@ -28,12 +39,19 @@ Resources:
         Version: '2012-10-17'
         Statement:
           - Effect: Allow
-            Principal: {Federated: !Ref GitHubProviderArn}
+            Principal:
+              Federated: !If [RegisterGitHub, !Ref GitHub, !Ref GitHubProviderArn]
             Action: sts:AssumeRoleWithWebIdentity
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: repo:nybzmr/dezzlr:environment:pilot-images
+                token.actions.githubusercontent.com:repository_owner_id: '148606115'
+                token.actions.githubusercontent.com:repository_id: '1493090888'
+                token.actions.githubusercontent.com:ref: refs/heads/main
+                token.actions.githubusercontent.com:environment: pilot-images
+                token.actions.githubusercontent.com:sub:
+                  - repo:nybzmr/dezzlr:environment:pilot-images
+                  - repo:nybzmr@148606115/dezzlr@1493090888:environment:pilot-images
       Policies:
         - PolicyName: PublishImages
           PolicyDocument:
