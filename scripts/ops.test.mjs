@@ -38,3 +38,14 @@ test('archive monitor rejects stale, missing or cross-host snapshots',async()=>{
   assert.throws(()=>snapshotIds(input.slice(1),'pilot',now));
   assert.throws(()=>snapshotIds(input,'pilot',now+16*60000));
 });
+
+test('only an exact independently verified capture can resolve a missing callback', async () => {
+  const { verify } = await import('../deploy/verify-capture.cjs');
+  const row = {gateway_payment_id:'p',gateway_order_id:'o',amount_paise:15800,currency:'INR'};
+  const payment = {id:'p',order_id:'o',status:'captured',captured:true,amount:15800,currency:'INR',amount_refunded:0};
+  assert.deepEqual(JSON.parse(verify(row,payment)),{payment:'p',order:'o',amount:15800,currency:'INR'});
+  for (const [key,value] of Object.entries({id:'other',order_id:'other',status:'authorized',
+    captured:false,amount:1,currency:'USD',amount_refunded:1})) {
+    assert.throws(()=>verify(row,{...payment,[key]:value}));
+  }
+});

@@ -169,3 +169,18 @@ node deploy/schema.mjs check
 ## Limitations
 
 Host loss disables local monitoring. Remote recovery depends on usable keys, complete archives and external checks. Scheduling targets provide no guaranteed recovery time.
+
+## Missing capture callback
+
+First inspect the order, pending jobs, provider dashboard and webhook delivery history. The worker checks attempts after two minutes, at expiry and during periodic sweeps. If an order remains unpaid locally, investigate reconciliation before accepting pickup. Never fabricate a callback.
+
+For settled sales still missing a signed capture after ten minutes, run from the verified release with the correct Compose environment.
+
+```sh
+docker compose exec -T api node - < deploy/verify-capture.cjs
+# After reviewing every candidate, append verification evidence and check the monitor.
+docker compose exec -T api node - record < deploy/verify-capture.cjs
+node deploy/watch.mjs check
+```
+
+The tool checks up to ten outstanding attempts against Razorpay over HTTPS and stops on a mismatch. It appends a separate audit record for each matching capture with zero refunded. It leaves orders, refunds and webhook receipts unchanged. A retry skips prior evidence. Check the next CloudWatch period and repair callback delivery even when settlement is correct.
