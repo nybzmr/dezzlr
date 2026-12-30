@@ -1,4 +1,4 @@
-// Run explicitly with Node and cached caddy:2-alpine and node:22-alpine images.
+// Run explicitly with Node and cached caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 and node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 images.
 // No public ports, host credentials, real DNS, public CA or external network.
 import { createHash, randomBytes } from 'node:crypto';
 import assert from 'node:assert/strict';
@@ -16,7 +16,7 @@ function isolated() {
   const dir = mkdtempSync(join(tmpdir(), 'dezzlr-edge-'));
   const run = ['run','--pull=never','--rm','--network=none','--read-only','--tmpfs=/tmp'];
   try {
-    const binary = execFileSync('docker', [...run,'--entrypoint=cat','caddy:2-alpine','/usr/bin/caddy'],
+    const binary = execFileSync('docker', [...run,'--entrypoint=cat','caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0','/usr/bin/caddy'],
       { maxBuffer: 128 * 1024 * 1024 });
     writeFileSync(join(dir,'caddy'),binary,{mode:0o755});
     copyFileSync(new URL(import.meta.url),join(dir,'test.mjs'));
@@ -24,7 +24,7 @@ function isolated() {
       copyFileSync('deploy/'+file,join(dir,file));
     copyFileSync('deploy/staging-edge/Caddyfile',join(dir,'Edgefile'));
     copyFileSync('deploy/staging-edge/gate.cjs',join(dir,'gate.cjs'));
-    execFileSync('docker',[...run,'-v',dir+':/edge:ro','-w','/edge','node:22-alpine',
+    execFileSync('docker',[...run,'-v',dir+':/edge:ro','-w','/edge','node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400',
       'node','test.mjs','--inside'],{stdio:'inherit',timeout:60000});
   } finally {
     rmSync(dir,{recursive:true,force:true});

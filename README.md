@@ -1,12 +1,10 @@
 # Dezzlr
 
-This guide introduces developers to the marketplace, local setup, test commands and system references.
-
 Dezzlr is a pickup-only marketplace for surplus food in Lakhimpur. A verified shop lists portions, prices, dietary information and pickup windows. Customers browse nearby shops, reserve stock and prepay for food, the platform fee and any fee tax. Counter staff inspect a QR ticket or pickup code and confirm handover. Admins verify merchants, resolve disputes and record payouts.
 
-Customers can release an unpaid hold. **No cancellation after payment.** If the shop cannot fulfil a paid order, the full charge is refundable. A missed pickup after grace earns the merchant the food price, subject to the payout hold and disputes. See [settlement policy](docs/PRICING_AND_SETTLEMENT.md).
+Customers can release an unpaid hold. **No cancellation after payment.** If the shop cannot fulfil a paid order, the full charge is refundable. A missed pickup after grace earns the merchant the food price, subject to the payout hold and disputes. See [settlement policy](docs/DATABASE.md#pricing-and-settlement).
 
-**Paid pilot on hold.** See the [Phase 9 decision](docs/review/STATUS.md), [owner checklist](docs/PILOT.md), [staging tests](docs/STAGING_TESTS.md) and [launch-day sheet](docs/LAUNCH_DAY.md).
+**Pilot status — closed to real orders.** Review the [launch plan](docs/LAUNCH_PLAN.md), [acceptance tests](docs/LAUNCH_PLAN.md#acceptance-tests) and [shift checklist](docs/LAUNCH_PLAN.md#first-paid-evening).
 
 ## Run locally
 
@@ -26,7 +24,7 @@ npm run db:migrate
 npm run db:seed
 ```
 
-Each process runs in a separate terminal at the repository root. The API reads the local environment file. Set PUSH_DELIVERY_ENABLED=false in the API terminal too, since the template enables push. Separate browser profiles keep the [test accounts](DEV_ACCOUNTS.md) independent.
+Each process runs in a separate terminal at the repository root. The API reads the local environment file. Set PUSH_DELIVERY_ENABLED=false in the API terminal too, since the template enables push. Separate browser profiles keep the [test accounts](#development-fixtures) independent.
 
 ```sh
 npm run dev:api
@@ -36,7 +34,7 @@ npm run dev:admin
 npm run dev:customer-mobile
 ```
 
-The [customer site](http://localhost:5173), [merchant portal](http://localhost:5174) and [admin console](http://localhost:5175) proxy requests to port 3001. The [mobile guide](docs/MOBILE_BUILD.md) covers device networking. The [walkthrough](MANUAL_TESTING.md) follows a sale from listing to handover and refund.
+The [customer site](http://localhost:5173), [merchant portal](http://localhost:5174) and [admin console](http://localhost:5175) proxy requests to port 3001. The [mobile guide](docs/DEPLOYMENT.md#customer-mobile-builds) covers device networking. The [walkthrough](#local-walkthrough) follows a sale from listing to handover and refund.
 
 ## Verify changes
 
@@ -59,11 +57,32 @@ The build covers shared contracts, the API and three sites. Type checking includ
 
 ## Developer reference
 
-- [Architecture](ARCHITECTURE.md), [decisions](docs/ADR/), [API](docs/API.md) and [database](docs/DATABASE.md)
-- [Pricing](docs/PRICING_AND_SETTLEMENT.md), [transaction boundaries and identifier allocation](docs/CONSISTENCY.md) and [security](docs/SECURITY.md)
-- [Benchmarks](BENCHMARKS.md), [capacity triggers](docs/SCALING.md), [deployment](docs/DEPLOYMENT.md) and [operations](docs/OPERATIONS.md)
-- [Release requirements](docs/STORE_SUBMISSION.md), [compliance](docs/REGULATORY_COMPLIANCE.md), [interview guide](docs/INTERVIEW_GUIDE.md) and [hardening log](docs/review/HISTORY.md)
+- [Architecture](ARCHITECTURE.md), [decisions](docs/ADR), [API](docs/API.md) and [database](docs/DATABASE.md)
+- [Pricing](docs/DATABASE.md#pricing-and-settlement), [transaction boundaries and identifier allocation](ARCHITECTURE.md#consistency-and-failure-handling) and [security](docs/SECURITY.md)
+- [Benchmarks](BENCHMARKS.md), [capacity triggers](ARCHITECTURE.md#scaling-decisions), [deployment](docs/DEPLOYMENT.md) and [operations](docs/OPERATIONS.md)
+- [Release requirements](docs/LAUNCH_PLAN.md#store-submission), [compliance](docs/LAUNCH_PLAN.md#launch-controls) and [release gates](docs/LAUNCH_PLAN.md#release-gates)
 
 ## Limitations
 
 The single-host deployment shares a failure domain. Local simulations exclude provider latency and bank execution.
+
+## Development fixtures
+
+Use a disposable database and the addresses in the [seed script](apps/api/src/database/seed.ts). The admin, customer and merchant groups use separate local fixture passwords defined next to the seed hashes. Staff share the merchant fixture. Never seed a hosted database or reuse these values. The browser suite generates a fresh password for every run.
+
+Use separate profiles for the customer, shop and administrator. Verify that the seed completed and the intended development database is selected before trying a reset. A reset destroys its target schema.
+
+## Local walkthrough
+
+Developers and testers use this walkthrough to verify a local sale, pickup and refund.
+
+The [local setup](#run-locally) uses a disposable database, simulated payments and console SMS. Each role uses a separate browser profile with a [fixture account](#development-fixtures).
+
+1. A verified shop publishes a listing with a current pickup window and assigns a staff member to its location.
+2. A customer filters by diet and checks portion, allergen, quantity, fee and total. A new account completes phone verification before reservation.
+3. The customer releases an unpaid hold. The quantity becomes available again. A second reservation supports a simulated decline and retry before expiry.
+4. Successful payment displays a QR ticket and code. The customer cannot cancel. Staff inspect the ticket and confirm handover. A second attempt using the code fails. The merchant sees one payable.
+5. The customer reports wrong food within the dispute window. An administrator resolves the case for the customer. The full charge returns and the payable becomes void or receives an adjustment.
+6. On a separate confirmed order, the merchant cancels before handover. Collection fails and a full refund enters processing.
+
+The [failure guide](ARCHITECTURE.md#consistency-and-failure-handling) describes pending orders and interrupted payments.

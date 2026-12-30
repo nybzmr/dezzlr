@@ -192,7 +192,8 @@ function resolveDevStorageDirs(config: AppConfig): {
  * Seeds comprehensive, domain-valid development fixtures for Lakhimpur, Uttar Pradesh.
  * Never executed in production. Idempotent when run against an already-seeded database.
  */
-export async function runSeed(config: AppConfig): Promise<void> {
+export async function runSeed(config: AppConfig, browserPassword?: string): Promise<void> {
+  if (browserPassword && config.NODE_ENV !== 'test') throw Error('Browser fixtures require test mode');
   if (config.NODE_ENV === 'production') {
     throw new Error('Development demo fixtures must NOT be seeded into production.');
   }
@@ -232,9 +233,9 @@ export async function runSeed(config: AppConfig): Promise<void> {
        WHERE id = 'default'`,
     );
 
-    const adminHash = hashPassword('AdminPass123!');
+    const adminHash = hashPassword(browserPassword ?? 'AdminPass123!');
     const customerHash = hashPassword('CustomerPass123!');
-    const merchantHash = hashPassword('MerchantPass123!');
+    const merchantHash = hashPassword(browserPassword ?? 'MerchantPass123!');
 
     const now = new Date();
     const hoursAgo = (h: number) => new Date(now.getTime() - h * 3600_000);

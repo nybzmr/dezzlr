@@ -376,7 +376,7 @@ test('normalizeIndianPhone accepts valid Indian mobile forms and rejects everyth
     assert.equal(verifyPhoneOtpSchema.parse({ phone: input, otp: '123456' }).phone, expected);
     assert.equal(
       registerCustomerSchema.parse({
-        noticeVersion:'pilot-1', email: 'cust@dezzlr.com',
+        noticeVersion:'pilot-1', email: 'cust@example.invalid',
         password: 'Password123!',
         fullName: 'Customer Name',
         phone: input,
@@ -411,7 +411,7 @@ test('normalizeIndianPhone accepts valid Indian mobile forms and rejects everyth
     assert.equal(verifyPhoneOtpSchema.safeParse({ phone: bad, otp: '123456' }).success, false);
     assert.equal(
       registerCustomerSchema.safeParse({
-        noticeVersion:'pilot-1', email: 'cust@dezzlr.com',
+        noticeVersion:'pilot-1', email: 'cust@example.invalid',
         password: 'Password123!',
         fullName: 'Customer Name',
         phone: bad,
@@ -423,7 +423,7 @@ test('normalizeIndianPhone accepts valid Indian mobile forms and rejects everyth
   // Omitting optional phone on customer registration still succeeds
   assert.equal(
     registerCustomerSchema.safeParse({
-      noticeVersion:'pilot-1', email: 'cust@dezzlr.com',
+      noticeVersion:'pilot-1', email: 'cust@example.invalid',
       password: 'Password123!',
       fullName: 'Customer Name',
     }).success,
@@ -580,8 +580,8 @@ test('dietaryType enforces non-negotiable VEG / EGG / NON_VEG rules and eliminat
 
   assert.equal(
     updateProfileSchema.safeParse({
-      fullName: 'Nayaab Zameer',
-      email: 'nayaab@example.com',
+      fullName: 'Sample Buyer',
+      email: 'sample@example.com',
       dietPreference: 'EGG',
       notificationsEnabled: true,
     }).success,
@@ -737,8 +737,8 @@ test('email verification & logged-in OTP password change schemas validate varian
     true,
   );
   assert.equal(
-    verifyEmailOtpSchema.safeParse({ email: 'User@Test.com', otp: '123456' }).data?.email,
-    'user@test.com',
+    verifyEmailOtpSchema.safeParse({ email: 'User@Example.INVALID', otp: '123456' }).data?.email,
+    'user@example.invalid',
   );
   assert.equal(
     verifyEmailOtpSchema.safeParse({ otp: '12ab56' }).success,
@@ -1076,17 +1076,17 @@ test('buildGoogleMapsDirectionsUrl prefers exact coordinates and falls back to s
 
 test('contact change schemas normalize email and Indian phone numbers and require 6-digit OTPs', () => {
   const emailReq = requestEmailChangeOtpSchema.parse({
-    email: '  NewOwner@Bakery.IN ',
+    email: '  NewOwner@Example.INVALID ',
     currentPassword: 'Password1!',
   });
-  assert.equal(emailReq.email, 'newowner@bakery.in');
+  assert.equal(emailReq.email, 'newowner@example.invalid');
   assert.equal(emailReq.currentPassword, 'Password1!');
   assert.equal(
-    confirmEmailChangeSchema.safeParse({ email: 'newowner@bakery.in', otp: '123456' }).success,
+    confirmEmailChangeSchema.safeParse({ email: 'newowner@example.invalid', otp: '123456' }).success,
     true,
   );
   assert.equal(
-    confirmEmailChangeSchema.safeParse({ email: 'newowner@bakery.in', otp: '12ab' }).success,
+    confirmEmailChangeSchema.safeParse({ email: 'newowner@example.invalid', otp: '12ab' }).success,
     false,
   );
 

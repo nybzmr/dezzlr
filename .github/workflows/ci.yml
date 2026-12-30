@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, deploy/pilot-phase-1]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -15,18 +15,18 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
           cache: 'npm'
 
       - name: Scan checked-out source for secrets
-        run: docker run --rm -v "$PWD:/src:ro" zricethezav/gitleaks:v8.24.2 dir /src --config /src/.gitleaks.toml --redact --no-banner
+        run: docker run --rm -v "$PWD:/src:ro" zricethezav/gitleaks:v8.24.2@sha256:b5918eb91b8d2473cec722f066abb4352e4ffdc4ec9f4283ec143aba9ec9ebc4 dir /src --config /src/.gitleaks.toml --redact --no-banner
 
       - name: Install dependencies
         run: npm ci
@@ -62,8 +62,8 @@ jobs:
 
       - name: Verify tester-only staging HTTPS and signed webhook routing
         run: |
-          docker pull caddy:2-alpine
-          docker pull node:22-alpine
+          docker pull caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+          docker pull node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
           node scripts/staging-edge.test.mjs
 
       - name: Browser journeys
@@ -97,7 +97,7 @@ jobs:
           git archive --format=tar.gz -o release.tar.gz "$GITHUB_SHA"
           sha256sum release.tar.gz > release.sha256
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           name: dezzlr-${{ github.sha }}
@@ -114,10 +114,10 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
       - name: Prepare test tools before AWS authentication
@@ -129,17 +129,17 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y mysql-client
           fi
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.PILOT_PUBLISHER_ARN }}
           aws-region: ap-south-1
       - id: login
-        uses: aws-actions/amazon-ecr-login@v2
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2
       - name: Build once and exercise the published ARM64 digests
         env:
           REGISTRY: ${{ steps.login.outputs.registry }}
         run: bash deploy/publish.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pilot-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |

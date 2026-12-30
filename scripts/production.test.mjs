@@ -11,8 +11,8 @@ const prebuilt = process.argv.includes('--prebuilt');
 const env = {
   API_IMAGE: prebuilt ? process.env.API_IMAGE : project + '-api',
   WEB_IMAGE: prebuilt ? process.env.WEB_IMAGE : project + '-web',
-  MYSQL_IMAGE: prebuilt ? process.env.MYSQL_IMAGE : 'mysql:8.4',
-  RESTIC_IMAGE: prebuilt ? process.env.RESTIC_IMAGE : 'restic/restic:0.18.0',
+  MYSQL_IMAGE: prebuilt ? process.env.MYSQL_IMAGE : 'mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea',
+  RESTIC_IMAGE: prebuilt ? process.env.RESTIC_IMAGE : 'restic/restic:0.18.0@sha256:4cf4a61ef9786f4de53e9de8c8f5c040f33830eb0a10bf3d614410ee2fcb6120',
   MIGRATION_PASSWORD: randomBytes(32).toString('hex'),
   PATH: process.env.PATH, HOME: process.env.HOME,
   SMS_ALERT_WEBHOOK_URL: 'https://alerts.example.invalid/sms',

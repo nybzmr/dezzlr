@@ -34,22 +34,22 @@ describe('Password Recovery, Email Providers & Admin Reset CLI Unit Tests', () =
       'otp-1',
       'user-1',
       'EMAIL',
-      'zmrnyb@gmail.com',
+      'recovery-user@example.invalid',
       '482913',
     );
     expect(hash).toHaveLength(64);
     expect(hash).not.toBe(sha256Hex('482913'));
     expect(
-      verifyPasswordResetOtpHash(secret, 'otp-1', 'user-1', 'EMAIL', 'zmrnyb@gmail.com', '482913', hash),
+      verifyPasswordResetOtpHash(secret, 'otp-1', 'user-1', 'EMAIL', 'recovery-user@example.invalid', '482913', hash),
     ).toBe(true);
     expect(
-      verifyPasswordResetOtpHash(secret, 'otp-2', 'user-1', 'EMAIL', 'zmrnyb@gmail.com', '482913', hash),
+      verifyPasswordResetOtpHash(secret, 'otp-2', 'user-1', 'EMAIL', 'recovery-user@example.invalid', '482913', hash),
     ).toBe(false);
     expect(
-      verifyPasswordResetOtpHash(secret, 'otp-1', 'user-1', 'SMS', 'zmrnyb@gmail.com', '482913', hash),
+      verifyPasswordResetOtpHash(secret, 'otp-1', 'user-1', 'SMS', 'recovery-user@example.invalid', '482913', hash),
     ).toBe(false);
     expect(
-      verifyPasswordResetOtpHash(secret, 'otp-1', 'user-1', 'EMAIL', 'zmrnyb@gmail.com', '000000', hash),
+      verifyPasswordResetOtpHash(secret, 'otp-1', 'user-1', 'EMAIL', 'recovery-user@example.invalid', '000000', hash),
     ).toBe(false);
   });
 
@@ -152,23 +152,23 @@ describe('Password Recovery, Email Providers & Admin Reset CLI Unit Tests', () =
         ...baseConfig,
         EMAIL_PROVIDER: 'resend',
         RESEND_API_KEY: 're_test_key',
-        EMAIL_FROM: 'Dezzlr <no-reply@dezzlr.com>',
+        EMAIL_FROM: 'Dezzlr <no-reply@example.invalid>',
       });
-      await resend.sendPasswordResetOtp('zmrnyb@gmail.com', '654321', {
-        fullName: 'Nayaab',
+      await resend.sendPasswordResetOtp('recovery-user@example.invalid', '654321', {
+        fullName: 'Sample',
         expiresInMinutes: 10,
       });
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
       const payload = JSON.parse(String(init.body));
-      expect(payload.to).toEqual(['zmrnyb@gmail.com']);
+      expect(payload.to).toEqual(['recovery-user@example.invalid']);
       expect(payload.subject).toContain('654321');
     } finally {
       global.fetch = origFetch;
     }
 
     const consoleProd = new ConsoleEmailProvider({ ...baseConfig, NODE_ENV: 'production' });
-    await expect(consoleProd.sendPasswordResetOtp('a@b.com', '123456')).rejects.toThrow(/production/);
+    await expect(consoleProd.sendPasswordResetOtp('a@example.invalid', '123456')).rejects.toThrow(/production/);
   });
 
   test('AuthService.requestPasswordResetOtp avoids enumeration, blocks ADMIN, enforces rate limits, and handles provider errors', async () => {

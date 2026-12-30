@@ -1,5 +1,0 @@
-# Temporary browser staging
-
-This separate edge runs only on isolated staging. The regular release proxy stays private. Publish only HTTPS on this edge. Use the web image with this Caddyfile and the API image running Node with gate.cjs on the internal network as dz4-gate. Set STAGING_EXPIRES_AT to the teardown time in ISO UTC. Mount the hex SHA-256 digest of a random high-entropy access code at /gate/verifier and the independent raw test webhook signing secret at /gate/hook, read-only and outside the images. Never expose the gate port. Restarting the gate invalidates its in-memory sessions.
-
-The form needs a single same-origin referrer policy for Firefox. The trailing question mark in the forward_auth URI clears the internal query only. Verify that authenticated filters reach the API unchanged, anonymous queries are rejected, cookies cannot cross hosts, and only the exact signed test callback is exempt. Run node scripts/staging-edge.test.mjs with the cached Docker images. Verify the rendered portal data separately in a real browser.

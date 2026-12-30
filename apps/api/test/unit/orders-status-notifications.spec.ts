@@ -108,7 +108,7 @@ describe('Order status display metadata, merchant filtering & notification dedup
           cancelled_at: new Date('2026-12-14T14:58:00Z'),
           cancellation_reason: 'Store unable to fulfill surplus reservation',
           created_at: new Date('2026-12-14T14:55:00Z'),
-          customer_name: 'Nayaab Zameer',
+          customer_name: 'Sample Buyer',
           customer_phone: '+919999999999',
         },
       ])
@@ -150,7 +150,7 @@ describe('Order status display metadata, merchant filtering & notification dedup
 
     const rows = await service.listMerchantOrders(merchantUser, {
       status: 'MERCHANT_CANCELLED,FOOD_SAFETY_BLOCKED',
-      q: 'Nayaab',
+      q: 'Sample',
       fromDate: '2026-12-14',
       toDate: '2026-12-15',
     });
@@ -160,7 +160,7 @@ describe('Order status display metadata, merchant filtering & notification dedup
     expect(sql).toContain('o.created_at <= ?');
     expect(sql).toContain('o.order_number LIKE ?');
     expect(sql).toContain('EXISTS (SELECT 1 FROM order_events oe');
-    expect(params).toContain('%Nayaab%');
+    expect(params).toContain('%Sample%');
 
     expect(rows).toHaveLength(1);
     expect(rows[0]!.status).toBe('REFUNDED');

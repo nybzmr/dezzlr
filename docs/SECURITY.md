@@ -13,7 +13,7 @@ The [Compose deployment](../docker-compose.yml) trusts the host, its operators a
 | Internet to [Caddy](../deploy/Caddyfile) | Publish HTTPS through Caddy. Each portal has its own origin, static assets and content security policy. Proxy API requests to the private Nest service. | The API trusts one proxy hop. Revisit IP attribution before adding another proxy. Inline styles are allowed. |
 | Browser to [auth](../apps/api/src/modules/auth) | Bearer access tokens, rotating refresh tokens and host-only HttpOnly, SameSite=Lax refresh cookies scoped to the auth path with Secure enabled in production. Browser auth POSTs check the configured origins. | Origin checks complement server authorization. A stolen bearer token or compromised page can still act as its user. |
 | Expo to API | [SecureStore](../apps/customer-mobile/src/lib/storage.ts) stores credentials. Refresh sends the token in the request body. Clients without browser origin or fetch-site headers use JSON for auth POSTs. | Device storage, deep links and hosted checkout still need physical-device validation. |
-| Provider to API | [Payment handlers](../apps/api/src/modules/payments) verify webhook signatures over the raw body. Verify checkout details against gateway records and local amount, currency and order. Deduplicate receipts and charges independently. | A signed event can be delayed or repeated. See [reconciliation](CONSISTENCY.md#lost-messages-and-retries). |
+| Provider to API | [Payment handlers](../apps/api/src/modules/payments) verify webhook signatures over the raw body. Verify checkout details against gateway records and local amount, currency and order. Deduplicate receipts and charges independently. | A signed event can be delayed or repeated. See [reconciliation](../ARCHITECTURE.md#lost-messages-and-retries). |
 
 ## Who may act
 
@@ -32,7 +32,7 @@ The global guard checks identity and role. Handlers must also bind each record t
 
 ## Limitations
 
-A compromise of the host exposes local data and configuration. File signature checks cannot validate all document contents. Rate limits held in memory apply to one process. Device storage, live provider callbacks and remote recovery require separate verification. The [identifier register](CONSISTENCY.md#identifier-allocation) specifies the scope of each token and reference.
+A compromise of the host exposes local data and configuration. File signature checks cannot validate all document contents. Rate limits held in memory apply to one process. Device storage, live provider callbacks and remote recovery require separate verification. The [identifier register](../ARCHITECTURE.md#identifier-allocation) specifies the scope of each token and reference.
 
 ## Pilot administrator
 
