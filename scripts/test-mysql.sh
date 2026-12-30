@@ -8,7 +8,7 @@ MYSQL_PASSWORD=$(openssl rand -hex 24)
 export MYSQL_PASSWORD
 export DB_PASSWORD="$MYSQL_PASSWORD"
 container=$(docker run --rm -d -p 127.0.0.1::3306 -e MYSQL_RANDOM_ROOT_PASSWORD=yes \
-  -e MYSQL_DATABASE="$DB_NAME" -e MYSQL_USER="$DB_USER" -e MYSQL_PASSWORD mysql:8.4)
+  -e MYSQL_DATABASE="$DB_NAME" -e MYSQL_USER="$DB_USER" -e MYSQL_PASSWORD mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea)
 trap 'docker stop "$container" >/dev/null' EXIT
 port=$(docker port "$container" 3306/tcp)
 [[ "$port" =~ ^127\.0\.0\.1:([0-9]+)$ ]]

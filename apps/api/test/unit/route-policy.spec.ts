@@ -17,7 +17,7 @@ it('keeps the global auth guard and controller roles aligned with the reviewed H
   expect(Reflect.getMetadata('providers', AuthModule)).toContainEqual({
     provide: APP_GUARD, useClass: JwtAuthGuard,
   });
-  const inventory = fs.readFileSync(path.resolve(__dirname, '../../../../docs/review/ROUTES.md'), 'utf8');
+  const inventory = fs.readFileSync(path.resolve(__dirname, '../../../../docs/API.md'), 'utf8');
   const expected = inventory.split('\n')
     .filter(line => /^\| [A-Z]+ \| /.test(line))
     .map(line => {

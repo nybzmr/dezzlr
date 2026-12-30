@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
@@ -36,12 +36,11 @@ async function open(browser, portal) {
   return page;
 }
 
+const browserPassword = randomUUID();
+
 async function signIn(page, user, password) {
   const email = user + '@dezzlr.local';
-  if (!password) {
-    const accounts = await readFile('DEV_ACCOUNTS.md', 'utf8');
-    password = accounts.split('\n').find(line => line.includes('`' + email + '`')).split('`')[3];
-  }
+  password ??= browserPassword;
   await page.locator('input[type=email]').first().fill(email);
   await page.locator('input[type=password]').first().fill(password);
   await submit(page, null, '/auth/login', 200);
@@ -188,7 +187,7 @@ try {
   assert.equal(config.PAYMENT_PROVIDER, 'simulated_razorpay');
   assert.equal(config.SMS_PROVIDER, 'console');
   await runMigrations(config);
-  await runSeed(config);
+  await runSeed(config, browserPassword);
   app = await NestFactory.create(AppModule, { rawBody: true, logger: ['error'], abortOnError: false });
   configureApp(app, config);
   await app.listen(0, host);

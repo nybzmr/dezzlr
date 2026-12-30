@@ -4206,16 +4206,16 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .patch(`${prefix}/auth/me`)
       .set('Authorization', `Bearer ${c1.token}`)
       .send({
-        fullName: 'Nayaab Updated',
-        email: 'nayaab-updated@test.local',
+        fullName: 'Sample Updated',
+        email: 'sample-updated@test.local',
         dietPreference: 'EGG',
         preferredCity: 'Lakhimpur',
         preferredLocalityId: 'lakhimpur-civil-lines',
         notificationsEnabled: true,
       })
       .expect(200);
-    expect(upd1.body.fullName).toBe('Nayaab Updated');
-    expect(upd1.body.email).toBe('nayaab-updated@test.local');
+    expect(upd1.body.fullName).toBe('Sample Updated');
+    expect(upd1.body.email).toBe('sample-updated@test.local');
     expect(upd1.body.dietPreference).toBe('EGG');
     expect(upd1.body.preferredLocalityId).toBe('lakhimpur-civil-lines');
 
@@ -4223,7 +4223,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     await request(app.getHttpServer())
       .patch(`${prefix}/auth/me`)
       .set('Authorization', `Bearer ${c2.token}`)
-      .send({ email: 'nayaab-updated@test.local' })
+      .send({ email: 'sample-updated@test.local' })
       .expect(409);
 
     // 2. Referral invite redemption inside profile
@@ -4239,7 +4239,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .send({ code: me1.body.referralCode })
       .expect(200);
     expect(redeemRes.body.redeemed).toBe(true);
-    expect(redeemRes.body.referrerFirstName).toBe('Nayaab');
+    expect(redeemRes.body.referrerFirstName).toBe('Sample');
 
     // Cannot redeem twice
     await request(app.getHttpServer())
@@ -4397,11 +4397,11 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     const gNewRes = await request(app.getHttpServer())
       .post(`${prefix}/auth/google`)
       .set('X-Client-Surface', 'customer')
-      .send({ noticeVersion:'pilot-1', idToken: devToken('new-google-user@gmail.com', 'Google New') })
+      .send({ noticeVersion:'pilot-1', idToken: devToken('new-google-user@example.invalid', 'Google New') })
       .expect(200);
 
     expect(gNewRes.body.user.role).toBe('CUSTOMER');
-    expect(gNewRes.body.user.email).toBe('new-google-user@gmail.com');
+    expect(gNewRes.body.user.email).toBe('new-google-user@example.invalid');
     const custCookies = gNewRes.headers['set-cookie'] as unknown as string[];
     const custCookiePair = custCookies
       ?.find((c) => c.startsWith('dezzlr_refresh_customer='))
@@ -4451,7 +4451,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .set('Cookie', `${custCookiePair}; ${merchCookiePair}`)
       .send({})
       .expect(200);
-    expect(cRefreshRes.body.user.email).toBe('new-google-user@gmail.com');
+    expect(cRefreshRes.body.user.email).toBe('new-google-user@example.invalid');
 
     // Merchant refreshes independently using its scoped cookie
     const mRefreshRes = await request(app.getHttpServer())
@@ -4604,7 +4604,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     // 3. Google-created customer starts with hasPasswordSet=false, can set initial password via /change or /forgot/google
     const gUserRes = await request(app.getHttpServer())
       .post(`${prefix}/auth/google`)
-      .send({ noticeVersion:'pilot-1', idToken: devToken('google-rec-user@gmail.com', 'Google Rec User', 'sub-rec-1') })
+      .send({ noticeVersion:'pilot-1', idToken: devToken('google-rec-user@example.invalid', 'Google Rec User', 'sub-rec-1') })
       .expect(200);
     expect(gUserRes.body.user.hasPasswordSet).toBe(false);
     expect(gUserRes.body.user.hasGoogleLinked).toBe(true);
@@ -4620,7 +4620,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     // Can now log in via email + password
     await request(app.getHttpServer())
       .post(`${prefix}/auth/login`)
-      .send({ email: 'google-rec-user@gmail.com', password: 'InitialGooglePass1!' })
+      .send({ email: 'google-rec-user@example.invalid', password: 'InitialGooglePass1!' })
       .expect(200);
 
     // Wrong currentPassword fails 401; valid currentPassword updates password & revokes prior refresh token
@@ -4644,10 +4644,10 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     // Recover & overwrite password using Google account verification (/auth/password/forgot/google)
     const gForgotRes = await request(app.getHttpServer())
       .post(`${prefix}/auth/password/forgot/google`)
-      .send({ idToken: devToken('google-rec-user@gmail.com', 'Google Rec User', 'sub-rec-1') })
+      .send({ idToken: devToken('google-rec-user@example.invalid', 'Google Rec User', 'sub-rec-1') })
       .expect(200);
     expect(gForgotRes.body.method).toBe('GOOGLE');
-    expect(gForgotRes.body.email).toBe('google-rec-user@gmail.com');
+    expect(gForgotRes.body.email).toBe('google-rec-user@example.invalid');
 
     await request(app.getHttpServer())
       .post(`${prefix}/auth/password/reset`)
@@ -4659,13 +4659,13 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
 
     await request(app.getHttpServer())
       .post(`${prefix}/auth/login`)
-      .send({ email: 'google-rec-user@gmail.com', password: 'GoogleResetPass2!' })
+      .send({ email: 'google-rec-user@example.invalid', password: 'GoogleResetPass2!' })
       .expect(200);
 
     // Conflicting google_sub is rejected
     const mismatchRes = await request(app.getHttpServer())
       .post(`${prefix}/auth/password/forgot/google`)
-      .send({ idToken: devToken('google-rec-user@gmail.com', 'Impostor', 'sub-different-999') })
+      .send({ idToken: devToken('google-rec-user@example.invalid', 'Impostor', 'sub-different-999') })
       .expect(409);
     expect(mismatchRes.body.code).toBe('GOOGLE_ACCOUNT_MISMATCH');
 
@@ -4732,7 +4732,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
 
     const gSignUp = await request(app.getHttpServer())
       .post(`${prefix}/auth/google`)
-      .send({ noticeVersion:'pilot-1', idToken: devToken('p12-google@gmail.com', 'P12 Google User', 'p12-google-sub') })
+      .send({ noticeVersion:'pilot-1', idToken: devToken('p12-google@example.invalid', 'P12 Google User', 'p12-google-sub') })
       .expect(200);
     expect(gSignUp.body.user.emailVerified).toBe(true);
 

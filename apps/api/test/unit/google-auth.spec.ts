@@ -25,16 +25,16 @@ describe('GoogleTokenVerifier & env Google OAuth config', () => {
 
     const payload = Buffer.from(
       JSON.stringify({
-        email: 'Nayaab.Google@GMAIL.com',
-        fullName: 'Nayaab Zameer',
+        email: 'Sample.Google@example.invalid',
+        fullName: 'Sample Buyer',
         picture: 'https://example.com/avatar.png',
       }),
       'utf8',
     ).toString('base64url');
 
     const identity = await verifier.verifyIdToken(`dev-google:${payload}`);
-    expect(identity.email).toBe('nayaab.google@gmail.com');
-    expect(identity.fullName).toBe('Nayaab Zameer');
+    expect(identity.email).toBe('sample.google@example.invalid');
+    expect(identity.fullName).toBe('Sample Buyer');
     expect(identity.sub).toMatch(/^dev-google-/);
     expect(identity.avatarUrl).toBe('https://example.com/avatar.png');
 

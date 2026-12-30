@@ -1,12 +1,6 @@
-# Lakhimpur pilot plan
+# Lakhimpur launch plan
 
-See the [current deployment gates](PILOT_GATES.md) and [short operations runbook](PILOT_RUNBOOK.md).
-
-**NO-GO for money or real customer data.** The [current findings](review/FINDINGS.md#phase-9-open-register) separate local fixes from owner decisions and staging evidence. Only the owner can clear the release after those checks. No deployment, purchase, application or live lookup took place during this review.
-
-**After the review**, a [private Mumbai staging deployment](STAGING.md#decision-record) used a temporary `t4g.small`. The owner selected an always-on Mumbai t4g.small and a separate temporary t4g.small. Keep the first wave at 15 reservations across all shops per IST day, then review. The checklist below covers the paid pilot. Private staging does not authorize a paid plan upgrade, a public launch or real orders.
-
-See the [individual product decisions](#product-decisions-for-approval) before approving the operating limits.
+**Hold real orders and customer data.** The pilot targets 25–30 invited shoppers and at most 15 reservations per IST day across all shops. Confirm the [release gates](#release-gates), [acceptance tests](#acceptance-tests) and [operating procedure](OPERATIONS.md#operator-checklist) on the exact candidate before opening one counter. The owner makes the release decision.
 
 ## Owner checklist
 
@@ -15,7 +9,7 @@ The owner makes the decisions and holds credentials. Operators can perform techn
 | Order | Owner action and evidence to keep privately | Allow |
 |---|---|---|
 | 1 | Confirm legal entity, authorized signatory, business bank account, identity and address records, tax identifiers as applicable, named grievance contact and backup operator. Prepare a diagram of who sells, collects, holds, refunds and pays. Use it consistently with the bank, gateway, lawyer and CA. | 1–3 days if ready, weeks if forming an entity |
-| 2 | Check availability and rights to **dezzlr.com**. Purchase only after review, enable account MFA, registrar lock and renewal. Inventory DNS, delegate, preserve existing records and set provider verification and MX. Forward support and grievance aliases to a monitored mailbox. Configure an authenticated domain reply path and SPF/DKIM/DMARC with the mail provider. Verify receipt and reply externally. Set real name, email and phone in Admin Settings and check public config, Help and legal pages. Forwarding alone does not test replies. | Same day to 2 days plus DNS propagation |
+| 2 | Confirm domain ownership, registrar MFA, lock and renewal. Inventory DNS, delegate, preserve existing records and set provider verification and MX. Forward support and grievance aliases to a monitored mailbox. Configure an authenticated domain reply path and SPF/DKIM/DMARC with the mail provider. Verify receipt and reply externally. Set real name, email and phone in Admin Settings and check public config, Help and legal pages. Forwarding alone does not test replies. | Same day to 2 days plus DNS propagation |
 | 3 | Start gateway eligibility review before promising settlements. Submit the exact [funds flow](#payment-decision) for written approval. Ask what entity, seller KYC, agreements and published policies are needed. Start counsel and CA work at the same time. | 1–3 weeks or longer for underwriting |
 | 4 | Review the existing AWS account and credit expiry. Obtain separate approval for any plan change. Verify identity and payment method, protect root with MFA, create limited operator access, secure recovery contacts. Approve a monthly INR budget, send actual and forecast alerts at proposed 50/80/100% plus anomaly notifications to two recipients and test delivery. Check bills daily, including snapshots, storage, IPs and teardown. Treat alerts as warnings, never a hard spend cap. | Hours to 2 days, longer if reviewed |
 | 5 | Register the business as principal entity through the selected telecom DLT process. Confirm the current OTP category, sender header, exact content and variable positions, telemarketer chain and any consent templates with the operator and MSG91. Map approvals into an MSG91 Flow, confirm sender and Flow template ID, test each OTP purpose with permission. Check [adapter fields](../apps/api/src/common/sms/msg91-sms.provider.ts#L88-L112). Keep marketing separate. | 1–3 weeks including corrections |
@@ -23,9 +17,9 @@ The owner makes the decisions and holds credentials. Operators can perform techn
 | 7 | Obtain a written GST opinion from an Indian CA on the actual seller model, e-commerce operator registration, section 9(5) classification by supply, TCS and other withholding where applicable, tax on food and platform fee, invoicing, credit notes, payouts and filings. Approve sample sale, no-show and full reversal to the paise. The [fee calculator](../packages/shared/src/money.ts) can leave fee tax at zero. Change the implementation if the required treatment exceeds it. | 3–10 days for advice, registrations additional |
 | 8 | Ask Indian counsel to check the DPDP Act, applicable Rules and commencement dates at launch, consumer and e-commerce obligations and payment terms. Approve the [policy review](#policy-review) and merchant agreements. Require implementation evidence before signing off. | 1–3 weeks plus fixes |
 | 9 | Authorize a separate staging host, database, file stores, secrets, backups and test accounts. Use the [four staging names](DEPLOYMENT.md#dns-plan-for-dezzlrcom) with public HTTPS and valid certificates. Restrict portals to testers and keep the signed webhook reachable. Allow only necessary test traffic. Use Razorpay **test** keys, separate webhook secret, controlled MSG91 numbers, no customer records. Verify alert receiver, replacement restore, previous release and admission controls. | 1–3 days after DNS and credentials, plus 1–2 days for rehearsal |
-| 10 | Run the [manual staging matrix](STAGING_TESTS.md) with real devices. Complete account KYC and live activation only with approved public policies, written approval of the exact payment model and matching implementation. Confirm account, capture mode, bank beneficiary and separate live webhook configuration before any live opening. No test result grants live permission. | 2–5 days for tests, allow 1–3+ weeks for activation and re-review |
-| 11 | Own Play Console and Apple developer enrollment, signing, privacy disclosures, account deletion instructions, support URL, review accounts and review responses. Test the signed builds and [submission checklist](STORE_SUBMISSION.md). Keep the agreed customer web, Expo, merchant and admin scope. Internal signed distribution for invited phones requires owner approval and a permitted distribution route. Public store launch waits for acceptance. | 2–4+ weeks including account, testing and review delays |
-| 12 | Verify corrected commit, P0/P1 closures, reconciled sample payouts, two trained operators, five shop files and drill records. Sign a dated decision naming included outlets, access method, limits, hours and stop authority. | 1 day after all gates pass |
+| 10 | Run the [manual staging matrix](#acceptance-tests) with real devices. Complete account KYC and live activation only with approved public policies, written approval of the exact payment model and matching implementation. Confirm account, capture mode, bank beneficiary and separate live webhook configuration before any live opening. No test result grants live permission. | 2–5 days for tests, allow 1–3+ weeks for activation and re-review |
+| 11 | Own Play Console and Apple developer enrollment, signing, privacy disclosures, account deletion instructions, support URL, review accounts and review responses. Test the signed builds and [submission checklist](#store-submission). Keep the agreed customer web, Expo, merchant and admin scope. Internal signed distribution for invited phones requires owner approval and a permitted distribution route. Public store launch waits for acceptance. | 2–4+ weeks including account, testing and review delays |
+| 12 | Verify corrected commit, release blockers, reconciled sample payouts, two trained operators, files for every participating shop and drill records. Sign a dated decision naming included outlets, access method, limits, hours and stop authority. | 1 day after all gates pass |
 
 ### Payment decision
 
@@ -35,7 +29,7 @@ Ask Razorpay underwriting in writing whether this entity may accept the whole ba
 
 ### Policy review
 
-**LAWYER REVIEW REQUIRED for every item below. No final legal text.** [Original code and screen comparison](review/PHASE9.md#claims-checked-against-implementation) and [current changes](review/FINDINGS.md#phase-9-open-register). Recheck English, Hindi, web and signed mobile screens, receipts, Help, emails and messages after each change.
+Have counsel review the following items against actual app behavior before publishing terms.
 
 - **Terms** — identify contracting parties, seller, operator and grievance details. Review eligibility, fee and tax presentation, slot guarantees versus shop failure, food claims, allergy disclosures and customer remedies. Validate the FSSAI claim shop by shop.
 - **Privacy and consent** — inventory signup, phone, location, dietary preferences, KYC, payouts, audit data, telemetry, messages, external map services, provider payloads and backups. Document purposes, recipients, processing grounds, retention and deletion exceptions. Check first-name display, optional alerts off at signup and the remaining linked records in the [API guide](API.md#pilot-controls). Review age handling and children's data, optional permissions, clear notices in supported languages, consent evidence and withdrawal, access, correction, erasure, grievance and escalation, processor terms, transfers and breach response. Test refusal, withdrawal and deletion end to end. OTP verifies a phone only. Record the applicable notice version and decision where needed.
@@ -123,11 +117,11 @@ Each ID can be approved or changed separately. **Implemented** means observable 
 | O2 | Approve or hold each [expansion wave](#proposed-limits) separately. Require three clean closes per step and the first reconciled payout before shop five. Review day 14 before any wider launch. |
 | O3 | Approve [coverage, response times, SMS thresholds and two-person payout checks](#daily-operation-and-disputes). Set named leads, backups and delegated stop authority. A ticket alone does not freeze funds. |
 | O4 | Approve the [pause thresholds and restart procedure](#pause-and-rollback). A safety, money, privacy, backup or admission incident overrides expansion. Restart with one outlet after reconciliation and two approvals. |
-| O5 | Approve retention, external heartbeat and [recovery targets](STAGING_TESTS.md#off-server-restore-and-operations). The local archive alarm checks a full copy within 90 minutes and a subsequent log copy within 15 minutes, plus identity and sequence. These alarm thresholds do not establish actual recovery time or data loss. |
+| O5 | Approve retention, external heartbeat and [recovery targets](#off-server-restore-and-operations). The local archive alarm checks a full copy within 90 minutes and a subsequent log copy within 15 minutes, plus identity and sequence. These alarm thresholds do not establish actual recovery time or data loss. |
 
-## First five shops
+## Outlet onboarding
 
-Keep one private checklist per outlet numbered 1–5. All five rehearse before their wave. A failed outlet stays closed.
+Keep one private checklist per outlet. Rehearse each before its wave. Start with one counter and keep at most three active in the first wave. A failed outlet stays closed.
 
 1. Owner verifies legal seller, FSSAI evidence, tax position, business bank ownership independently, escalation phone, backup contact and signed settlement, refund and recall responsibilities.
 2. Manager registers, verifies phone and recovery, uploads documents, checks the map pin, counter, public photo, hours and fixed slot. Admin compares originals, saves validity and verifies the payout destination separately. Give each operator an individual location-scoped account after access review.
@@ -137,7 +131,7 @@ Keep one private checklist per outlet numbered 1–5. All five rehearse before t
 
 ## Daily operation and disputes
 
-- **Before opening** the incident lead checks the [launch sheet](LAUNCH_DAY.md), officer coverage, remote backup freshness, alerts, shop attendance, licence validity, food declarations and caps. Support covers one hour before through one hour after pickup and monitors urgent reports between sessions.
+- **Before opening** the incident lead checks the [launch sheet](#first-paid-evening), officer coverage, remote backup freshness, alerts, shop attendance, licence validity, food declarations and caps. Support covers one hour before through one hour after pickup and monitors urgent reports between sessions.
 - **During service** review status every 15 minutes and each exception immediately. Track holds, failed payments, captures without confirmation, refund work, queue age, stock, timeouts and SMS. At 150 paid SMS requests stop invitations and investigate. The 200-request IST cap includes timeouts and resets at midnight.
 - **Support** records order ID, time, issue, assigned operator and next update in a restricted case. Never ask for OTP, QR, code or card information. Acknowledge urgent cases immediately and ordinary service-time cases within 15 minutes. Contact the shop independently. Give an update within two hours and aim for a reasoned decision within 24 hours. Escalate delays to the owner daily until reconciled.
 - **Disputes** use Report a problem within 24 hours of collection for wrong or unsafe food, or recorded missed pickup for closed shop, attendance or other eligible complaints. Record reports immediately even if the button is unavailable. A support ticket alone does not hold money. Verify the dispute hold and freeze affected transfers. Admin reviews timestamps, order events and shop evidence. UPHELD favors the store. REFUND_FULL favors the buyer. Verify reversal or adjustment, processed refund and customer communication. Route late complaints and gateway chargebacks to the owner without a second refund.
@@ -151,3 +145,143 @@ Keep one private checklist per outlet numbered 1–5. All five rehearse before t
 3. For safety, stop physical handover first, isolate the batch, trace every related listing and order including already collected food, notify affected people and escalate to the food-safety lead and competent authorities per the approved plan. Select the unsafe listing on the order or use Admin Block. A block permanently recalls that listing. Repeat for each related listing and record an incident separately. Verify every sibling ticket is rejected and every charge reaches a processed full refund. Check no-show reversals and withhold affected transfers. An order collected before the block requires direct follow-up. Ordinary store cancellation affects one order.
 4. Record UTC time, release, incident owner and sanitized IDs. Preserve evidence, stop affected transfers and coordinate scheduled jobs. Never roll back to code that discloses codes, bypasses admission or accepts recalled food. For a release regression use the [rollback procedure](OPERATIONS.md#release-and-rollback). With a compatible schema, restore retained prior images and matching configuration on the same project and volumes. For incompatible or partial DDL stop writes and use reviewed forward repair or [isolated recovery](OPERATIONS.md#restore-drill-and-disaster-recovery). Never drop production volumes, restore over live data or replay payments blindly.
 5. Reconcile subsequent writes, gateway, bank, SMS and jobs before one worker resumes. Verify TLS, readiness, rejection of unsafe tickets, stock and payment status. Notify customers and shops, document the fix and have the owner and a second reviewer authorize a single-shop restart.
+
+## Release gates
+
+### Before public staging
+
+- [x] Owner confirmed MFA on the AWS project owner's Builder ID and retained 15 committed reservations per IST day. Builder ID MFA is owner-attested. The IAM root MFA field does not apply to this sign-in.
+- [ ] Owner approves spending, activation dates and any plan change separately. Confirm account recovery, operator MFA, effective project permissions, recipient list, forecast alerts, remaining credits, launch and replacement capacity, egress controls and IAM isolation.
+- [x] Owner confirmed dezzlr.com registration, registrant verification and registrar 2FA.
+- [ ] Confirm the staging access gate or a dedicated tester exit, the staging server address and the authorized teardown window. Approve the [DNS records](DEPLOYMENT.md#dns-plan-for-dezzlrcom). Confirm independent support mailbox delivery and replies.
+- [ ] Approve the release commit and hosted workflow. Review runtime advisories, remaining development findings and image scans. Preserve hosted checks, archive checksum and immutable image digests.
+- [ ] Provision isolated staging, only synthetic data and test keys. Verify no public SSH, MySQL, Node, readiness or metrics. Test TLS on all names and deny cross-environment origins. Confirm operator access and secret rotation.
+
+### Before any live payment
+
+Keep sanitized evidence with revision, digests, reviewer and UTC time. A previous release cannot qualify a new binary.
+
+- [ ] Rehearse protected deployment and rollback with open payments. Verify the migration register, original DDL failure controls, digests and storage. Freeze the schema or rehearse an interrupted upgrade on a protected clone.
+- [ ] Run 24 hours of staged peak waves, backup overlap and jobs. No unreconciled sales, OOM kills, failed jobs, runaway credit charges or sustained memory below 400 MiB.
+- [ ] Treat the source host as unavailable for a timed drill. Recover on fresh EC2 from remote backups and independent keys. Prove order/payment loss ≤15 minutes and service recovery ≤60 minutes. Verify file hashes and report their separate recovery point.
+- [ ] Prove alerts reach the AWS account email only during host loss, missed backups, bad webhooks, stuck refunds, low memory, disk pressure, credit depletion and spend warnings. Configure independent gateway notifications and reconcile missing events.
+- [ ] Obtain written Razorpay approval for actual marketplace settlement, KYC and refund flows. In test mode prove duplicate and delayed callbacks, closed-client capture, failed payment, partial/full refunds and reconciliation. Confirm no duplicate sale, ticket, payout or refund.
+- [ ] Complete MSG91 and DLT onboarding. Approve a small paid SMS sample on consenting phones separately. Simulate the 150 warning, 200 hard stop and midnight IST reset. Coordinate across environments because the counters are per database.
+- [ ] Verify signed Android and iOS builds on real mobile data, QR and manual pickup, late charge, cross-device recovery, push, both languages, dispute windows and revocation. Repeat the two original safety blockers with real devices, including sibling ticket recall and buyer-only credentials.
+- [ ] Approve named operators, grievance officer and backup, contact delivery, tester list, staff and document access, merchant and platform food compliance, CA tax treatment, privacy and retention including backups, consumer terms, incident staffing and payout reconciliation.
+- [ ] Verify the same tested manifest in a paused production environment. Require separate live-key and launch approval. Follow the [shift checklist](#first-paid-evening) and [runbook](OPERATIONS.md#operator-checklist).
+
+## Launch controls
+
+Developers and operations staff use this guide to identify food safety, billing and privacy controls that need operational validation.
+
+### Food listings
+
+Require a documented outlet and validity check before approval. A verified flag alone cannot establish that check. Review portions, dietary tags, allergens, handling instructions and pickup times manually. Portion labels are optional in the schema.
+
+A food safety block stops uncollected tickets on the selected listing and queues full refunds for paid orders. A report alone does not block a listing. The operator must trace other listings in the same physical batch, reach prior buyers and verify processed refunds. See the [recall procedure](#pause-and-rollback).
+
+### Payments and taxes
+
+The [pricing policy](DATABASE.md#pricing-and-settlement) defines the prepaid total and merchant earnings. An unconfigured tax mode yields zero fee tax. A qualified adviser must confirm the applicable tax configuration and receipt requirements before live billing. The operator reconciles external transfers with exported batch items.
+
+### Personal data
+
+Access to private documents and payout details follows the [security model](SECURITY.md). The operator verifies the [grievance mailbox](DEPLOYMENT.md#support-mailbox-prerequisite), public policies, account deletion flow and retention requirements before release.
+
+### Limitations
+
+Application checks cannot establish licence authenticity, safe handling, legal compliance or tax approval.
+
+## Acceptance tests
+
+**Pending on every row.** Run only after authorization on an isolated public HTTPS staging system. Use a corrected candidate, synthetic identities, non-sensitive sample documents, dedicated Razorpay test credentials and consenting test phones. Real SMS can cost money. No real bank transfers, customer data or production secrets. Keep a private record of commit, build, device, IST time, expected and observed state, sanitized reference IDs, operator and pass/fail. Never retain OTPs, QR images, signed URLs, raw payloads, keys, full phone numbers or bank details in evidence.
+
+### Environment and real delivery
+
+- [ ] **Public ingress.** From mobile data through the [dedicated tester exit](DEPLOYMENT.md#tester-access-for-public-staging) check certificates, redirects, all three portals, the API host and public configuration across all four. Verify the actual account in the provider dashboard. From an unapproved network check for 403 on each portal, static assets and non-public API routes even with a spoofed forwarding header. Confirm the public probes work and a bad callback signature fails. A public provider label cannot distinguish test from live. Confirm separate keys, database, callback and alert destinations. Ensure a tester restriction does not intercept signed webhooks. Check that readiness and metrics stay internal.
+- [ ] **Razorpay checkout.** In test mode register `https://staging-api.dezzlr.com/api/v1/payments/webhooks/razorpay` with its own secret. Confirm supported dashboard events against [the handler](../apps/api/src/modules/payments/payments.service.ts#L674-L855) including payment.authorized, payment.captured, payment.failed, refund.processed and refund.failed. Check the account accepts the requested manual capture options. On a real browser and phone compare food, fee, applicable tax, INR total and gateway order. Test decline, close, retry, success and network loss after authorization. Require an independent decline alert even when the attempt stays CREATED. Confirm no console policy errors, extra charge, second ticket or counter balance.
+- [ ] **Delivery independent of browser.** Close the client during a successful test payment. Compare actual provider delivery ID, HTTP response and timestamps with a signature-valid processed event, one settled attempt and the right order. Redeliver via the test dashboard where available. One sale, one stock movement and one ticket. Temporarily delay a staging callback, restore delivery and confirm recovery. Distinguish reconciliation from direct webhook success. Test expiry with available and unavailable stock, explicit unpaid release and delayed charge. No ticket for an unfulfillable order. Confirm any captured excess is reversed once.
+- [ ] **Refund delivery.** Merchant cancels a paid order. Separately resolve a collected-order complaint for the buyer. Compare full amount including tax and fee, provider refund ID, status and payable adjustment. Pending remains pending until processed. Try a supported test failure and check the operator alert, safe recovery and absence of a second reversal. For unavailable provider scenarios record the gap and obtain provider evidence. Sandbox status cannot prove a real bank credit.
+- [ ] **MSG91.** Blocked in the initial staging configuration. Obtain explicit paid SMS approval and review the required delivery changes first. Verify registered header, DLT text, Flow and variable placement against the actual received message. On a real Indian phone test signup/verification, changed phone, password change and recovery for eligible customer and merchant accounts. Check delivery latency against the visible timer, one-time use, resend cooldown, expiry, wrong code, correcting a number and cancellation. Compare provider delivery reports and Admin SMS counter. No OTP preview or email option. With synthetic staging usage near thresholds, verify 150 warning, 200 stop, alert receipt and IST reset without sending hundreds of messages.
+- [ ] **Support.** From an unrelated mailbox send to the published aliases and reply from the monitored domain. Call the displayed number. Test signed out, signed in and configuration unavailable. Verify case receipt, customer-visible update and escalation to a second operator.
+
+### Physical devices and shop counter
+
+- [ ] Install signed internal Expo builds on real Android and iPhone hardware. Verify preview API origin, clean install, login, restart, session refresh, sign-out, phone recovery, and account deletion with and without an active order or dispute. Verify the reviewed policy links and language, privacy choices and withdrawal. Deny location and notifications, find a shop by locality and check order history still works.
+- [ ] Open hosted checkout over cellular data. Switch apps, return via `dezzlr://payment-result`, try back/cancel, kill and reopen during payment, then reconnect. Only server-confirmed success unlocks a ticket. Check duplicate taps, a changed price, full policy before retry, Hindi and English, large text and screen reader navigation.
+- [ ] With permission enabled, verify one actual push and in-app reminder, provider receipt after the scheduled check, and no stale delivery to a different user after logout. Test denied permission and expired device registration. No handover secret in the shop inbox or push. A provider ticket alone does not pass this check.
+- [ ] On the merchant phone test camera permission, physical QR scan, manual entry, wrong location, early/late rejection, duplicate handover and loss of connectivity. One collected order and one payable. With two orders on one batch, repeat merchant safety stop and admin block separately. Both must stop **all** affected handovers, avoid forfeiture and initiate appropriate refunds. Trace customer notifications and incident handling.
+- [ ] Test an actual missed window through grace and the dispute clock. Review open hold, store win and customer win separately. Verify a normal support ticket does not substitute for a dispute. Match a staged payout export and simulated bank confirmation to payables under two-person review. Rehearse admission caps, concurrent last slot, emergency closure across all hosts and rollback with open payments.
+
+### Off-server restore and operations
+
+1. [ ] Use the [operations procedure](OPERATIONS.md#restore-drill-and-disaster-recovery) and a staging-only remote repository. Create synthetic orders and payout data plus private and public file probes. Record counts and hashes. Observe scheduled hourly full backup, then create a post-dump marker. Verify five-minute log archives, remote tags and a continuous chain. Test a missed heartbeat and receipt of an external alert.
+2. [ ] Treat the source host as unavailable. Recover the exact release, config, repository access, Restic password and payout key from separate custody. Start a timer. Use another host, empty project, fresh volumes and MySQL alone. Block public ingress, worker side effects and provider egress. Run repository integrity checks and restore by explicit full snapshot ID.
+3. [ ] Confirm the later marker is absent. Verify source UUID, starting file and position and uninterrupted closed log numbering. Replay once to a known safe transaction on the isolated target. Stop on any error or gap and restart with a fresh target. Verify marker, migrations, stock, order/event counts, ledger, duplicate liabilities, both file hashes and permissions and payout decryption without displaying values.
+4. [ ] Reconcile provider and SMS history, outstanding jobs and transfer references before allowing a single isolated worker. Test readiness, portal sign-in and synthetic file reads. Measure elapsed recovery and newest recoverable data separately for DB and files. Compare with proposed limits of 60 minutes to restore, 15 minutes maximum database loss (six minutes expected) and 70 minutes for stable files. A missing key, gap, orphan, failed alert or missed target blocks approval. Record remediation and repeat. Dispose of staging extracts securely and verify teardown costs.
+
+### Corrected release gates
+
+- [ ] Enable invite-only and deny an uninvited verified customer. Grant and revoke access. Check the value cap including tax, concurrent last slot and location activation, cancellation without replenishment, IST rollover and a pause during payment. Keep callbacks reachable. A signed decline should alert even when checkout remains retryable.
+- [ ] Confirm both languages and devices show the approved notice before signup, including Google signup. Verify opt-out by default, opt-in, withdrawal and no delivery to the withdrawn device. Delete a synthetic account and inventory remaining identifiers on the live staging database and restored copy. Retest deleted-account restrictions after restore.
+- [ ] With owner, manager, counter and admin access inspect notifications, search, file permissions, logs, exports and response bodies for unintended personal or ticket data. Use synthetic documents on an isolated review device. Verify a failed-code alert trail without credentials and that QR still works after a manual lockout. Review all listings implicated in one physical batch.
+
+## Store submission
+
+Mobile release engineers use this checklist for Google Play and App Store Connect submissions.
+
+### Identity and public pages
+
+The signed application uses `com.dezzlr.customer` and the `dezzlr://` scheme. The release engineer verifies the build number, signing credentials and environment against the [build configuration](DEPLOYMENT.md#customer-mobile-builds). The release engineer checks each [customer route](../apps/customer-web/src/App.tsx) on the configured HTTPS origin. The planned customer origin is `https://dezzlr.com`.
+
+| Purpose | Route | Access |
+|---|---|---|
+| Privacy | `/legal/privacy` | Public |
+| Terms | `/legal/terms` | Public |
+| Refunds | `/legal/refunds` | Public |
+| Support | `/help` | Contact information is public |
+| Account deletion | `/account/delete` | Sign-in required |
+
+### Device checks
+
+1. The tester signs in with a dedicated customer account. The account has a verified phone and no administrative privileges. Store access instructions contain no production credentials.
+2. Denying location permission leaves locality search available. Notification denial leaves order status accessible. Store disclosures cover account data, location, transactions, diagnostics and push tokens according to actual collection.
+3. A physical food order uses hosted checkout. The return link opens the app. Server confirmation enables the pickup ticket. The counter collects no additional payment.
+4. The tester verifies account deletion, support, dispute access and failed checkout recovery. Screenshots show synthetic data and match the signed build. Icons, splash assets and permission descriptions match the store listing.
+
+### Limitations
+
+The deletion screen redirects signed-out visitors to the account page. A public deletion instructions page requires separate verification. Submission requires working DNS, public pages, provider credentials and physical device testing. A successful export provides no store approval.
+
+## First paid evening
+
+**HOLD until [release gates](#release-gates) close.** Print one copy per shift. Times are IST relative to pickup.
+
+Date ______  Release ______  Prior release ______  Recovery snapshot ______
+
+Lead / phone ______  Backup ______  Support ______  Finance reviewer ______
+
+#### T−60 min · Lead and backup
+
+- [ ] Confirm signed release, merchant approvals, gateway arrangement, live account identity, on-call coverage and tested admission stop. Freeze changes.
+- [ ] From the confirmed release directory with protected environment loaded, run `docker compose ps` and `node deploy/watch.mjs check`. Require healthy API and DB, running web and zero alerts. Check public HTTPS and `/api/v1/config/public` on customer, merchant, admin and API hosts.
+- [ ] Confirm fresh off-host full snapshot, continuous binlogs, keys, external alerts and rollback images. Check SMS usage, grievance phone and inbox.
+
+#### T−30 min · Shop leads
+
+- [ ] Call three counters. Confirm verified staff, stock, batch, storage, safe times, fees, no extra payment and emergency stop. Close any unready shop.
+- [ ] Check invite-only, 30,000 paise including fees, three active locations and 15 reservations across all shops. Open one counter first. Observe the first paid confirmation before admitting the next shop.
+
+#### During service · Every 15 minutes
+
+- [ ] Check holds, captures, webhooks, refunds, jobs, stock and complaints. Inspect the customer's ticket online, match order and items, confirm handover once. Never accept a payment screenshot.
+- [ ] At 150 SMS requests stop invitations. Stop immediately for any safety, data, money, cap, backup or handover failure. Apply [pause thresholds](#pause-and-rollback) for outages.
+
+#### Stop or close · Lead owns the decision
+
+- [ ] Halt affected handovers. Save Pause new reservations, verify denial everywhere, block unsafe listings, preserve safe callbacks, freeze transfers and record time and IDs. Trace affected buyers, contact shops, support customers and track refunds individually.
+- [ ] For regression use [rollback](OPERATIONS.md#release-and-rollback) with compatible schema only. Otherwise fence writes and recover separately. Never erase volumes.
+- [ ] After grace reconcile stock, gateway, ledger, disputes and bank references. Carry pending items forward. Require two signatures before reopening.
+
+Incident / next update ______  Lead ______  Reviewer ______
