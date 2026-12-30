@@ -1,4 +1,4 @@
-import { createWebSessionCoordinator } from '@dezzlr/shared';
+import { ApiError, createWebSessionCoordinator, isAccessChallenge, readApiBody } from '@dezzlr/shared';
 
 export interface MerchantSession {
   accessToken: string;
@@ -135,15 +135,7 @@ export function setMerchantSession(s: MerchantSession | null): void {
   sessionCoordinator.setSession(s);
 }
 
-export class ApiError extends Error {
-  constructor(
-    public readonly status: number,
-    public readonly code: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
+export { ApiError };
 
 export async function refreshMerchantCookie(
   failedAccessToken?: string,
@@ -166,15 +158,6 @@ export async function logoutMerchantSession(): Promise<void> {
     // clear local session regardless
   }
   setMerchantSession(null);
-}
-
-function parseJsonSafe(text: string): Record<string, unknown> {
-  if (!text) return {};
-  try {
-    return JSON.parse(text) as Record<string, unknown>;
-  } catch {
-    return { message: text.slice(0, 240) };
-  }
 }
 
 export async function apiFetch<T>(
@@ -211,7 +194,7 @@ export async function apiFetch<T>(
   };
 
   let res = await exec(usedToken);
-  if (res.status === 401 && auth) {
+  if (res.status === 401 && auth && !isAccessChallenge(res)) {
     const refreshed = await refreshMerchantCookie(usedToken);
     if (refreshed) {
       session = refreshed;
@@ -219,8 +202,7 @@ export async function apiFetch<T>(
     }
   }
 
-  const text = await res.text();
-  const body = parseJsonSafe(text);
+  const body = await readApiBody(res);
   if (!res.ok) {
     throw new ApiError(
       res.status,
@@ -262,7 +244,7 @@ export async function apiUploadFormData<T>(
   };
 
   let res = await exec(usedToken);
-  if (res.status === 401) {
+  if (res.status === 401 && !isAccessChallenge(res)) {
     const refreshed = await refreshMerchantCookie(usedToken);
     if (refreshed) {
       session = refreshed;
@@ -270,8 +252,7 @@ export async function apiUploadFormData<T>(
     }
   }
 
-  const text = await res.text();
-  const body = parseJsonSafe(text);
+  const body = await readApiBody(res);
   if (!res.ok) {
     throw new ApiError(
       res.status,
@@ -296,7 +277,7 @@ export async function fetchProtectedBlob(path: string): Promise<Blob> {
     });
 
   let res = await exec(usedToken);
-  if (res.status === 401) {
+  if (res.status === 401 && !isAccessChallenge(res)) {
     const refreshed = await refreshMerchantCookie(usedToken);
     if (refreshed) {
       session = refreshed;
@@ -305,8 +286,7 @@ export async function fetchProtectedBlob(path: string): Promise<Blob> {
   }
 
   if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    const body = parseJsonSafe(text);
+    const body = await readApiBody(res);
     throw new ApiError(
       res.status,
       typeof body.code === 'string' ? body.code : 'DOWNLOAD_ERROR',

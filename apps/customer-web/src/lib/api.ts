@@ -1,5 +1,8 @@
 import {
+  ApiError,
   createWebSessionCoordinator,
+  isAccessChallenge,
+  readApiBody,
   DietaryType,
   DisputeKind,
   ReservationFeeConfig,
@@ -225,16 +228,7 @@ export function setMemorySession(session: StoredSession | null): void {
   sessionCoordinator.setSession(session);
 }
 
-export class ApiError extends Error {
-  constructor(
-    public readonly status: number,
-    public readonly code: string,
-    message: string,
-    public readonly details?: unknown,
-  ) {
-    super(message);
-  }
-}
+export { ApiError };
 
 export async function refreshViaCookie(
   failedAccessToken?: string,
@@ -278,7 +272,7 @@ export async function apiFetch<T>(
 
   let res = await exec(usedAccessToken);
 
-  if (res.status === 401 && auth) {
+  if (res.status === 401 && auth && !isAccessChallenge(res)) {
     const refreshed = await refreshViaCookie(usedAccessToken);
     if (refreshed) {
       session = refreshed;
@@ -286,15 +280,7 @@ export async function apiFetch<T>(
     }
   }
 
-  const text = await res.text();
-  let body: Record<string, unknown> = {};
-  if (text) {
-    try {
-      body = JSON.parse(text) as Record<string, unknown>;
-    } catch {
-      body = { message: text };
-    }
-  }
+  const body = await readApiBody(res);
 
   if (!res.ok) {
     throw new ApiError(
