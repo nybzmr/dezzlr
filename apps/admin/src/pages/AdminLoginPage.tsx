@@ -10,6 +10,7 @@ export function AdminLoginPage({
 }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [code, setCode] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -21,7 +22,7 @@ export function AdminLoginPage({
       const res = await apiFetch<AdminSession>('/auth/login', {
         method: 'POST',
         auth: false,
-        body: JSON.stringify({ email: em.trim(), password: pw }),
+        body: JSON.stringify({ email: em.trim(), password: pw, authenticatorCode: code || undefined }),
       });
       if (res.user.role !== 'ADMIN') {
         setError('Access denied: ADMIN role required.');
@@ -32,6 +33,7 @@ export function AdminLoginPage({
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Login failed');
     } finally {
+      setCode('');
       setLoading(false);
     }
   };
@@ -82,6 +84,18 @@ export function AdminLoginPage({
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="Password"
+            className="w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2.5 disabled:opacity-60"
+          />
+          <input
+            aria-label="Authenticator code"
+            autoComplete="one-time-code"
+            inputMode="numeric"
+            pattern="[0-9]{6}"
+            maxLength={6}
+            disabled={loading}
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            placeholder="6-digit authenticator code"
             className="w-full rounded-xl border border-[#D8D0C2] bg-[#FAF7F2] px-3 py-2.5 disabled:opacity-60"
           />
           <AsyncButton

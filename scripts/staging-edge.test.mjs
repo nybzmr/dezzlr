@@ -71,6 +71,7 @@ async function verifyGate() {
       await delay(100);
     }
     assert.equal(first?.status,401);
+    assert.equal(first.headers['strict-transport-security'],'max-age=86400');
     assert.equal(first.headers['referrer-policy'],'same-origin');
     assert.equal((await call(host,'/__access',null,'null')).status,401);
     const login=await call(host,'/__access',null,'https://'+host);
@@ -117,6 +118,7 @@ async function verify(stage, allow) {
     if (expected===200) {
       if (path.startsWith('/api/')) assert.equal(body,path);
       else {
+        assert.equal(res.headers['strict-transport-security'],'max-age=31536000');
         assert.match(body,/portal/);
         assert.match(res.headers['content-security-policy'],/frame-ancestors 'none'/);
       }

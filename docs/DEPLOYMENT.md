@@ -107,3 +107,7 @@ docker compose run --rm --no-deps -T -e PAYOUT_DATA_KEY_NEXT api node apps/api/d
 ## Limitations
 
 Live delivery, domain delegation and upgrades of populated volumes require environment-specific validation. Local TLS checks cover only the disposable stack.
+
+## Two GiB host limits
+
+Compose caps MySQL at 768 MiB, the API including its worker at 352 MiB and Caddy at 96 MiB. Swap cannot extend these limits. Leave headroom for the kernel, Docker, monitoring, backup and staging gateway. Confirm the effective limits with Docker inspection and check OOM events and restart counts before and after a full backup and peak traffic. Stop the pilot for any OOM or sustained available memory below 400 MiB. Enroll the [administrator](SECURITY.md#pilot-administrator) before admitting testers.

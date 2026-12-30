@@ -5,6 +5,7 @@ import {
   Injectable,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import { requireAdminSession } from './admin-factor';
 import jwt from 'jsonwebtoken';
 import { RowDataPacket } from 'mysql2/promise';
 import { UserRole } from '@dezzlr/shared';
@@ -69,6 +70,7 @@ export class JwtAuthGuard implements CanActivate {
       throw Errors.forbidden('ACCOUNT_SUSPENDED', 'Account has been suspended');
     }
 
+    if (userRow.role === 'ADMIN') requireAdminSession(this.config, String(userRow.id), claims.adminFactor);
     req.user = {
       id: String(userRow.id),
       email: String(userRow.email),
