@@ -1,3 +1,4 @@
+import { Secret, TOTP } from 'otpauth';
 import { ReservationsService } from '../../src/modules/reservations/reservations.service';
 import { PaymentsService } from '../../src/modules/payments/payments.service';
 import { METHOD_METADATA } from '@nestjs/common/constants';
@@ -174,6 +175,38 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     adminToken = adminLogin.body.accessToken;
   });
 
+  it('binds admin sessions to a single factor and rejects concurrent code reuse', async () => {
+    const cfg = app.get<typeof config>(APP_CONFIG);
+    const secret = new Secret({size:20});
+    const [admin] = await db.query<any[]>("SELECT id,email FROM users WHERE role='ADMIN' LIMIT 1");
+    const password = crypto.randomBytes(24).toString('hex');
+    const [previous] = await db.query<any[]>('SELECT password_hash FROM users WHERE id=?',[admin.id]);
+    await db.execute('UPDATE users SET password_hash=? WHERE id=?',[hashPassword(password),admin.id]);
+    const login = (authenticatorCode?: string) => request(app.getHttpServer())
+      .post(prefix+'/auth/login').send({email:admin.email,password,authenticatorCode});
+    const old = await login().expect(200);
+    const saved = { ADMIN_TOTP_USER_ID:cfg.ADMIN_TOTP_USER_ID, ADMIN_TOTP_SECRET:cfg.ADMIN_TOTP_SECRET };
+    try {
+      cfg.ADMIN_TOTP_SECRET = secret.base32;
+      cfg.ADMIN_TOTP_USER_ID = crypto.randomUUID();
+      const code = new TOTP({secret}).generate();
+      await login(code).expect(401);
+      cfg.ADMIN_TOTP_USER_ID = admin.id;
+      await login().expect(401);
+      const replies = await Promise.all([login(code),login(code)]);
+      expect(replies.map(r=>r.status).sort()).toEqual([200,401]);
+      const me = (token:string) => request(app.getHttpServer()).get(prefix+'/auth/me')
+        .set('Authorization','Bearer '+token);
+      await me(old.body.accessToken).expect(401);
+      await me(replies.find(r=>r.status===200)!.body.accessToken).expect(200);
+      await request(app.getHttpServer()).post(prefix+'/auth/refresh')
+        .send({refreshToken:old.body.refreshToken}).expect(401);
+    } finally {
+      Object.assign(cfg,saved);
+      await db.execute('UPDATE users SET password_hash=? WHERE id=?',[previous.password_hash,admin.id]);
+    }
+  });
+
   afterAll(async () => {
     if (app) {
       await app.close();
@@ -345,6 +378,19 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       pickupEnd: new Date(now + 3 * 3600_000).toISOString(),
     };
   }
+
+  it('limits password guesses across case variants on the same account', async () => {
+    const tag = crypto.randomUUID().slice(0,8);
+    const customer = await registerCustomer(tag, {verifyPhone:false});
+    const email = 'cust-'+tag+'@test.local';
+    const attempt = (address:string) => request(app.getHttpServer()).post(prefix+'/auth/login')
+      .send({email:address,password:'invalid-attempt'});
+    for (let i=0; i<5; i++) await attempt(i%2 ? email : email.toUpperCase()).expect(401);
+    await attempt(email).expect(429);
+    await attempt('other@example.invalid').expect(401);
+    await db.execute("UPDATE audit_logs SET created_at=UTC_TIMESTAMP()-INTERVAL 6 MINUTE WHERE entity_type='LOGIN' AND entity_id=?", [customer.userId]);
+    await attempt(email).expect(401);
+  });
 
   it('keeps the one-hour fixture exact across a clock tick', () => {
     const now = Date.now();

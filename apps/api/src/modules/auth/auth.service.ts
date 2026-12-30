@@ -1,4 +1,5 @@
 import { insertId, retryUnique } from '../../database/identifiers';
+import { adminStep, factorBinding, factorRequired, requireAdminSession } from './admin-factor';
 import crypto from 'node:crypto';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import jwt from 'jsonwebtoken';
@@ -410,32 +411,54 @@ export class AuthService {
 
   async login(input: LoginInput): Promise<AuthTokenResponse> {
     const email = input.email.toLowerCase().trim();
-    const rows = await this.db.query<RowDataPacket[]>(
-      `SELECT u.id, u.email, u.email_verified_at, u.google_sub, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale,
-              u.diet_preference, u.preferred_city, u.preferred_locality_id, u.preferred_address, u.preferred_lat, u.preferred_lng, u.notifications_enabled, u.referral_code,
-              u.password_hash, u.has_password_set, u.full_name, u.role, u.status, u.created_at,
-              COALESCE(m.id, ms.merchant_id) AS merchant_id,
-              COALESCE(m.verification_status, m2.verification_status) AS verification_status
-       FROM users u
-       LEFT JOIN merchants m ON m.owner_user_id = u.id
-       LEFT JOIN merchant_staff ms ON ms.user_id = u.id AND ms.is_active = 1
-       LEFT JOIN merchants m2 ON m2.id = ms.merchant_id
-       WHERE u.email = ?
-       LIMIT 1`,
-      [email],
-    );
+    // Serialize attempts on the canonical user, including case variants and
+    // concurrent requests from different IPs. Commit failed attempts before throwing.
+    const result = await this.db.withTransaction(async conn => {
+      const [rows] = await conn.query<RowDataPacket[]>(
+        `SELECT u.id, u.email, u.email_verified_at, u.google_sub, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale,
+                u.diet_preference, u.preferred_city, u.preferred_locality_id, u.preferred_address, u.preferred_lat, u.preferred_lng, u.notifications_enabled, u.referral_code,
+                u.password_hash, u.has_password_set, u.full_name, u.role, u.status, u.created_at,
+                COALESCE(m.id, ms.merchant_id) AS merchant_id,
+                COALESCE(m.verification_status, m2.verification_status) AS verification_status
+         FROM users u
+         LEFT JOIN merchants m ON m.owner_user_id = u.id
+         LEFT JOIN merchant_staff ms ON ms.user_id = u.id AND ms.is_active = 1
+         LEFT JOIN merchants m2 ON m2.id = ms.merchant_id
+         WHERE u.email = ?
+         LIMIT 1 FOR UPDATE`,
+        [email],
+      );
 
-    const row = rows[0];
-    if (!row || !verifyPassword(input.password, String(row.password_hash))) {
-      throw Errors.unauthorized('INVALID_CREDENTIALS', 'Invalid email or password');
-    }
-    if (row.status !== 'ACTIVE') {
-      throw Errors.forbidden('ACCOUNT_SUSPENDED', 'Account has been suspended');
-    }
-
-    return this.db.withTransaction((conn) =>
-      this.issueTokenPair(conn, this.mapSessionUser(row)),
-    );
+      const row = rows[0];
+      if (!row) return null;
+      const id = String(row.id);
+      const [recent] = await conn.query<RowDataPacket[]>(
+        `SELECT action, after_json FROM audit_logs
+         WHERE entity_type='LOGIN' AND entity_id=? AND created_at >= UTC_TIMESTAMP(3)-INTERVAL 5 MINUTE
+         AND action IN ('LOGIN_DENIED','ADMIN_FACTOR_USED')`, [id],
+      );
+      if (recent.filter(r => r.action === 'LOGIN_DENIED').length >= 5) {
+        throw Errors.tooManyRequests('LOGIN_THROTTLED', 'Too many login attempts. Try again in five minutes.');
+      }
+      const needsFactor = row.role === 'ADMIN' && factorRequired(this.config);
+      const step = needsFactor ? adminStep(this.config, id, input.authenticatorCode) : null;
+      const replay = recent.some(r => r.action === 'ADMIN_FACTOR_USED' && r.after_json?.step >= Number(step));
+      if (!verifyPassword(input.password, String(row.password_hash)) ||
+          (needsFactor && (step === null || replay))) {
+        await this.audit.record({actorRole:'SYSTEM', action:'LOGIN_DENIED', entityType:'LOGIN', entityId:id}, conn);
+        return null;
+      }
+      if (row.status !== 'ACTIVE') {
+        throw Errors.forbidden('ACCOUNT_SUSPENDED', 'Account has been suspended');
+      }
+      if (needsFactor) {
+        await this.audit.record({actorRole:'SYSTEM', action:'ADMIN_FACTOR_USED', entityType:'LOGIN',
+          entityId:id, after:{step}}, conn);
+      }
+      return this.issueTokenPair(conn, this.mapSessionUser(row));
+    });
+    if (!result) throw Errors.unauthorized('INVALID_CREDENTIALS', 'Invalid credentials or authenticator code');
+    return result;
   }
 
   async refresh(refreshToken: string): Promise<AuthTokenResponse> {
@@ -500,6 +523,7 @@ export class AuthService {
         throw Errors.unauthorized('ACCOUNT_INACTIVE', 'User is inactive');
       }
 
+      if (user.role === 'ADMIN') requireAdminSession(this.config, String(user.id), claims.adminFactor);
       const nextPair = await this.issueTokenPair(
         conn,
         this.mapSessionUser(user),
@@ -2269,7 +2293,9 @@ export class AuthService {
     user: AuthTokenResponse['user'],
     existingFamilyId?: string,
   ): Promise<AuthTokenResponse> {
+    const adminFactor = user.role === 'ADMIN' ? factorBinding(this.config, user.id) : undefined;
     const accessClaims: JwtAccessClaims = {
+      adminFactor,
       sub: user.id,
       email: user.email,
       fullName: user.fullName,
@@ -2284,6 +2310,7 @@ export class AuthService {
       const refreshId = crypto.randomUUID();
       const familyId = existingFamilyId ?? refreshId;
       const refreshClaims: JwtRefreshClaims = {
+        adminFactor,
         sub: user.id,
         jti: refreshId,
         familyId,

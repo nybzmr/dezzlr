@@ -33,3 +33,9 @@ The global guard checks identity and role. Handlers must also bind each record t
 ## Limitations
 
 A compromise of the host exposes local data and configuration. File signature checks cannot validate all document contents. Rate limits held in memory apply to one process. Device storage, live provider callbacks and remote recovery require separate verification. The [identifier register](CONSISTENCY.md#identifier-allocation) specifies the scope of each token and reference.
+
+## Pilot administrator
+
+The API requires a six-digit authenticator code for admin password login in staging and production. Enroll one operator offline. Create a random 20-byte seed, encode as 32 uppercase Base32 characters, and provision the authenticator with SHA-1, six digits and a 30-second period. Put that seed in ADMIN_TOTP_SECRET and the matching user UUID in ADMIN_TOTP_USER_ID via protected runtime configuration. Use independent credentials in each environment. Missing settings block administrator access. Seed rotation invalidates prior administrator sessions. Keep a secured recovery copy and test rotation before opening reservations.
+
+Login locks the user row and counts failed credentials across IPs in MySQL. Five denials in five minutes block further guesses until the oldest denial expires. The API accepts a clock offset of one step and rejects a used or older step. Keep the host clock synchronized. Production portals send one year of host-only HSTS. The temporary public gate uses one day.

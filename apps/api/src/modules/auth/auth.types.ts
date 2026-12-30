@@ -13,6 +13,7 @@ export interface JwtAccessClaims {
   email: string;
   fullName: string;
   role: UserRole;
+  adminFactor?: string;
   type: 'access';
 }
 
@@ -20,5 +21,6 @@ export interface JwtRefreshClaims {
   sub: string;
   jti: string;
   familyId: string;
+  adminFactor?: string;
   type: 'refresh';
 }

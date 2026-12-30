@@ -98,6 +98,13 @@ test('pilot resource budget and migration boundary', () => {
   assert.ok(Object.values(services).every(service => !service.build));
 });
 
+test('pilot memory limits leave space for the host and backups', () => {
+  for (const [service, mib] of Object.entries({mysql:768,api:352,web:96})) {
+    assert.equal(Number(services[service].mem_limit), mib * 1024 * 1024);
+    assert.equal(services[service].memswap_limit, services[service].mem_limit);
+  }
+});
+
 test('HTTPS gateway is the only published service', () => {
   assert.deepEqual(Object.keys(services).filter(k => services[k].ports), ['web']);
   for (const key of ['CUSTOMER_DOMAIN', 'MERCHANT_DOMAIN', 'ADMIN_DOMAIN', 'API_DOMAIN'])

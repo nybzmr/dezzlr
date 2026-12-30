@@ -53,6 +53,8 @@ const envSchema = z
     NODE_ENV: z
       .enum(['development', 'test', 'staging', 'production'])
       .default('development'),
+    ADMIN_TOTP_USER_ID: z.string().optional(),
+    ADMIN_TOTP_SECRET: z.string().regex(/^(?:[A-Z2-7]{32})?$/).optional(),
     API_HOST: z.string().default('0.0.0.0'),
     API_PORT: z.coerce.number().int().min(1).max(65535).default(3001),
     API_PREFIX: z.string().default('api/v1'),

@@ -1,0 +1,116 @@
+{
+ admin off
+ auto_https disable_redirects
+ servers {
+  strict_sni_host on
+  protocols h1 h2
+  timeouts {
+   read_header 10s
+   read_body 30s
+   idle 60s
+  }
+ }
+}
+(gate) {
+ header {
+  Strict-Transport-Security "max-age=86400"
+  Cache-Control "private, no-store"
+  X-Robots-Tag "noindex, nofollow, noarchive"
+  X-Content-Type-Options nosniff
+ }
+ # Only the access form supplies a different policy.
+ header ?Referrer-Policy no-referrer
+ @callback {
+  host staging-api.dezzlr.com
+  method POST
+  expression `{http.request.orig_uri} == "/api/v1/payments/webhooks/razorpay"`
+ }
+ @login {
+  method POST
+  expression `{http.request.orig_uri} == "/__access"`
+ }
+ reverse_proxy @callback dz4-gate:8080 {
+  header_up X-Gate-Host {host}
+  header_up -Authorization
+  header_up -Cookie
+ }
+ reverse_proxy @login dz4-gate:8080 {
+  header_up X-Gate-Host {host}
+  header_up -Authorization
+  header_up -Cookie
+ }
+ forward_auth dz4-gate:8080 {
+  # Clear only the auth subrequest query. Preserve the original API query.
+  uri /verify?
+  header_up X-Gate-Host {host}
+  header_up -Authorization
+ }
+ request_header Cookie "(^|;[ ]*)__Host-dz4=[^;]*" ""
+}
+(api) {
+	handle /api/* {
+		reverse_proxy api:3001
+	}
+	handle /assets/food-*.svg {
+		reverse_proxy api:3001
+	}
+}
+
+(portal) {
+	import api
+	root * /srv/{args[0]}
+	encode zstd gzip
+	handle /assets/* {
+		file_server
+	}
+	handle {
+		# Keep API and hosted checkout headers under Nest's control.
+		header {
+			Content-Security-Policy "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; {args[1]}"
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+		}
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+staging.dezzlr.com {
+	route {
+		import gate
+		handle {
+			import portal customer "script-src 'self' https://checkout.razorpay.com; frame-src https://api.razorpay.com; connect-src 'self' https://api.razorpay.com https://lumberjack.razorpay.com"
+		}
+	}
+}
+
+staging-merchant.dezzlr.com {
+	route {
+		import gate
+		handle {
+			import portal merchant "script-src 'self'; connect-src 'self' https://nominatim.openstreetmap.org https://api.bigdatacloud.net"
+		}
+	}
+}
+
+staging-admin.dezzlr.com {
+	route {
+		import gate
+		handle {
+			import portal admin "script-src 'self'"
+		}
+	}
+}
+
+staging-api.dezzlr.com {
+	route {
+		import gate
+		reverse_proxy /health api:3001
+		handle {
+			import api
+			handle {
+				respond 404
+			}
+		}
+	}
+}

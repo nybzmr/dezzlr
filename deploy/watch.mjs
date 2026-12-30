@@ -15,7 +15,13 @@ export const query = `SELECT
     OR (processing_status IN ('PROCESSING','RETRYABLE') AND created_at < @since)) +
  (SELECT COUNT(*) FROM payment_attempts a WHERE a.status='CAPTURED' AND a.updated_at < @since
     AND NOT EXISTS (SELECT 1 FROM payment_webhook_events w WHERE w.gateway_payment_id=a.gateway_payment_id
-      AND w.signature_valid=1 AND w.processing_status='PROCESSED' AND w.event_type IN ('payment.captured','order.paid')));`;
+      AND w.signature_valid=1 AND w.processing_status='PROCESSED' AND w.event_type IN ('payment.captured','order.paid'))
+    AND NOT EXISTS (SELECT 1 FROM audit_logs l WHERE l.entity_type='PAYMENT_ATTEMPT' AND l.entity_id=a.id
+      AND l.action='GATEWAY_CAPTURE_VERIFIED' AND l.actor_role='SYSTEM' AND l.created_at >= a.updated_at
+      AND a.provider='RAZORPAY' AND a.settled=1
+      AND BINARY l.after_json->>'$.payment'=BINARY a.gateway_payment_id
+      AND BINARY l.after_json->>'$.order'=BINARY a.gateway_order_id
+      AND l.after_json->'$.amount'=a.amount_paise AND l.after_json->>'$.currency'=a.currency));`;
 
 export function summarize(row, logs) {
   if (!/^\d+(\t\d+){3}$/.test(row.trim())) throw Error('Invalid counts');

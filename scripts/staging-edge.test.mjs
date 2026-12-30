@@ -1,5 +1,6 @@
 // Run explicitly with Node and cached caddy:2-alpine and node:22-alpine images.
 // No public ports, host credentials, real DNS, public CA or external network.
+import { createHash, randomBytes } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -21,6 +22,8 @@ function isolated() {
     copyFileSync(new URL(import.meta.url),join(dir,'test.mjs'));
     for (const file of ['Caddyfile','staging.env.example','production.env.example'])
       copyFileSync('deploy/'+file,join(dir,file));
+    copyFileSync('deploy/staging-edge/Caddyfile',join(dir,'Edgefile'));
+    copyFileSync('deploy/staging-edge/gate.cjs',join(dir,'gate.cjs'));
     execFileSync('docker',[...run,'-v',dir+':/edge:ro','-w','/edge','node:22-alpine',
       'node','test.mjs','--inside'],{stdio:'inherit',timeout:60000});
   } finally {
@@ -32,6 +35,58 @@ const probe = '/api/v1/config/public';
 const hook = '/api/v1/payments/webhooks/razorpay';
 const payload = '{ "synthetic": true }';
 const tester = '127.0.0.2';
+
+async function verifyGate() {
+  const code = randomBytes(32).toString('hex');
+  writeFileSync('/tmp/verifier',createHash('sha256').update(code).digest('hex'));
+  writeFileSync('/tmp/hook',randomBytes(32));
+  writeFileSync('/tmp/gate.cjs',readFileSync('gate.cjs','utf8').replaceAll('/gate/','/tmp/'));
+  writeFileSync('/tmp/Caddyfile',readFileSync('Edgefile','utf8')
+    .replace('admin off','local_certs\n skip_install_trust\n admin off')
+    .replaceAll('dz4-gate:8080','127.0.0.1:8080').replaceAll('api:3001','127.0.0.1:3001'));
+  const gate = spawn(process.execPath,['/tmp/gate.cjs'],{
+    env:{STAGING_EXPIRES_AT:new Date(Date.now()+60000).toISOString()},stdio:'inherit',
+  });
+  const edge = spawn('./caddy',['run','--config','/tmp/Caddyfile'],{
+    env:{HOME:'/tmp',XDG_DATA_HOME:'/tmp/data',XDG_CONFIG_HOME:'/tmp/config'},stdio:'ignore',
+  });
+  const host = 'staging.dezzlr.com';
+  const path = probe+'?q=bread&limit=5';
+  async function call(servername, route, cookie, origin) {
+    const req = request({hostname:'127.0.0.1',servername,agent:false,
+      ca:readFileSync('/tmp/data/caddy/pki/authorities/local/root.crt'),
+      path:route,method:origin?'POST':'GET',headers:{Host:servername,
+        ...(cookie?{Cookie:cookie}:{}),...(origin?{Origin:origin,'Content-Type':'application/x-www-form-urlencoded'}:{})}});
+    const response = once(req,'response');
+    req.end(origin?'code='+code:undefined);
+    const [res]=await response;
+    let body='';
+    for await (const chunk of res) body+=chunk;
+    return {status:res.statusCode,headers:res.headers,body};
+  }
+  try {
+    let first;
+    for(let n=0;n<50;n++){
+      try { first=await call(host,path); if(first.status===401) break; } catch { /* starting */ }
+      await delay(100);
+    }
+    assert.equal(first?.status,401);
+    assert.equal(first.headers['strict-transport-security'],'max-age=86400');
+    assert.equal(first.headers['referrer-policy'],'same-origin');
+    assert.equal((await call(host,'/__access',null,'null')).status,401);
+    const login=await call(host,'/__access',null,'https://'+host);
+    assert.equal(login.status,303);
+    const cookie=login.headers['set-cookie'][0].split(';')[0];
+    const filtered=await call(host,path,cookie);
+    assert.equal(filtered.status,200);
+    assert.equal(filtered.body,path);
+    assert.equal((await call('staging-admin.dezzlr.com',path,cookie)).status,401);
+    console.log('Browser gate policy, authenticated query and host isolation passed');
+  } finally {
+    gate.kill();
+    edge.kill();
+  }
+}
 
 async function verify(stage, allow) {
   const template = parseEnv(readFileSync(stage+'.env.example','utf8'));
@@ -63,6 +118,7 @@ async function verify(stage, allow) {
     if (expected===200) {
       if (path.startsWith('/api/')) assert.equal(body,path);
       else {
+        assert.equal(res.headers['strict-transport-security'],'max-age=31536000');
         assert.match(body,/portal/);
         assert.match(res.headers['content-security-policy'],/frame-ancestors 'none'/);
       }
@@ -120,6 +176,7 @@ if (process.argv.includes('--inside')) {
     await verify('staging',true);
     await verify('staging',false);
     await verify('production',false);
+    await verifyGate();
   } finally {
     backend.close();
   }

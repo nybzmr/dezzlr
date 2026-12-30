@@ -77,6 +77,7 @@ export const registerMerchantSchema = z.object({
 });
 
 export const loginSchema = z.object({
+  authenticatorCode: z.string().regex(/^\d{6}$/).optional(),
   email: z.string().email(),
   password: z.string().min(1),
 });

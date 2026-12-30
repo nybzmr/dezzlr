@@ -1,5 +1,7 @@
 services:
   mysql:
+    mem_limit: 768m
+    memswap_limit: 768m
     image: ${MYSQL_IMAGE:?Use the reviewed MySQL digest}
     restart: unless-stopped
     logging: &bounded-logs
@@ -29,6 +31,8 @@ services:
       retries: 20
 
   api:
+    mem_limit: 352m
+    memswap_limit: 352m
     image: ${API_IMAGE:?Use the reviewed api digest}
     restart: unless-stopped
     logging: *bounded-logs
@@ -50,6 +54,8 @@ services:
       RUN_MIGRATIONS_ON_START: "false"
       DB_PASSWORD: ${DB_PASSWORD:?Set strong DB_PASSWORD}
       DB_NAME: ${DB_NAME:-dezzlr}
+      ADMIN_TOTP_USER_ID: ${ADMIN_TOTP_USER_ID:-}
+      ADMIN_TOTP_SECRET: ${ADMIN_TOTP_SECRET:-}
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set 32+ char JWT_ACCESS_SECRET}
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Set 32+ char JWT_REFRESH_SECRET}
       QR_SIGNING_SECRET: ${QR_SIGNING_SECRET:?Set 32+ char QR_SIGNING_SECRET}
@@ -90,6 +96,8 @@ services:
       retries: 15
 
   web:
+    mem_limit: 96m
+    memswap_limit: 96m
     image: ${WEB_IMAGE:?Use the reviewed web digest}
     restart: unless-stopped
     logging: *bounded-logs
