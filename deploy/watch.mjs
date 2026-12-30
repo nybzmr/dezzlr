@@ -1,3 +1,4 @@
+import { business, publish } from './metrics.mjs';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
@@ -10,7 +11,11 @@ export const query = `SELECT
  (SELECT COUNT(*) FROM background_jobs WHERE status IN ('FAILED','DEAD_LETTER')
     OR (status='PENDING' AND (last_error IS NOT NULL OR run_at < @since))
     OR (status='PROCESSING' AND locked_at < @since)),
- (SELECT COUNT(*) FROM payment_webhook_events WHERE processing_status='FAILED' AND created_at >= @since);`;
+ (SELECT COUNT(*) FROM payment_webhook_events WHERE (processing_status='FAILED' AND created_at >= @since)
+    OR (processing_status IN ('PROCESSING','RETRYABLE') AND created_at < @since)) +
+ (SELECT COUNT(*) FROM payment_attempts a WHERE a.status='CAPTURED' AND a.updated_at < @since
+    AND NOT EXISTS (SELECT 1 FROM payment_webhook_events w WHERE w.gateway_payment_id=a.gateway_payment_id
+      AND w.signature_valid=1 AND w.processing_status='PROCESSED' AND w.event_type IN ('payment.captured','order.paid')));`;
 
 export function summarize(row, logs) {
   if (!/^\d+(\t\d+){3}$/.test(row.trim())) throw Error('Invalid counts');
@@ -59,6 +64,10 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     report = process.argv[2] === 'backup-failed' ? { backupFailed: 1 } : probe();
   } catch {
     report = { probeFailed: 1 };
+  }
+  if (process.argv[2] !== 'check' && process.env.PILOT_STAGE) {
+    try { publish(report.backupFailed ? { RecoveryChain: 0 } : business(report)); }
+    catch { report.monitorFailed = 1; }
   }
   console.log(JSON.stringify(report));
   if (Object.values(report).some(Boolean)) {

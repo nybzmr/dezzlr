@@ -137,7 +137,7 @@ const envSchema = z
     RATE_LIMIT_GLOBAL_PER_MIN: z.coerce.number().int().min(20).max(5000).default(180),
     RATE_LIMIT_USER_CHECKOUT_PER_MIN: z.coerce.number().int().min(1).max(500).default(10),
 
-    SMS_PROVIDER: z.enum(['console', 'msg91']).default('console'),
+    SMS_PROVIDER: z.enum(['console', 'msg91', 'disabled']).default('console'),
     SMS_ALERT_WEBHOOK_URL: z.string().trim().optional(),
     SMS_AUTH_KEY: z
       .string()
@@ -206,6 +206,27 @@ const envSchema = z
     SMTP_SECURE: boolString('false'),
   })
   .superRefine((cfg, ctx) => {
+    // Public staging keeps production cookie, auth and secret checks.
+    const stagingDb = cfg.DB_NAME === 'dezzlr_staging';
+    const stagingOrigins = [
+      'https://staging.dezzlr.com',
+      'https://staging-merchant.dezzlr.com',
+      'https://staging-admin.dezzlr.com',
+    ];
+    const stagingHost = stagingOrigins.some((origin) => cfg.CORS_ORIGINS.includes(origin));
+    const publicStaging = cfg.NODE_ENV === 'production' && stagingDb && cfg.CORS_ORIGINS === stagingOrigins.join(',');
+    if ((cfg.NODE_ENV === 'production' && stagingDb) || stagingHost || cfg.SMS_PROVIDER === 'disabled') {
+      const reject = (key: keyof typeof cfg) =>
+        ctx.addIssue({ code: 'custom', path: [key], message: `${key} is unsafe for public staging` });
+      if (!publicStaging) reject('DB_NAME');
+      if (!/^rzp_test_[a-zA-Z0-9]+$/.test(cfg.RAZORPAY_KEY_ID)) reject('RAZORPAY_KEY_ID');
+      if (cfg.SMS_PROVIDER !== 'disabled') reject('SMS_PROVIDER');
+      for (const key of ['SMS_AUTH_KEY', 'SMS_TEMPLATE_ID', 'SMS_SENDER_ID', 'SMS_ALERT_WEBHOOK_URL'] as const) {
+        if (cfg[key]) reject(key);
+      }
+      if (cfg.PUSH_DELIVERY_ENABLED) reject('PUSH_DELIVERY_ENABLED');
+      if (cfg.EMAIL_PROVIDER !== 'disabled') reject('EMAIL_PROVIDER');
+    }
     if (cfg.NODE_ENV === 'production') {
       const secretFields: Array<[keyof typeof cfg, string]> = [
         ['JWT_ACCESS_SECRET', cfg.JWT_ACCESS_SECRET],
@@ -240,7 +261,7 @@ const envSchema = z
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['RAZORPAY_KEY_ID'],
-          message: 'Live Razorpay credentials must be configured in production',
+          message: 'Configure environment-specific Razorpay credentials',
         });
       }
       if (cfg.PAYOUT_DATA_KEY === DEV_DEFAULT_PAYOUT_DATA_KEY) {
@@ -264,21 +285,21 @@ const envSchema = z
           message: 'SMS_PROVIDER=console is forbidden in production; configure SMS_PROVIDER=msg91',
         });
       }
-      if (!cfg.SMS_AUTH_KEY || looksLikePlaceholder(cfg.SMS_AUTH_KEY)) {
+      if (!publicStaging && (!cfg.SMS_AUTH_KEY || looksLikePlaceholder(cfg.SMS_AUTH_KEY))) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['SMS_AUTH_KEY'],
           message: 'SMS_AUTH_KEY must be configured in production',
         });
       }
-      if (!cfg.SMS_TEMPLATE_ID || looksLikePlaceholder(cfg.SMS_TEMPLATE_ID)) {
+      if (!publicStaging && (!cfg.SMS_TEMPLATE_ID || looksLikePlaceholder(cfg.SMS_TEMPLATE_ID))) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['SMS_TEMPLATE_ID'],
           message: 'SMS_TEMPLATE_ID must be configured in production',
         });
       }
-      if (!cfg.SMS_SENDER_ID || looksLikePlaceholder(cfg.SMS_SENDER_ID)) {
+      if (!publicStaging && (!cfg.SMS_SENDER_ID || looksLikePlaceholder(cfg.SMS_SENDER_ID))) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['SMS_SENDER_ID'],

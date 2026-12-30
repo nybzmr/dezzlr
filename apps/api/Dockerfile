@@ -19,6 +19,7 @@ COPY apps/api/migrations apps/api/migrations
 RUN npm run build --workspace=@dezzlr/shared && npm run build --workspace=@dezzlr/api
 
 FROM node:22-alpine AS runner
+RUN apk upgrade --no-cache
 WORKDIR /app
 ENV NODE_ENV=production
 ENV RUN_MIGRATIONS_ON_START=true

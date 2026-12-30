@@ -15,6 +15,7 @@ COPY apps/customer-web apps/customer-web
 RUN npm run build:shared && npm run build -w @dezzlr/customer-web -w @dezzlr/merchant -w @dezzlr/admin
 
 FROM caddy:2-alpine
+RUN apk upgrade --no-cache
 COPY deploy/Caddyfile /etc/caddy/Caddyfile
 COPY --from=build /app/apps/customer-web/dist /srv/customer
 COPY --from=build /app/apps/merchant/dist /srv/merchant

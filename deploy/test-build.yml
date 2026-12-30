@@ -1,0 +1,6 @@
+# Local disposable harness only. Never include in a deployment.
+services:
+  api:
+    build: {context: ., dockerfile: apps/api/Dockerfile}
+  web:
+    build: {context: ., dockerfile: deploy/web.Dockerfile}

@@ -2,6 +2,8 @@
 const https = require('node:https');
 const assert = require('node:assert/strict');
 const ca = process.argv[1];
+const privateStaging = process.argv[2] === '--private-staging';
+const origin = privateStaging ? 'https://shop.localhost:8443' : 'https://shop.localhost';
 
 function get(host, path, status = 200) {
   return new Promise((resolve, reject) => {
@@ -41,7 +43,7 @@ async function checkRegistration() {
       hostname: 'web', servername: host, ca, method: 'POST', timeout: 10000,
       path: '/api/v1/auth/register/customer',
       headers: {
-        Host: host, Origin: 'https://' + host, 'X-Request-Id': requestId,
+        Host: privateStaging ? host + ':8443' : host, Origin: origin, 'X-Request-Id': requestId,
         'Content-Type': 'application/json', 'X-Client-Surface': 'customer',
       },
     }, res => {
@@ -51,13 +53,13 @@ async function checkRegistration() {
     });
     req.on('error', reject).on('timeout', () => req.destroy(new Error('Registration timeout')));
     req.end(JSON.stringify({
-      noticeVersion:'pilot-1', email: 'proxy-check@example.invalid', fullName: 'Test Customer',
+      noticeVersion:'pilot-1', email: 'proxy-' + requestId + '@example.invalid', fullName: 'Test Customer',
       password: randomBytes(24).toString('hex'),
     }));
   });
   assert.equal(status, 201);
   assert.equal(headers['x-request-id'], requestId);
-  assert.equal(headers['access-control-allow-origin'], 'https://' + host);
+  assert.equal(headers['access-control-allow-origin'], origin);
   const cookie = headers['set-cookie']?.find(value => value.startsWith('dezzlr_refresh_customer='));
   assert.ok(cookie);
   assert.doesNotMatch(cookie, /;\s*domain=/i);
@@ -78,6 +80,15 @@ async function checkRegistration() {
 }
 
 async function check() {
+  if (privateStaging) {
+    assert.equal(process.env.NODE_ENV, 'staging');
+    assert.equal(process.env.DB_NAME, 'dezzlr_staging');
+    assert.equal(process.env.PAYMENT_PROVIDER, 'simulated_razorpay');
+    assert.equal(process.env.SMS_PROVIDER, 'console');
+    assert.equal(process.env.PUSH_DELIVERY_ENABLED, 'false');
+    assert.equal(process.env.EMAIL_PROVIDER, 'disabled');
+    assert.ok(!process.env.SMS_AUTH_KEY && !process.env.RAZORPAY_KEY_SECRET);
+  }
   await checkRegistration();
   for (const [host, title] of [
     ['shop.localhost', 'Dezzlr — Fresh Bakery'],
@@ -86,8 +97,9 @@ async function check() {
     ['api.localhost', null],
   ]) {
     const config = JSON.parse(await get(host, '/api/v1/config/public'));
-    assert.equal(config.providerMode, 'razorpay');
-    assert.equal(config.googleAuth.enabled, false);
+    assert.equal(config.providerMode, privateStaging ? 'simulated' : 'razorpay');
+    assert.equal(config.googleAuth.enabled, privateStaging);
+    if (privateStaging) assert.equal(config.googleAuth.mode, 'simulated');
     assert.equal(config.emailOtpEnabled, false);
     assert.match(await get(host, '/assets/food-bakery.svg'), /<svg/);
     if (title) {

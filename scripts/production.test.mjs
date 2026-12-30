@@ -7,7 +7,14 @@ import test from 'node:test';
 import { validateEnvObject } from '../apps/api/dist/config/env.js';
 
 const project = 'dezzlr-test-' + randomBytes(8).toString('hex');
-const env = { PATH: process.env.PATH, HOME: process.env.HOME,
+const prebuilt = process.argv.includes('--prebuilt');
+const env = {
+  API_IMAGE: prebuilt ? process.env.API_IMAGE : project + '-api',
+  WEB_IMAGE: prebuilt ? process.env.WEB_IMAGE : project + '-web',
+  MYSQL_IMAGE: prebuilt ? process.env.MYSQL_IMAGE : 'mysql:8.4',
+  RESTIC_IMAGE: prebuilt ? process.env.RESTIC_IMAGE : 'restic/restic:0.18.0',
+  MIGRATION_PASSWORD: randomBytes(32).toString('hex'),
+  PATH: process.env.PATH, HOME: process.env.HOME,
   SMS_ALERT_WEBHOOK_URL: 'https://alerts.example.invalid/sms',
   CUSTOMER_DOMAIN: 'shop.localhost', MERCHANT_DOMAIN: 'merchant.localhost',
   ADMIN_DOMAIN: 'admin.localhost', API_DOMAIN: 'api.localhost',
@@ -24,7 +31,8 @@ for (const key of [
 function compose(...args) {
   const result = spawnSync('docker', ['compose', '--env-file', '/dev/null',
     '-p', project, '-f', 'docker-compose.yml',
-    ...(args[0] === 'config' ? [] : ['-f', 'deploy/test-compose.yml']), ...args], { env, encoding: 'utf8' });
+    ...(args[0] === 'config' ? [] : ['-f', 'deploy/test-compose.yml']),
+    ...(!prebuilt && args[0] === 'build' ? ['-f', 'deploy/test-build.yml'] : []), ...args], { env, encoding: 'utf8' });
   if (result.error) throw result.error;
   assert.equal(result.status, 0, result.stderr.slice(-1500));
   return result.stdout;
@@ -62,7 +70,12 @@ test('missing production credentials prevent startup', () => {
     'SMS_TEMPLATE_ID', 'SMS_SENDER_ID']) {
     const value = env[key];
     env[key] = '';
-    assert.throws(() => compose('config', '--quiet'), new RegExp(key));
+    if (key.startsWith('SMS_')) {
+      const rendered = JSON.parse(compose('config', '--format', 'json'));
+      assert.throws(() => validateEnvObject(rendered.services.api.environment), new RegExp(key));
+    } else {
+      assert.throws(() => compose('config', '--quiet'), new RegExp(key));
+    }
     env[key] = value;
   }
 });
@@ -73,6 +86,16 @@ test('separate named volumes cover both storage paths', () => {
   assert.equal(services.api.environment.PRIVATE_UPLOAD_DIR, paths[0]);
   assert.deepEqual(paths.map(p => mounts.find(v => v.target === p)?.source),
     ['dezzlr_private_uploads', 'dezzlr_public_media']);
+});
+
+test('pilot resource budget and migration boundary', () => {
+  assert.ok(services.mysql.command.includes('--max-connections=60'));
+  assert.ok(services.mysql.command.includes('--innodb-buffer-pool-size=256M'));
+  assert.equal(services.api.environment.DB_POOL_SIZE, '12');
+  assert.equal(services.api.environment.RUN_MIGRATIONS_ON_START, 'false');
+  assert.ok(services.api.environment.DB_USER !== services.mysql.environment.MYSQL_USER);
+  assert.ok(!Object.values(services.api.environment).includes(env.MIGRATION_PASSWORD));
+  assert.ok(Object.values(services).every(service => !service.build));
 });
 
 test('HTTPS gateway is the only published service', () => {
@@ -86,7 +109,30 @@ if (process.argv.includes('--boot')) {
     const exec = (...args) => compose('exec', '-T', 'api', ...args);
     assert.ok(Object.values(services).every(s => !s.container_name));
     try {
-      compose('up', '--build', '--wait', '--wait-timeout', '120');
+      const schema = (mode, fails = false) => {
+        const result = spawnSync(process.execPath, ['deploy/schema.mjs', mode], {
+          env: { ...env, COMPOSE_PROJECT_NAME: project, COMPOSE_ENV_FILES: '/dev/null',
+            COMPOSE_FILE: 'docker-compose.yml:deploy/test-compose.yml' }, encoding: 'utf8',
+        });
+        assert.equal(result.status, fails ? 1 : 0, result.stderr);
+      };
+      if (!prebuilt) compose('build', 'api', 'web');
+      compose('up', '--no-build', '--wait', '--wait-timeout', '120', 'mysql');
+      schema('bootstrap');
+      const limits = compose('exec','-T','mysql','sh','-ec',
+        'MYSQL_PWD="$MYSQL_PASSWORD" mysql -NBu "$MYSQL_USER" "$MYSQL_DATABASE" -e "SELECT @@max_connections,@@innodb_buffer_pool_size,max_daily_orders,invite_only,reservations_paused,max_active_shops FROM platform_settings"');
+      assert.equal(limits.trim(), '60\t268435456\t15\t1\t1\t3');
+      schema('bootstrap', true);
+      schema('gate');
+      compose('up', '--no-build', '--wait', '--wait-timeout', '120');
+      schema('check');
+      schema('gate', true);
+      exec('node', '-e', `
+        const { DatabaseService } = require('./apps/api/dist/database/database.service.js');
+        const db = new DatabaseService();
+        db.query('CREATE TABLE denied_runtime_ddl (id INT)').then(() => process.exit(1),
+          e => process.exit(e.code === 'ER_TABLEACCESS_DENIED_ERROR' ? 0 : 1));
+      `);
       assert.equal(exec('id', '-un').trim(), 'node');
       exec('node', '-e', `
         const assert = require('node:assert/strict');
@@ -109,6 +155,36 @@ if (process.argv.includes('--boot')) {
       const ca = compose('exec', '-T', 'web', 'cat', '/data/caddy/pki/authorities/local/root.crt');
       exec('node', '-e', readFileSync('deploy/check-https.cjs', 'utf8'), '--', ca);
 
+      if (process.argv.includes('--previous')) {
+        assert.ok(prebuilt);
+        const current = { API_IMAGE: env.API_IMAGE, WEB_IMAGE: env.WEB_IMAGE };
+        const previous = { API_IMAGE: process.env.PREVIOUS_API, WEB_IMAGE: process.env.PREVIOUS_WEB };
+        const imageId = name => {
+          const result = spawnSync('docker', ['image', 'inspect', '--format', '{{.Id}}', name], { env, encoding: 'utf8' });
+          assert.equal(result.status, 0);
+          return result.stdout.trim();
+        };
+        assert.notEqual(imageId(current.API_IMAGE), imageId(previous.API_IMAGE));
+        for (const target of [previous, current]) {
+          compose('stop', 'api');
+          Object.assign(env, target);
+          schema('gate');
+          compose('up', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '120');
+          for (const service of ['api', 'web']) {
+            const id = compose('ps', '-q', service).trim();
+            const actual = spawnSync('docker', ['inspect','--format','{{.Image}}',id], { env, encoding: 'utf8' });
+            assert.equal(actual.stdout.trim(), imageId(target[service.toUpperCase()+'_IMAGE']));
+          }
+          assert.equal(exec('cat', '/var/dezzlr/private-uploads/probe'), 'private\n');
+          exec('node', '-e', `
+            const https = require('node:https');
+            https.get({hostname:'web',servername:'api.localhost',headers:{Host:'api.localhost'},
+              ca:process.argv[1],path:'/api/v1/config/public'}, r => process.exit(r.statusCode===200 ? 0 : 1))
+              .on('error', () => process.exit(1));
+          `, '--', ca);
+        }
+        console.log('Verified previous and current image IDs, local HTTPS and persistent upload');
+      }
       const recovery = (...args) => {
         const result = spawnSync('bash', ['deploy/recovery.sh', ...args], {
           env: { ...env, COMPOSE_PROJECT_NAME: project, COMPOSE_ENV_FILES: '/dev/null',
@@ -125,6 +201,10 @@ if (process.argv.includes('--boot')) {
       });
       assert.equal(probe.status, 0, probe.stdout + probe.stderr);
       recovery('init');
+      recovery('maintenance');
+      assert.equal(compose('ps', '--status', 'running', '-q', 'api').trim(), '');
+      schema('gate');
+      compose('up', '--no-build', '--wait', 'api');
       recovery('backup');
       const started = exec('cat', '/proc/1/stat').split(' ')[21];
       const apiId = compose('ps', '-q', 'api');
@@ -141,7 +221,14 @@ if (process.argv.includes('--boot')) {
                (UUID(),'RAZORPAY','invalid','payment.failed',0,'FAILED',JSON_OBJECT()),
                (UUID(),'RAZORPAY','duplicate','payment.failed',1,'DUPLICATE_IGNORED',JSON_OBJECT())`);
       assert.equal(summarize(sql('SET @since=UTC_TIMESTAMP()-INTERVAL 10 MINUTE; '+watchQuery).toString(),'').payments,1);
+      sql(`INSERT INTO payment_webhook_events
+          (id,provider,provider_event_id,event_type,signature_valid,processing_status,payload_json,created_at)
+        VALUES (UUID(),'RAZORPAY','stuck','payment.captured',1,'RETRYABLE',JSON_OBJECT(),UTC_TIMESTAMP()-INTERVAL 20 MINUTE)`);
+      assert.equal(summarize(sql('SET @since=UTC_TIMESTAMP()-INTERVAL 10 MINUTE; '+watchQuery).toString(),'').webhooks,2);
       sql('CREATE TABLE replay_probe (id INT PRIMARY KEY); INSERT INTO replay_probe VALUES (42)');
+      recovery('binlog');
+      recovery('verify');
+      // A second rotation must update the log pointer and preserve the full.
       recovery('binlog');
       recovery('verify');
       const source = recovery('extract', 'latest', 'source').toString();
@@ -151,9 +238,13 @@ if (process.argv.includes('--boot')) {
       const [, file, position] = source.match(/SOURCE_LOG_FILE='(binlog\.\d+)', SOURCE_LOG_POS=(\d+)/);
       const bytes = recovery('extract', 'latest', file);
       assert.equal(bytes.subarray(0, 4).toString('hex'), 'fe62696e');
+      // A replacement host has no local snapshot pointers or cached index.
+      assert.equal(spawnSync('docker', ['volume','rm',project+'-restic-cache'], {env}).status, 0);
       compose('down', '--volumes');
       compose('up', '--wait', 'mysql');
+      schema('prepare-restore');
       recovery('restore', 'latest');
+      schema('gate');
       assert.equal(sql("SHOW TABLES LIKE 'replay_probe'"), '');
       if (process.argv.includes('--replay')) {
         const decoded = spawnSync('mysqlbinlog', ['--no-defaults', '--start-position=' + position, '-'], { input: bytes });
@@ -171,8 +262,9 @@ if (process.argv.includes('--boot')) {
         'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" "$MYSQL_DATABASE" -Nse "SELECT COUNT(*) FROM users"').trim(), '2');
       console.log('Restored both users and both upload probes into fresh volumes');
     } finally {
-      spawnSync('docker', ['volume', 'rm', project + '-repo'], { env });
-      compose('down', '--volumes', '--rmi', 'local');
+      spawnSync('docker', ['volume', 'rm', project + '-repo', project + '-restic-cache'], { env });
+      compose('down', '--volumes');
+      if (!prebuilt) spawnSync('docker', ['image', 'rm', env.API_IMAGE, env.WEB_IMAGE], { env });
     }
   });
 }
