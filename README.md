@@ -8,6 +8,8 @@ Customers can release an unpaid hold. **No cancellation after payment.** If the 
 
 ## Run locally
 
+These instructions are for authorized developers. See the [license](#license) for usage restrictions.
+
 The local stack uses Node 22, npm workspaces and Docker. A dedicated MySQL instance listens on port 3307. The development environment uses simulated Razorpay, console SMS and disabled push delivery. Existing environment files take precedence over the template.
 
 ```sh
@@ -86,3 +88,9 @@ The [local setup](#run-locally) uses a disposable database, simulated payments a
 6. On a separate confirmed order, the merchant cancels before handover. Collection fails and a full refund enters processing.
 
 The [failure guide](ARCHITECTURE.md#consistency-and-failure-handling) describes pending orders and interrupted payments.
+
+## License
+
+**Proprietary · All rights reserved.** Copyright © 2026 Nayaab Zameer.
+
+Use of Dezzlr’s original code, designs and documentation requires prior written permission, subject to the exceptions in the [proprietary license](LICENSE). Third-party materials retain their own licenses, including [Expo’s MIT license](apps/customer-mobile/LICENSE).
