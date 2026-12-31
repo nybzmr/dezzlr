@@ -259,6 +259,16 @@ EXPO_OFFLINE=1 npm run export:ios -w @dezzlr/customer-mobile
 npm run dev:customer-mobile
 ```
 
+### Android staging test
+
+Use the locally signed **Dezzlr Staging** APK on an invited ARM64 Android phone. This is a separate test package, `com.dezzlr.customer.staging`. Keep the tester code and disposable account credentials separate from the APK. The staging build uses the [temporary browser gate](#temporary-browser-staging) and verifies the API cookie before loading account data. Enter the code again after expiry. A failed write must be checked in Orders before retrying.
+
+1. Transfer the verified APK privately by USB. Open it in Files, allow installation from that source only if needed, install and revoke that permission. Do not disable device protection.
+2. Switch to mobile data. Enter the tester code, deny optional permissions and choose a Lakhimpur locality. In **You**, sign in with the invited test customer. Check **Orders**, reopen the app, switch languages and test sign-out and sign-in. Use synthetic details only.
+3. Chrome and the app have separate cookie stores. Before hosted checkout, open the [staging API](https://staging-api.dezzlr.com/) in the phone's default browser and pass the gate there too. The [customer portal](https://staging.dezzlr.com/) needs its own gate session for policies. Never put a code in a URL.
+4. While paused, expect new reservations to be blocked. For the supervised window, coordinate fresh stock, an invited customer and a second device for the [merchant portal](https://staging-merchant.dezzlr.com/). Verify Razorpay **test mode** before continuing, use only test instruments and follow the [physical device and counter matrix](LAUNCH_PLAN.md#physical-devices-and-shop-counter). Keep invitations and limits enforced. Pause again after testing and reconcile every attempt.
+5. Record pass/fail and time privately without codes, tickets or payment details. Sign out, clear staging browser site data and uninstall the test app when finished.
+
 ### Signed distribution
 
 The release engineer configures Firebase Cloud Messaging v1 for Android and an Apple push key for iOS. The signing account must match the application identifier. Private keys stay in the credential service. The EAS CLI runs from the app directory.

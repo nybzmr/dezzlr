@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { MobileProvider } from '../src/context/MobileContext';
+import { StagingAccess } from '../src/components/StagingAccess';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -70,10 +71,12 @@ export default function RootLayout() {
   return (
     <SafeAreaProvider>
       <QueryClientProvider client={queryClient}>
-        <MobileProvider>
-          <StatusBar style="light" />
-          <RootNavigator />
-        </MobileProvider>
+        <StagingAccess>
+          <MobileProvider>
+            <StatusBar style="light" />
+            <RootNavigator />
+          </MobileProvider>
+        </StagingAccess>
       </QueryClientProvider>
     </SafeAreaProvider>
   );
