@@ -246,7 +246,7 @@ The 25–30 estimate is a capacity scenario. A five-minute average visit and six
 
 At 04:02 IST the API restarted and returned to healthy in 11 seconds. Before and after counts matched for all 345 orders, captured payments, processed events, payables and collected units, with zero reserved units. Both public and private file markers survived. The HTTPS suite passed again. There were zero unplanned container restarts and zero kernel OOM kills. The disk had 24 GiB free. The CloudWatch credit balance graph reached about 41 credits during the last hour.
 
-This check covers one API restart. Whole-host replacement, off-host recovery, overlapping backups, a day-long soak, public mobile latency, browser/device checkout and provider delivery remain unverified. The [public acceptance checklist](docs/LAUNCH_PLAN.md#acceptance-tests) still applies. Real gateway, SMS and customer-facing access need separate owner approval. Keep production selection open.
+This check covered one API restart. The [launch plan](docs/LAUNCH_PLAN.md#phase-5--staging-validation-in-progress) records the subsequent read soak, rollback, replacement-host recovery and independent latency sample. The [public acceptance checklist](docs/LAUNCH_PLAN.md#acceptance-tests) still applies. Real gateway, SMS and customer-facing access need separate owner approval. Keep production selection open.
 
 ### Cleanup and estimated cost
 

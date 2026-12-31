@@ -2,6 +2,38 @@
 
 **Hold real orders and customer data.** The pilot targets 25–30 invited shoppers and at most 15 reservations per IST day across all shops. Confirm the [release gates](#release-gates), [acceptance tests](#acceptance-tests) and [operating procedure](OPERATIONS.md#operator-checklist) on the exact candidate before opening one counter. The owner makes the release decision.
 
+## Phase 5 · Staging validation in progress
+
+The following results apply to the gated staging candidate `2cef1c6` on 30–31 December 2026. Keep the underlying records private. Production, live credentials and paid messaging still require separate owner approvals.
+
+| Completed check | Result | Remaining limit |
+|---|---|---|
+| 24-hour read soak | 1,440 waves, 6,912 reads, zero errors, no OOM kills or restarts. Available memory stayed above 400 MiB. Scheduled backups continued and the ledger reconciled. | Median p95 across 30-read bursts was 614 ms. The workload did not simulate sustained checkout traffic. |
+| Fenced rollback and redeployment | Both releases passed private HTTPS checks. The ledger stayed unchanged and the admission controls held. | Still test rollback with open payment attempts and verify migration safeguards. |
+| Fresh-host recovery from remote backups | Internal service ready in 5 min 30 s against a 60 min target. Database exposure was about 12 s against a 15 min limit. The replay restored the marker once and all five orders matched. The isolated drill stack was removed. | The file snapshot was about 15 s old but both upload trees were empty. Encrypted payout recovery and public failover remain unproven. |
+| Independent external read check | All 93 gated reads passed. After three warm-up reads, three bursts of 30 mixed reads gave a pooled p95 of 143 ms for the 60 discovery requests. | One warmed HTTP/2 connection. Test sustained independent clients and cellular devices before accepting the [performance targets](DEPLOYMENT.md#workload-and-acceptance). |
+
+### Phase 5 local results
+
+All 229 unit and portal tests and 83 disposable MySQL integration tests passed, including simulated partial refunds, refund failure and delayed captures. Provider delivery still requires independent confirmation.
+
+All nine [local deployment and recovery checks](OPERATIONS.md#restore-drill-and-disaster-recovery) passed. Fresh volumes contained both nonempty file probes with matching hashes, permissions and read/write access. The API decrypted the restored synthetic payout field and log replay recovered the post-dump row. The remote drill had no such fixtures, so the corresponding hosted checks remain open.
+
+### Next checks
+
+1. Use disposable data to test sustained mixed traffic, concurrent reservations, simulated checkout, jobs and backup overlap. Keep load off external providers. Verify external alert receipt independently of alarm state.
+2. Finish [payment acceptance](#environment-and-real-delivery), especially provider failures, delayed delivery, partial refunds and recovery without double settlement. Complete [device and counter checks](#physical-devices-and-shop-counter) on signed builds.
+3. Verify nonempty public and private file restores, permissions and synthetic payout decryption from off-host backups. The one-time host drill is complete. Obtain separate authorization before any additional cloud drill.
+
+### Staging teardown
+
+The hard deadline is **3 January 2027 at 07:30 IST (02:00 UTC)**. Start external cleanup by midnight IST on 3 January, recheck at 06:00 and finish before 07:00. Preserve the independent expiry and spending safeguards. Earlier cost or safety stops take precedence.
+
+- For an early close, confirm all work needing this host is finished or explicitly deferred by the owner. Notify the owner before release. Keep unresolved launch checks open even if the environment expires.
+- Stop test activity, pause writes, reconcile outstanding jobs, payments and refunds, and preserve private results and recovery material. Confirm ownership of the temporary stack and address.
+- Disable only the staging Razorpay **test** webhook. Fence ingress and remove only the four matching temporary staging A records. Verify authoritative DNS, wait out the previous TTL and recheck before releasing the address. Escalate any access or verification failure immediately.
+- Follow [approved teardown](DEPLOYMENT.md#tester-access-for-public-staging). Verify removal of temporary resources and check delayed charges. Inventory retained data and keys for separate approval. Leave shared infrastructure, budgets, images and unrelated DNS untouched.
+
 ## Owner checklist
 
 The owner makes the decisions and holds credentials. Operators can perform technical steps under authorization. Lead times are rough scheduling allowances in working days or elapsed weeks after prerequisites are ready, not verified provider SLAs, statutory deadlines or quotes. Start independent applications early. Do not set a public date from these ranges. Current rules and domain availability could not be checked offline.
@@ -161,9 +193,12 @@ Keep one private checklist per outlet. Rehearse each before its wave. Start with
 
 Keep sanitized evidence with revision, digests, reviewer and UTC time. A previous release cannot qualify a new binary.
 
-- [ ] Rehearse protected deployment and rollback with open payments. Verify the migration register, original DDL failure controls, digests and storage. Freeze the schema or rehearse an interrupted upgrade on a protected clone.
-- [ ] Run 24 hours of staged peak waves, backup overlap and jobs. No unreconciled sales, OOM kills, failed jobs, runaway credit charges or sustained memory below 400 MiB.
-- [ ] Treat the source host as unavailable for a timed drill. Recover on fresh EC2 from remote backups and independent keys. Prove order/payment loss ≤15 minutes and service recovery ≤60 minutes. Verify file hashes and report their separate recovery point.
+- [x] Rehearse fenced rollback and redeployment with ledger and admission checks.
+- [ ] Verify rollback with open payments, the migration register, original DDL failure controls, digests and storage. Freeze the schema or rehearse an interrupted upgrade on a protected clone.
+- [x] Complete the 24-hour read soak with scheduled jobs, backup overlap and reconciliation.
+- [ ] Verify transactional peak waves with backup overlap. Require no unreconciled sales, OOM kills, failed jobs, runaway credit charges or sustained memory below 400 MiB.
+- [x] Recover the database and internal service on fresh EC2 from remote backups within the 15-minute loss and 60-minute recovery limits.
+- [ ] Verify nonempty file hashes, permissions, separate file recovery point, payout decryption and the remaining [recovery checks](#off-server-restore-and-operations).
 - [ ] Prove alerts reach the AWS account email only during host loss, missed backups, bad webhooks, stuck refunds, low memory, disk pressure, credit depletion and spend warnings. Configure independent gateway notifications and reconcile missing events.
 - [ ] Obtain written Razorpay approval for actual marketplace settlement, KYC and refund flows. In test mode prove duplicate and delayed callbacks, closed-client capture, failed payment, partial/full refunds and reconciliation. Confirm no duplicate sale, ticket, payout or refund.
 - [ ] Complete MSG91 and DLT onboarding. Approve a small paid SMS sample on consenting phones separately. Simulate the 150 warning, 200 hard stop and midnight IST reset. Coordinate across environments because the counters are per database.
@@ -195,7 +230,7 @@ Application checks cannot establish licence authenticity, safe handling, legal c
 
 ## Acceptance tests
 
-**Pending on every row.** Run only after authorization on an isolated public HTTPS staging system. Use a corrected candidate, synthetic identities, non-sensitive sample documents, dedicated Razorpay test credentials and consenting test phones. Real SMS can cost money. No real bank transfers, customer data or production secrets. Keep a private record of commit, build, device, IST time, expected and observed state, sanitized reference IDs, operator and pass/fail. Never retain OTPs, QR images, signed URLs, raw payloads, keys, full phone numbers or bank details in evidence.
+See [Phase 5](#phase-5--staging-validation-in-progress) for completed checks. An unchecked row still needs at least one result. Run only after authorization on an isolated public HTTPS staging system. Use a corrected candidate, synthetic identities, non-sensitive sample documents, dedicated Razorpay test credentials and consenting test phones. Real SMS can cost money. No real bank transfers, customer data or production secrets. Keep a private record of commit, build, device, IST time, expected and observed state, sanitized reference IDs, operator and pass/fail. Never retain OTPs, QR images, signed URLs, raw payloads, keys, full phone numbers or bank details in evidence.
 
 ### Environment and real delivery
 
