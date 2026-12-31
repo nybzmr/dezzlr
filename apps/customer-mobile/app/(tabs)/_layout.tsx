@@ -1,3 +1,4 @@
+import { CustomerHeader } from '../../src/components/CustomerHeader';
 import { Ionicons } from '@expo/vector-icons';
 import { Tabs } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -11,7 +12,8 @@ export default function TabsLayout() {
   return (
     <Tabs
       screenOptions={{
-        headerShown: false,
+        headerShown: true,
+        header: () => <CustomerHeader />,
         tabBarActiveTintColor: '#0B5D3B',
         tabBarInactiveTintColor: '#647069',
         tabBarStyle: {
@@ -71,8 +73,7 @@ export default function TabsLayout() {
         name="help"
         options={{
           title: t(locale, 'navHelp'),
-          tabBarBadge:
-            unreadNotificationsCount > 0 ? unreadNotificationsCount : undefined,
+          tabBarBadge: unreadNotificationsCount > 0 ? unreadNotificationsCount : undefined,
           tabBarIcon: ({ color, size, focused }) => (
             <Ionicons
               name={focused ? 'help-circle' : 'help-circle-outline'}

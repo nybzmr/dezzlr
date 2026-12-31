@@ -263,11 +263,22 @@ npm run dev:customer-mobile
 
 Use the locally signed **Dezzlr Staging** APK on an invited ARM64 Android phone. This is a separate test package, `com.dezzlr.customer.staging`. Keep the tester code and disposable account credentials separate from the APK. The staging build uses the [temporary browser gate](#temporary-browser-staging) and verifies the API cookie before loading account data. Enter the code again after expiry. A failed write must be checked in Orders before retrying.
 
-1. Transfer the verified APK privately by USB. Open it in Files, allow installation from that source only if needed, install and revoke that permission. Do not disable device protection.
+1. Transfer the verified APK privately by USB. Open it in Files, allow installation from that source only if needed, install and revoke that permission. Do not disable device protection. Install 1.0.2 (build 3) over the original staging build or 1.0.1 using **Update**. If the signature conflicts, stop and check the package and signing key. Check the leaf on the launcher, splash and tab header.
 2. Switch to mobile data. Enter the tester code, deny optional permissions and choose a Lakhimpur locality. In **You**, sign in with the invited test customer. Check **Orders**, reopen the app, switch languages and test sign-out and sign-in. Use synthetic details only.
 3. Chrome and the app have separate cookie stores. Before hosted checkout, open the [staging API](https://staging-api.dezzlr.com/) in the phone's default browser and pass the gate there too. The [customer portal](https://staging.dezzlr.com/) needs its own gate session for policies. Never put a code in a URL.
-4. While paused, expect new reservations to be blocked. For the supervised window, coordinate fresh stock, an invited customer and a second device for the [merchant portal](https://staging-merchant.dezzlr.com/). Verify Razorpay **test mode** before continuing, use only test instruments and follow the [physical device and counter matrix](LAUNCH_PLAN.md#physical-devices-and-shop-counter). Keep invitations and limits enforced. Pause again after testing and reconcile every attempt.
-5. Record pass/fail and time privately without codes, tickets or payment details. Sign out, clear staging browser site data and uninstall the test app when finished.
+4. On **Tonight**, find Marigold in Civil Lines or Moonrise on Station Road. Switch list and map views. Apply a diet or allergen filter, open the store and confirm the results still match. Clear filters and check pickup date, price and food details. Follow and unfollow a test shop.
+5. Add two items with different windows at one counter. Checkout should block the incompatible pair. Try adding from another store and choose **Keep basket**. Remove the mismatched item, add a matching one, adjust quantities and check the food subtotal plus fees. These checks use no reservations.
+6. Use a pair from one cell below. Choose **Reserve & review** once and check the held order, exact time, expiry and total. A committed hold counts toward the shared 15 per IST day even after cancellation. Keep the total within ₹300. Choose **Pay Now** only on staging. Continue only if Razorpay shows **Test Mode** and use a test instrument. Never enter real payment details or request paid messages. If the browser closes or the connection drops, check **Orders → Active** before retrying. Expect exactly one paid order and a pickup ticket.
+7. On a second device pass the separate [merchant portal](https://staging-merchant.dezzlr.com/) gate and use the matching disposable counter login. During the listed window open **Orders & Pickup Handover**, scan the QR or enter the manual code, check the basket and confirm one simulated handover. A repeat verification must refuse another collection. Refresh **Orders → Past** and **Impact** on the phone. Check **Help** for updates and the related-order selector. Do not travel to these fictional shops.
+8. Record pass/fail and IST time privately without codes, tickets or payment details. Follow the [physical device and counter matrix](LAUNCH_PLAN.md#physical-devices-and-shop-counter) for remaining checks. At the end of testing, sign out, clear staging browser site data and uninstall the app. The operator should pause reservations and reconcile all attempts before [authorized cleanup](LAUNCH_PLAN.md#staging-teardown).
+
+The 1–2 January 2027 staging stock is disposable. Times are IST. Pick the same date on both items. Prices below exclude the order fee. Expired listings drop out automatically.
+
+| Window | Marigold Bakehouse · Test | Moonrise Oven · Test |
+|---|---|---|
+| 1 January 01:15–02:15 | Butter bun duo ₹45 and Cocoa brownie ₹65 | Masala cheese rolls ₹69 and Vanilla pastry ₹85 |
+| 1 January 19:00–20:00 | Garlic knots ₹59 and Cardamom cake ₹79 | Sesame loaf ₹55 and Honey tea loaf ₹99 |
+| 2 January 19:00–20:00 | Butter bun duo ₹45 and Cocoa brownie ₹65 | Masala cheese rolls ₹69 and Vanilla pastry ₹85 |
 
 ### Signed distribution
 

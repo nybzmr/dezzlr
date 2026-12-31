@@ -1,3 +1,4 @@
+import { BasketProvider } from '../src/context/Basket';
 import { useEffect } from 'react';
 import * as Linking from 'expo-linking';
 import { Stack, useRouter } from 'expo-router';
@@ -49,20 +50,16 @@ function RootNavigator() {
   return (
     <Stack
       screenOptions={{
-        headerStyle: { backgroundColor: '#064e3b' },
+        headerStyle: { backgroundColor: '#0B5D3B' },
         headerTintColor: '#ffffff',
         headerTitleStyle: { fontWeight: '700' },
       }}
     >
+      <Stack.Screen name="checkout" options={{ title: 'Checkout' }} />
+      <Stack.Screen name="stores/[id]" options={{ title: 'Shop' }} />
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-      <Stack.Screen
-        name="listing/[id]"
-        options={{ title: 'Surplus Food Offer' }}
-      />
-      <Stack.Screen
-        name="orders/[id]"
-        options={{ title: 'Reservation & Pickup Ticket' }}
-      />
+      <Stack.Screen name="listing/[id]" options={{ title: 'Surplus Food Offer' }} />
+      <Stack.Screen name="orders/[id]" options={{ title: 'Reservation & Pickup Ticket' }} />
     </Stack>
   );
 }
@@ -74,7 +71,9 @@ export default function RootLayout() {
         <StagingAccess>
           <MobileProvider>
             <StatusBar style="light" />
-            <RootNavigator />
+            <BasketProvider>
+              <RootNavigator />
+            </BasketProvider>
           </MobileProvider>
         </StagingAccess>
       </QueryClientProvider>

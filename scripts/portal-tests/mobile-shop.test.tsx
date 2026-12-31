@@ -7,6 +7,9 @@ import OrderDetail from '../../apps/customer-mobile/app/orders/[id]';
 import Orders from '../../apps/customer-mobile/app/(tabs)/orders';
 import Tonight from '../../apps/customer-mobile/app/(tabs)/index';
 import Listing from '../../apps/customer-mobile/app/listing/[id]';
+import Checkout from '../../apps/customer-mobile/app/checkout';
+import { BasketProvider, useBasket } from '../../apps/customer-mobile/src/context/Basket';
+import { Alert } from 'react-native';
 import { mobileFetch, MobileApiError } from '../../apps/customer-mobile/src/lib/api';
 import { router } from 'expo-router';
 
@@ -17,14 +20,17 @@ vi.mock('react-native', () => ({
   View: ({ children }: any) => <div>{children}</div>, Text: ({ children }: any) => <span>{children}</span>, Image: () => null, Modal: ({ visible, children }: any) => visible && children,
   Pressable: ({ children, onPress, disabled }: any) => <button onClick={onPress} disabled={disabled}>{children}</button>,
   ScrollView: ({ children }: any) => children, RefreshControl: () => null, TextInput: ({ onChangeText, value }: any) => <input value={value} onChange={e => onChangeText(e.target.value)} />,
-  FlatList: ({ data, renderItem, ListEmptyComponent }: any) => data?.length
-    ? data.map((item: any) => <div key={item.id ?? item.locationId}>{renderItem({ item })}</div>) : ListEmptyComponent,
+  KeyboardAvoidingView: ({ children }: any) => children,
+  FlatList: ({ data, renderItem, ListEmptyComponent, ListHeaderComponent, ListFooterComponent }: any) =>
+    <>{ListHeaderComponent}{data?.length
+      ? data.map((item: any) => <div key={item.id ?? item.locationId}>{renderItem({ item })}</div>)
+      : ListEmptyComponent}{ListFooterComponent}</>,
 }));
 vi.mock('expo-router', async () => {
   const React = await import('react');
   return ({
   useFocusEffect: (fn: () => void) => React.useEffect(fn, []),
-  router: { push: vi.fn(), replace: vi.fn() }, Stack: { Screen: () => null },
+  router: { push: vi.fn(), replace: vi.fn(), canGoBack: () => true, back: vi.fn() }, Stack: { Screen: () => null },
   useLocalSearchParams: () => ({ id: 'cake' }),
 }); });
 vi.mock('react-native-svg', () => ({ default: () => null, SvgUri: () => null, Polygon: () => null }));
@@ -38,7 +44,7 @@ vi.mock('../../apps/customer-mobile/src/components/PhoneVerificationGate', () =>
 }));
 vi.mock('../../apps/customer-mobile/src/context/MobileContext', () => ({
   useMobile: () => ({ session: { user: { id: 'customer' } }, locale: 'en', locality: { lat: 27, lng: 81 },
-    radiusKm: 5, favorites: [], isFavorited: () => false }),
+    radiusKm: 8, setRadiusKm: vi.fn(), favorites: [], isFavorited: () => false }),
 }));
 vi.mock('../../apps/customer-mobile/src/lib/api', () => ({
   ASSET_BASE_URL: 'https://fixture.invalid', mobileFetch: vi.fn(), MobileApiError: class extends Error {},
@@ -47,20 +53,20 @@ afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
 function show(page: React.ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(<QueryClientProvider client={client}>{page}</QueryClientProvider>);
+  render(<QueryClientProvider client={client}><BasketProvider>{page}</BasketProvider></QueryClientProvider>);
 }
 const item = {
   id: 'cake', title: 'Cake', locationId: 'shop', merchant: { businessName: 'Sweet shop' },
   location: { name: 'Counter', addressLine1: 'Main road', lat: 27, lng: 81 },
   status: 'ACTIVE', availableQty: 3, maxPerOrder: 3, imageUrl: '/api/v1/media/test',
-  allergens: [], dietaryTags: [], dietaryType: 'VEG', originalPricePaise: 30000,
+  reviews: [], allergens: [], dietaryTags: [], dietaryType: 'VEG', category: 'CAKE', originalPricePaise: 30000,
   pickupStart: new Date(Date.now() + 3600000).toISOString(), preparedAt: new Date().toISOString(),
   pickupEnd: new Date(Date.now() + 7200000).toISOString(), bestBefore: new Date(Date.now() + 7200000).toISOString(),
   discountedPricePaise: 15000, feeRule: { ...DEFAULT_RESERVATION_FEE_CONFIG, feeMinPaise: 1200 },
 };
 
 it('opens a shop first from discovery', async () => {
-  vi.mocked(mobileFetch).mockResolvedValue({ items: [{ ...item, businessName: 'Sweet shop',
+  vi.mocked(mobileFetch).mockResolvedValue({ items: [{ ...item, businessName: 'Sweet shop', businessType: 'BAKERY',
     activeListingCount: 2, distanceMeters: 50, startingFromTotalPaise: 16200,
     startingPlatformFeePaise: 1200, startingPlatformFeeTaxPaise: 0 }] });
   show(<Tonight />);
@@ -70,15 +76,75 @@ it('opens a shop first from discovery', async () => {
   expect(screen.queryByText('Cake')).toBeNull();
 });
 
+it('carries discovery diet, price and pickup filters into the shop', async () => {
+  vi.mocked(mobileFetch).mockResolvedValue({ items: [{ ...item, businessName: 'Sweet shop',
+    businessType: 'BAKERY', activeListingCount: 1, distanceMeters: 50,
+    startingFromTotalPaise: 16200, startingPlatformFeePaise: 1200, startingPlatformFeeTaxPaise: 0 }] });
+  show(<Tonight />);
+  for (const choice of ['Filters', 'Veg (Eggless)', 'Under ₹200', 'Next 4 hours', 'Apply filters']) {
+    fireEvent.click(await screen.findByText(choice));
+  }
+  fireEvent.click(await screen.findByText('Sweet shop'));
+  const url = new URL(vi.mocked(router.push).mock.calls[0]![0] as string, 'https://fixture.invalid');
+  expect(url.pathname).toBe('/stores/shop');
+  expect(Object.fromEntries(url.searchParams)).toEqual({
+    dietaryType: 'VEG', maxTotalPaise: '19999', pickupWithinHours: '4',
+  });
+});
+
 it('uses the API shop and price, then opens verification for an unverified phone', async () => {
   vi.mocked(mobileFetch).mockResolvedValueOnce(item).mockRejectedValueOnce(
     Object.assign(new MobileApiError(403, 'PHONE_NOT_VERIFIED', 'verify'), { code: 'PHONE_NOT_VERIFIED' }));
-  show(<Listing />);
+  show(<><Listing /><Checkout /></>);
   expect(await screen.findByText('Main road')).toBeTruthy();
   expect(screen.getByText('Platform fee')).toBeTruthy();
   expect(screen.getByText('₹12')).toBeTruthy();
-  fireEvent.click(screen.getByText(/Reserve.*₹162/));
+  fireEvent.click(screen.getByText(/Add to basket.*₹162/));
+  expect(mobileFetch).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText(/Reserve & review.*₹162/));
   expect(await screen.findByText('Verify mobile')).toBeTruthy();
+});
+
+function BasketFixture() {
+  const { add } = useBasket();
+  const later = new Date(Date.parse(item.pickupEnd) + 3600000).toISOString();
+  const options = [item, { ...item, id: 'roll', title: 'Roll', discountedPricePaise: 3000,
+    dietaryType: 'EGG', allergens: ['EGGS'] },
+    { ...item, id: 'late', title: 'Late', pickupStart: item.pickupEnd, pickupEnd: later, bestBefore: later },
+    { ...item, id: 'other', title: 'Other', locationId: 'second' }];
+  return <>{options.map(product => <button key={product.id}
+    onClick={() => add(product as Parameters<typeof add>[0], 1)}>Add {product.title}</button>)}<Checkout /></>;
+}
+
+it('blocks touching windows and asks before replacing the current shop', () => {
+  show(<BasketFixture />);
+  fireEvent.click(screen.getByText('Add Cake'));
+  fireEvent.click(screen.getByText('Add Other'));
+  expect(Alert.alert).toHaveBeenCalledWith('Start a new basket?', expect.any(String), expect.any(Array));
+  expect(screen.getByText('Cake')).toBeTruthy();
+  fireEvent.click(screen.getByText('Add Late'));
+  expect(screen.getByText(/overlapping pickup window/)).toBeTruthy();
+  fireEvent.click(screen.getByText(/Reserve & review/));
+  expect(mobileFetch).not.toHaveBeenCalled();
+});
+
+it('submits one multi-item hold and routes changed totals to review without payment', async () => {
+  vi.mocked(mobileFetch).mockResolvedValueOnce({ id: 'held', totalPayablePaise: 21000 });
+  show(<BasketFixture />);
+  for (const title of ['Cake', 'Roll', 'Roll']) fireEvent.click(screen.getByText('Add ' + title));
+  expect(screen.getByText('Contains Egg')).toBeTruthy();
+  expect(screen.getByText(/Allergens.*Egg/i)).toBeTruthy();
+  const reserve = screen.getByText(/Reserve & review/);
+  fireEvent.click(reserve);
+  fireEvent.click(reserve);
+  await screen.findByText(/Basket empty/);
+  expect(mobileFetch).toHaveBeenCalledTimes(1);
+  expect(mobileFetch).toHaveBeenCalledWith('/reservations', {
+    method: 'POST', body: JSON.stringify({ locationId: 'shop',
+      items: [{ listingId: 'cake', quantity: 1 }, { listingId: 'roll', quantity: 2 }] }),
+  });
+  expect(router.replace).toHaveBeenCalledWith('/orders/held');
+  expect(Alert.alert).toHaveBeenCalledWith('Price or pickup changed', expect.any(String));
 });
 
 it('offers a retry after a failed listing read', async () => {
@@ -92,7 +158,7 @@ it('prevents reserving a paused listing with remaining stock', async () => {
   vi.mocked(mobileFetch).mockResolvedValue({ ...item, status: 'PAUSED' });
   show(<Listing />);
   expect(await screen.findByText(/unavailable/i)).toBeTruthy();
-  expect(screen.queryByText(/Reserve & Pay/)).toBeNull();
+  expect(screen.queryByText(/Add to basket/)).toBeNull();
 });
 
 it('distinguishes order fetch failures from an empty account', async () => {
@@ -103,7 +169,7 @@ it('distinguishes order fetch failures from an empty account', async () => {
 });
 
 it('opens a priced listing from the shop catalogue', async () => {
-  vi.mocked(mobileFetch).mockResolvedValue({ store: item.merchant, location: item.location, listings: [{ ...item, estimatedPlatformFeePaise: 1200,
+  vi.mocked(mobileFetch).mockResolvedValue({ store: item.merchant, location: item.location, otherLocations: [], reviews: [], listings: [{ ...item, estimatedPlatformFeePaise: 1200,
     estimatedPlatformFeeTaxPaise: 0, estimatedTotalPayablePaise: 16200 }] });
   show(<Store />);
   fireEvent.click(await screen.findByText('Cake'));

@@ -70,7 +70,7 @@ export default function OrdersTab() {
 
   if (!session) {
     return (
-      <SafeAreaView style={styles.safe} edges={['top']}>
+      <SafeAreaView style={styles.safe} edges={[]}>
         <View style={[styles.guestWrap, { maxWidth, alignSelf: 'center', width: '100%' }]}>
           <View style={styles.guestCard}>
             <View style={styles.iconCircle}>
@@ -130,7 +130,7 @@ export default function OrdersTab() {
   );
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
+    <SafeAreaView style={styles.safe} edges={[]}>
       {failed && (
         <View style={styles.emptyCard}>
           <Text accessibilityRole="alert" style={styles.emptyTitle}>{t(locale, 'offlineRetry')}</Text>
@@ -335,6 +335,7 @@ export default function OrdersTab() {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#F6F1E7' },
   headerBanner: {
+    marginHorizontal:16,marginTop:12,borderRadius:24,
     backgroundColor: '#0B5D3B',
     paddingHorizontal: 18,
     paddingTop: 14,

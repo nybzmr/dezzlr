@@ -34,6 +34,25 @@ All nine [local deployment and recovery checks](OPERATIONS.md#restore-drill-and-
 
 In disposable Docker tests, two simulated checkout waves overlapped logical database dumps. All 110 orders matched callback receipts, collections, payables and stock. Exactly five of 50 simultaneous requests secured the five available units. The benchmark used raised limits only in its own disposable database. Staging remained paused.
 
+### Android and web customer flows
+
+On 1 January the operator reopened reservations on **staging only** after checking that the sole invited customer was the intended tester. The pause control is global. Recheck the invitation list before admitting anyone else. Two fictional counters and 12 timed listings were added. The gate, payment test mode, ₹300 order cap, 15 holds per IST day and expiry remain in force. See the [Android test procedure](DEPLOYMENT.md#android-staging-test) for stock and pickup windows.
+
+The comparison covers the web and native customer routes. An Android 13 ARM64 emulator upgraded in place from the original staging APK to 1.0.1 (build 2). The launcher, splash and header matched. Sign-in survived, both shops appeared and a two-item basket reached review without submitting a hold. Past orders, Impact and Help loaded. The emulator then upgraded to 1.0.2 (build 3). The listing status bar was readable and the reviewed basket displayed diet, allergens, pickup and itemized totals. Checkout errors appear above the reservation button. Local component tests covered filtering, incompatible windows, cross-shop confirmation, phone verification, repeated taps and price changes. Physical-device payment and handover remain open.
+
+| Customer screen | Gap in the previous APK | Android candidate |
+|---|---|---|
+| Launch and access | Default Expo assets and an unbranded tester gate | Web leaf and gold tile on the launcher, splash, gate and tab header. Android controls icon masking and themed colors. |
+| Navigation and location | Area and language controls were scattered | Common header with manual locality, optional GPS, landmark saving and language switch. Saved labels use the chosen coordinates. |
+| Tonight and map | Limited filters and store presentation | Store cards, sort, search, followed shops, category, diet, allergen exclusions, price, time and radius. The native map shows relative pins and opens external directions. |
+| Store | Discovery filters were lost and branch details were hard to find | Filters carry over. Added local filtering, branch links, hours, directions, follow control and expandable reviews. |
+| Item | Immediate single-item reservation | Review food details, availability, pickup, quantity and reviews before adding to a basket. |
+| Basket and checkout | No multi-item review | Edit one shop at a time, confirm replacement, check common pickup time, fees and policies, then reserve. Android keeps a separate payment action on the ticket so changed totals can be checked. The basket lasts for the app session. |
+| Orders and ticket | Tabs lacked common navigation | Updated header. Active and past orders still open native payment, pickup, refund, review and support actions. |
+| Impact | Missing food price comparison and community figures | Added original value, paid food value and estimated community impact. Refreshes on return. |
+| Help | No unread filter, bulk read or related-order selection | Inbox first, unread and all views, mark all read, optional order on tickets, previous tickets, FAQs and grievance contact. |
+| You and sign-in | Repeated header and limited saved location | Updated sign-in, saved landmark support and preset reset. Profile, security and deletion remain native tasks. Legal pages use the browser. |
+
 ### Next checks
 
 1. Use disposable data to test sustained mixed traffic, concurrent reservations, simulated checkout, jobs and backup overlap. Keep load off external providers. Verify external alert receipt independently of alarm state.

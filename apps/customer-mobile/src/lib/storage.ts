@@ -11,6 +11,9 @@ export interface MobileAuthUser {
   dietPreference?: 'ALL' | 'VEG' | 'EGG' | 'NON_VEG';
   preferredCity?: string | null;
   preferredLocalityId?: string | null;
+  preferredAddress?: string | null;
+  preferredLat?: number | null;
+  preferredLng?: number | null;
   notificationsEnabled?: boolean;
   referralCode?: string | null;
   hasPasswordSet?: boolean;

@@ -214,6 +214,7 @@ export default function YouAccountScreen() {
       await updateProfile({
         preferredCity: chosen.city,
         preferredLocalityId: chosen.id,
+        preferredAddress: null, preferredLat: null, preferredLng: null,
       });
       setActiveModal(null);
     } catch {
@@ -325,7 +326,7 @@ export default function YouAccountScreen() {
 
   if (!session) {
     return (
-      <SafeAreaView style={styles.safe} edges={['top']}>
+      <SafeAreaView style={styles.safe} edges={[]}>
         <ScrollView
           contentContainerStyle={{
             padding: 18,
@@ -337,9 +338,9 @@ export default function YouAccountScreen() {
         >
           <View style={styles.signedOutBanner}>
             <Text style={styles.bannerKicker}>DEZZLR ACCOUNT</Text>
-            <Text style={styles.bannerTitle}>Fresh surplus food, transparently tagged</Text>
+            <Text style={styles.bannerTitle}>{locale==='hi'?'आपका Dezzlr खाता':'Your Dezzlr account'}</Text>
             <Text style={styles.bannerSub}>
-              Exact Veg (Eggless), Contains Egg & Non-Veg badges. No surprise bags.
+              {locale==='hi'?'अपने ऑर्डर और पसंदीदा दुकानें देखें।':'Sign in to see pickups, orders and the shops you follow.'}
             </Text>
           </View>
 
@@ -484,23 +485,9 @@ export default function YouAccountScreen() {
   const notificationsOn = user.notificationsEnabled ?? false;
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
+    <SafeAreaView style={styles.safe} edges={[]}>
       <ScrollView contentContainerStyle={{ paddingBottom: 32 }}>
         {/* Header */}
-        <View style={styles.headerBanner}>
-          <View style={[styles.rowBetween, { maxWidth, width: '100%', alignSelf: 'center' }]}>
-            <Text style={styles.headerTitle}>{t(locale, 'navYou')}</Text>
-            <Pressable
-              onPress={() => void setLocale(locale === 'en' ? 'hi' : 'en')}
-              style={styles.langPill}
-            >
-              <Text style={styles.langPillText}>
-                {locale === 'en' ? 'हिन्दी' : 'English'}
-              </Text>
-            </Pressable>
-          </View>
-        </View>
-
         <View
           style={{
             paddingHorizontal: 16,

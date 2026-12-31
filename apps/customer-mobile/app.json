@@ -8,11 +8,13 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "splash": {
-      "backgroundColor": "#064e3b"
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0B5D3B"
     },
     "notification": {
       "icon": "./assets/android-icon-monochrome.png",
-      "color": "#064e3b"
+      "color": "#0B5D3B"
     },
     "ios": {
       "supportsTablet": false,
@@ -25,7 +27,7 @@
     "android": {
       "package": "com.dezzlr.customer",
       "adaptiveIcon": {
-        "backgroundColor": "#064e3b",
+        "backgroundColor": "#F3C64F",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -39,6 +41,7 @@
     },
     "plugins": [
       "expo-router",
+      "./with-android-brand.cjs",
       "expo-secure-store",
       "expo-web-browser",
       [
@@ -51,7 +54,7 @@
         "expo-notifications",
         {
           "icon": "./assets/android-icon-monochrome.png",
-          "color": "#064e3b"
+          "color": "#0B5D3B"
         }
       ]
     ],

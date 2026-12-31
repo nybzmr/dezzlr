@@ -1,5 +1,5 @@
 import { CANCELLATION_POLICY, MISSED_PICKUP_POLICY, PAYMENT_EXCEPTIONS } from '@dezzlr/shared';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import {
   formatIstDateTime,
   formatTicketCategoryLabel,
@@ -23,7 +23,7 @@ import {
   TicketCategory,
 } from '@dezzlr/shared';
 import { useMobile } from '../../src/context/MobileContext';
-import { MobileApiError, mobileFetch } from '../../src/lib/api';
+import { MobileOrderDetail, MobileApiError, mobileFetch } from '../../src/lib/api';
 
 interface InboxNotification {
   id: string;
@@ -60,7 +60,7 @@ const FAQS = [
 ];
 
 export default function HelpTab() {
-  const { session, publicConfig, refreshUnreadCount } = useMobile();
+  const { session, locale, publicConfig, refreshUnreadCount } = useMobile();
   const { width } = useWindowDimensions();
   const containerStyle = {
     width: '100%' as const,
@@ -72,6 +72,13 @@ export default function HelpTab() {
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [loading, setLoading] = useState(false);
 
+  const hi = locale === 'hi';
+  const [orders, setOrders] = useState<MobileOrderDetail[]>([]);
+  const [orderId, setOrderId] = useState('');
+  const [unread, setUnread] = useState(false);
+  const [writing, setWriting] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const visible = unread ? notifications.filter((n) => !n.isRead) : notifications;
   const [category, setCategory] = useState<TicketCategory>('ORDER_ISSUE');
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
@@ -79,36 +86,53 @@ export default function HelpTab() {
   const [openFaq, setOpenFaq] = useState(0);
 
   const loadHelp = useCallback(async () => {
-    if (!session) return;
+    if (!session) {
+      setOrders([]);
+      setOrderId('');
+      setSubject('');
+      setDescription('');
+      setTickets([]);
+      setNotifications([]);
+      setWriting(false);
+      return;
+    }
+    setFailed(false);
     setLoading(true);
     try {
-      const [nRes, tRes] = await Promise.all([
+      const [nRes, tRes, myOrders] = await Promise.all([
         mobileFetch<InboxNotification[]>('/notifications'),
         mobileFetch<SupportTicket[]>('/support/tickets/my'),
+        mobileFetch<MobileOrderDetail[]>('/orders/my'),
       ]);
+      setOrders(Array.isArray(myOrders) ? myOrders : []);
       setNotifications(Array.isArray(nRes) ? nRes : []);
       setTickets(Array.isArray(tRes) ? tRes : []);
       await refreshUnreadCount();
     } catch {
-      // Non-blocking
+      setFailed(true);
     } finally {
       setLoading(false);
     }
   }, [session, refreshUnreadCount]);
 
-  useEffect(() => {
-    void loadHelp();
-  }, [loadHelp]);
+  useFocusEffect(
+    useCallback(() => {
+      void loadHelp();
+    }, [loadHelp]),
+  );
 
-  const markRead = async (id: string) => {
+  const markRead = async (id?: string) => {
     try {
-      await mobileFetch(`/notifications/${id}/read`, { method: 'PATCH', body: '{}' });
+      await mobileFetch(!id ? '/notifications/read-all' : `/notifications/${id}/read`, {
+        method: 'PATCH',
+        body: '{}',
+      });
       setNotifications((prev) =>
-        prev.map((n) => (n.id === id ? { ...n, isRead: true } : n)),
+        prev.map((n) => (!id || n.id === id ? { ...n, isRead: true } : n)),
       );
       await refreshUnreadCount();
     } catch {
-      // Non-blocking
+      Alert.alert('Could not update alerts', 'Please try again.');
     }
   };
 
@@ -126,42 +150,205 @@ export default function HelpTab() {
         method: 'POST',
         body: JSON.stringify({
           category,
+          ...(orderId ? { orderId } : {}),
           subject: subject.trim(),
           description: description.trim(),
         }),
       });
       setSubject('');
       setDescription('');
+      setOrderId('');
+      setWriting(false);
       Alert.alert('Submitted', 'Support ticket logged! We will reply here.');
       await loadHelp();
     } catch (err) {
-      Alert.alert(
-        'Error',
-        err instanceof MobileApiError ? err.message : 'Unable to submit ticket',
-      );
+      Alert.alert('Error', err instanceof MobileApiError ? err.message : 'Unable to submit ticket');
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
+    <SafeAreaView style={styles.safe} edges={[]}>
       <ScrollView
         contentContainerStyle={{ paddingBottom: 32 }}
-        refreshControl={
-          <RefreshControl refreshing={loading} onRefresh={() => void loadHelp()} />
-        }
+        refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void loadHelp()} />}
       >
         <View style={styles.headerBanner}>
           <View style={containerStyle}>
-            <Text style={styles.headerTitle}>Help & Support</Text>
-            <Text style={styles.headerSub}>
-              Answers, order alerts, and direct customer support
-            </Text>
+            <Text style={styles.headerTitle}>{hi ? 'सहायता' : 'Help & Support'}</Text>
+            <Text style={styles.headerSub}>Answers, order alerts, and direct customer support</Text>
           </View>
         </View>
 
         <View style={[styles.container, containerStyle]}>
+          {!session ? (
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Need help with an order?</Text>
+              <Text style={styles.muted}>Sign in to message support or read counter alerts.</Text>
+              <Pressable onPress={() => router.push('/(tabs)/account')} style={styles.primaryBtn}>
+                <Text style={styles.primaryBtnText}>Sign In / Register</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <>
+              {/* Notifications */}
+              <View style={styles.card}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.cardTitle}>
+                    Updates & Counter Alerts ({notifications.length})
+                  </Text>
+                  {loading ? <ActivityIndicator size="small" color="#0B5D3B" /> : null}
+                </View>
+                <View style={styles.chipRow}>
+                  {[false, true].map((flag) => (
+                    <Pressable
+                      key={String(flag)}
+                      onPress={() => setUnread(flag)}
+                      style={[styles.chip, flag === unread && styles.chipActive]}
+                    >
+                      <Text style={[styles.chipText, flag === unread && styles.chipTextActive]}>
+                        {flag ? (hi ? 'अपठित' : 'Unread') : hi ? 'सभी' : 'All'}
+                      </Text>
+                    </Pressable>
+                  ))}
+                  {notifications.some((n) => !n.isRead) && (
+                    <Pressable onPress={() => void markRead()}>
+                      <Text style={styles.markRead}>
+                        {hi ? 'सभी पढ़ा हुआ मानें' : 'Mark all read'}
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+                {failed ? (
+                  <Pressable onPress={() => void loadHelp()}>
+                    <Text style={styles.markRead}>Unable to load updates · Retry</Text>
+                  </Pressable>
+                ) : visible.length === 0 ? (
+                  <Text style={styles.muted}>
+                    {unread
+                      ? 'All caught up.'
+                      : 'Follow a counter on Tonight to hear when it lists.'}
+                  </Text>
+                ) : (
+                  visible.map((n) => (
+                    <View key={n.id} style={[styles.notifCard, !n.isRead && styles.notifUnread]}>
+                      <Text style={styles.notifTitle}>{n.title}</Text>
+                      <Text style={styles.notifBody}>{n.body}</Text>
+                      <View style={styles.rowBetween}>
+                        <Text style={styles.time}>{formatIstDateTime(n.createdAt)}</Text>
+                        {!n.isRead ? (
+                          <Pressable onPress={() => void markRead(n.id)}>
+                            <Text style={styles.markRead}>Mark read</Text>
+                          </Pressable>
+                        ) : null}
+                      </View>
+                    </View>
+                  ))
+                )}
+              </View>
+
+              {/* Support Form */}
+              <View style={styles.card}>
+                <Pressable onPress={() => setWriting(!writing)}>
+                  <Text style={styles.markRead}>
+                    {writing
+                      ? 'Close form'
+                      : hi
+                        ? 'सहायता अनुरोध खोलें'
+                        : '+ Open a Support Ticket'}
+                  </Text>
+                </Pressable>
+                {writing && (
+                  <>
+                    {orders.length > 0 && (
+                      <>
+                        <Text style={styles.cardTitle}>Related order (optional)</Text>
+                        <ScrollView horizontal contentContainerStyle={{ gap: 8 }}>
+                          {orders.map((order) => (
+                            <Pressable
+                              key={order.id}
+                              onPress={() => setOrderId(orderId === order.id ? '' : order.id)}
+                              style={[styles.chip, orderId === order.id && styles.chipActive]}
+                            >
+                              <Text
+                                style={[
+                                  styles.chipText,
+                                  orderId === order.id && styles.chipTextActive,
+                                ]}
+                              >
+                                {order.businessName} · {order.orderNumber}
+                              </Text>
+                            </Pressable>
+                          ))}
+                        </ScrollView>
+                      </>
+                    )}
+                    <View style={styles.chipRow}>
+                      {TICKET_CATEGORIES.map((cat) => (
+                        <Pressable
+                          key={cat}
+                          onPress={() => setCategory(cat)}
+                          style={[styles.chip, category === cat && styles.chipActive]}
+                        >
+                          <Text
+                            style={[styles.chipText, category === cat && styles.chipTextActive]}
+                          >
+                            {formatTicketCategoryLabel(cat)}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                    <TextInput
+                      value={subject}
+                      onChangeText={setSubject}
+                      placeholder="Subject (min 4 chars)"
+                      style={styles.input}
+                    />
+                    <TextInput
+                      value={description}
+                      onChangeText={setDescription}
+                      placeholder="Describe your issue (min 10 chars)"
+                      multiline
+                      style={[styles.input, { minHeight: 84, textAlignVertical: 'top' }]}
+                    />
+                    <Pressable
+                      onPress={() => void submitTicket()}
+                      disabled={submitting}
+                      style={styles.primaryBtn}
+                    >
+                      <Text style={styles.primaryBtnText}>
+                        {submitting ? 'Submitting...' : 'Send Support Request'}
+                      </Text>
+                    </Pressable>
+                  </>
+                )}
+              </View>
+
+              {/* Previous Tickets */}
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>Your Tickets ({tickets.length})</Text>
+                {tickets.length === 0 ? (
+                  <Text style={styles.muted}>No support tickets yet.</Text>
+                ) : (
+                  tickets.map((tItem) => (
+                    <View key={tItem.id} style={styles.ticketRow}>
+                      <View style={styles.rowBetween}>
+                        <Text style={styles.notifTitle}>{tItem.subject}</Text>
+                        <Text style={styles.statusPill}>
+                          {formatTicketStatusLabel(tItem.status)}
+                        </Text>
+                      </View>
+                      <Text style={styles.notifBody}>{tItem.description}</Text>
+                      {tItem.resolutionNotes ? (
+                        <Text style={styles.reply}>Reply: {tItem.resolutionNotes}</Text>
+                      ) : null}
+                    </View>
+                  ))
+                )}
+              </View>
+            </>
+          )}
           {/* FAQs */}
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Quick Answers</Text>
@@ -191,135 +378,14 @@ export default function HelpTab() {
           <View style={styles.grievanceCard}>
             <Text style={styles.grievanceKicker}>GRIEVANCE DESK</Text>
             <Text style={styles.grievanceName}>
-              {publicConfig?.grievanceOfficer?.name ?? 'Contact unavailable. Use an in-app support ticket.'}
+              {publicConfig?.grievanceOfficer?.name ??
+                'Contact unavailable. Use an in-app support ticket.'}
             </Text>
             <Text style={styles.grievanceInfo}>
               {publicConfig?.grievanceOfficer?.email ?? ''} ·{' '}
               {publicConfig?.grievanceOfficer?.phone ?? ''}
             </Text>
           </View>
-
-          {!session ? (
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>Need help with an order?</Text>
-              <Text style={styles.muted}>
-                Sign in to message support or read counter alerts.
-              </Text>
-              <Pressable
-                onPress={() => router.push('/(tabs)/account')}
-                style={styles.primaryBtn}
-              >
-                <Text style={styles.primaryBtnText}>Sign In / Register</Text>
-              </Pressable>
-            </View>
-          ) : (
-            <>
-              {/* Notifications */}
-              <View style={styles.card}>
-                <View style={styles.rowBetween}>
-                  <Text style={styles.cardTitle}>
-                    Updates & Counter Alerts ({notifications.length})
-                  </Text>
-                  {loading ? <ActivityIndicator size="small" color="#0B5D3B" /> : null}
-                </View>
-                {notifications.length === 0 ? (
-                  <Text style={styles.muted}>
-                    Follow counters with the bell icon on Tonight to hear when they list.
-                  </Text>
-                ) : (
-                  notifications.map((n) => (
-                    <View
-                      key={n.id}
-                      style={[styles.notifCard, !n.isRead && styles.notifUnread]}
-                    >
-                      <Text style={styles.notifTitle}>{n.title}</Text>
-                      <Text style={styles.notifBody}>{n.body}</Text>
-                      <View style={styles.rowBetween}>
-                        <Text style={styles.time}>
-                          {formatIstDateTime(n.createdAt)}
-                        </Text>
-                        {!n.isRead ? (
-                          <Pressable onPress={() => void markRead(n.id)}>
-                            <Text style={styles.markRead}>Mark read</Text>
-                          </Pressable>
-                        ) : null}
-                      </View>
-                    </View>
-                  ))
-                )}
-              </View>
-
-              {/* Support Form */}
-              <View style={styles.card}>
-                <Text style={styles.cardTitle}>Open a Support Ticket</Text>
-                <View style={styles.chipRow}>
-                  {TICKET_CATEGORIES.map((cat) => (
-                    <Pressable
-                      key={cat}
-                      onPress={() => setCategory(cat)}
-                      style={[styles.chip, category === cat && styles.chipActive]}
-                    >
-                      <Text
-                        style={[
-                          styles.chipText,
-                          category === cat && styles.chipTextActive,
-                        ]}
-                      >
-                        {formatTicketCategoryLabel(cat)}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-                <TextInput
-                  value={subject}
-                  onChangeText={setSubject}
-                  placeholder="Subject (min 4 chars)"
-                  style={styles.input}
-                />
-                <TextInput
-                  value={description}
-                  onChangeText={setDescription}
-                  placeholder="Describe your issue (min 10 chars)"
-                  multiline
-                  style={[styles.input, { minHeight: 84, textAlignVertical: 'top' }]}
-                />
-                <Pressable
-                  onPress={() => void submitTicket()}
-                  disabled={submitting}
-                  style={styles.primaryBtn}
-                >
-                  <Text style={styles.primaryBtnText}>
-                    {submitting ? 'Submitting...' : 'Send Support Request'}
-                  </Text>
-                </Pressable>
-              </View>
-
-              {/* Previous Tickets */}
-              <View style={styles.card}>
-                <Text style={styles.cardTitle}>Your Tickets ({tickets.length})</Text>
-                {tickets.length === 0 ? (
-                  <Text style={styles.muted}>No support tickets yet.</Text>
-                ) : (
-                  tickets.map((tItem) => (
-                    <View key={tItem.id} style={styles.ticketRow}>
-                      <View style={styles.rowBetween}>
-                        <Text style={styles.notifTitle}>{tItem.subject}</Text>
-                        <Text style={styles.statusPill}>
-                          {formatTicketStatusLabel(tItem.status)}
-                        </Text>
-                      </View>
-                      <Text style={styles.notifBody}>{tItem.description}</Text>
-                      {tItem.resolutionNotes ? (
-                        <Text style={styles.reply}>
-                          Reply: {tItem.resolutionNotes}
-                        </Text>
-                      ) : null}
-                    </View>
-                  ))
-                )}
-              </View>
-            </>
-          )}
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -329,6 +395,9 @@ export default function HelpTab() {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#F6F1E7' },
   headerBanner: {
+    marginHorizontal: 16,
+    marginTop: 12,
+    borderRadius: 24,
     backgroundColor: '#0B5D3B',
     paddingHorizontal: 18,
     paddingTop: 14,
@@ -364,7 +433,12 @@ const styles = StyleSheet.create({
   grievanceName: { fontSize: 14, fontWeight: '800', color: '#18221D' },
   grievanceInfo: { fontSize: 12, color: '#2F4538' },
   muted: { fontSize: 12, color: '#5E6B63' },
-  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  rowBetween: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
   notifCard: {
     borderRadius: 14,
     borderWidth: 1,

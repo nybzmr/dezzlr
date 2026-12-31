@@ -62,6 +62,9 @@ interface MobileContextValue {
     dietPreference?: UserDietPreference;
     preferredCity?: string | null;
     preferredLocalityId?: string | null;
+    preferredAddress?: string | null;
+    preferredLat?: number | null;
+    preferredLng?: number | null;
     notificationsEnabled?: boolean;
     noticeVersion?: string;
   }) => Promise<MobileAuthUser | null>;
@@ -146,7 +149,12 @@ export function MobileProvider({ children }: { children: React.ReactNode }) {
     if (user.preferredLocale) {
       setLocaleState(user.preferredLocale);
     }
-    if (user.preferredLocalityId) {
+    if (user.preferredAddress && user.preferredLat != null && user.preferredLng != null) {
+      setLocality({
+        labelEn: user.preferredAddress, labelHi: user.preferredAddress,
+        lat: user.preferredLat, lng: user.preferredLng, city: user.preferredCity ?? 'Lakhimpur',
+      });
+    } else if (user.preferredLocalityId) {
       const preset = LAKHIMPUR_LOCALITIES.find(
         (l) => l.id === user.preferredLocalityId,
       );
@@ -181,6 +189,9 @@ export function MobileProvider({ children }: { children: React.ReactNode }) {
       dietPreference?: UserDietPreference;
       preferredCity?: string | null;
       preferredLocalityId?: string | null;
+      preferredAddress?: string | null;
+      preferredLat?: number | null;
+      preferredLng?: number | null;
       notificationsEnabled?: boolean;
     noticeVersion?: string;
     }): Promise<MobileAuthUser | null> => {
@@ -280,6 +291,7 @@ export function MobileProvider({ children }: { children: React.ReactNode }) {
       void refreshFavorites();
       void refreshUnreadCount();
     } else {
+      if (ready && LAKHIMPUR_LOCALITIES[0]) setLocality(LAKHIMPUR_LOCALITIES[0]);
       setFavorites([]);
       setUnreadNotificationsCount(0);
     }

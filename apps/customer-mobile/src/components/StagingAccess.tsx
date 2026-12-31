@@ -1,6 +1,6 @@
 import { PropsWithChildren, useEffect, useState } from 'react';
 import {
-  ActivityIndicator, DeviceEventEmitter, Pressable, ScrollView, StyleSheet, Text, TextInput,
+  ActivityIndicator, DeviceEventEmitter, Image, Pressable, ScrollView, StyleSheet, Text, TextInput,
 } from 'react-native';
 import { ASSET_BASE_URL, isGatedPreview } from '../lib/api';
 
@@ -60,6 +60,7 @@ function TesterGate({ children }: PropsWithChildren) {
   if (open) return children;
   return (
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.page}>
+      <Image source={require('../../assets/icon.png')} style={{width:64,height:64,borderRadius:24}} />
       <Text style={styles.title}>Dezzlr staging</Text>
       <Text style={styles.copy}>Invited testers only. Use the staging access code here, then sign in with a test account. Never use real payment details.</Text>
       <TextInput
