@@ -53,6 +53,8 @@ The comparison covers the web and native customer routes. An Android 13 ARM64 em
 | Help | No unread filter, bulk read or related-order selection | Inbox first, unread and all views, mark all read, optional order on tickets, previous tickets, FAQs and grievance contact. |
 | You and sign-in | Repeated header and limited saved location | Updated sign-in, saved landmark support and preset reset. Profile, security and deletion remain native tasks. Legal pages use the browser. |
 
+On 1 January a tester reported that Chrome displayed API health JSON after entering the access code during payment. The staging gate now resumes the original hosted checkout. A fresh Chrome session returned to the exact synthetic checkout URL and reached API token validation. All four hosts still challenged unauthenticated requests. The mobile login flow and both catalogs passed a recheck. Retest with a valid test payment on a physical phone before marking checkout complete.
+
 ### Next checks
 
 1. Use disposable data to test sustained mixed traffic, concurrent reservations, simulated checkout, jobs and backup overlap. Keep load off external providers. Verify external alert receipt independently of alarm state.
