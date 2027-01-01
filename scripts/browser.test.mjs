@@ -147,6 +147,8 @@ async function checkout(page, db) {
   await page.getByRole('searchbox').waitFor();
   assert.equal(await page.getByRole('searchbox').inputValue(), 'buns');
   await checkLayout(page, 'store');
+  const badge = page.locator('[data-dietary-type]').first();
+  assert(await badge.evaluate(el => el.clientWidth < 144 && el.scrollWidth <= el.clientWidth));
   await page.locator('a[href^="/listings/"]').first().click();
   await checkLayout(page, 'item');
   console.log('PASS signup, SMS verification, discovery, payment retry and ticket');

@@ -5,6 +5,7 @@ import { DEFAULT_RESERVATION_FEE_CONFIG } from '@dezzlr/shared';
 import Store from '../../apps/customer-mobile/app/stores/[id]';
 import OrderDetail from '../../apps/customer-mobile/app/orders/[id]';
 import Orders from '../../apps/customer-mobile/app/(tabs)/orders';
+import { DietaryBadge } from '../../apps/customer-mobile/src/components/DietaryBadge';
 import Help from '../../apps/customer-mobile/app/(tabs)/help';
 import Tonight from '../../apps/customer-mobile/app/(tabs)/index';
 import Listing from '../../apps/customer-mobile/app/listing/[id]';
@@ -18,7 +19,8 @@ vi.mock('react-native', () => ({
   BackHandler: { addEventListener: () => ({ remove: vi.fn() }) }, Platform: { OS: 'android' },
   Alert, ActivityIndicator: () => <div>Loading</div>,
   StyleSheet: { create: (styles: unknown) => styles }, useWindowDimensions: () => ({ width: 360 }),
-  View: ({ children }: any) => <div>{children}</div>, Text: ({ children }: any) => <span>{children}</span>, Image: () => null, Modal: ({ visible, children }: any) => visible && children,
+  View: ({ children, style, accessibilityLabel }: any) => <div aria-label={accessibilityLabel}
+    style={accessibilityLabel ? Object.assign({}, ...[style].flat()) : undefined}>{children}</div>, Text: ({ children }: any) => <span>{children}</span>, Image: () => null, Modal: ({ visible, children }: any) => visible && children,
   Pressable: ({ children, onPress, disabled }: any) => <button onClick={onPress} disabled={disabled}>{children}</button>,
   ScrollView: ({ children }: any) => children, RefreshControl: () => null, TextInput: ({ onChangeText, value }: any) => <input value={value} onChange={e => onChangeText(e.target.value)} />,
   KeyboardAvoidingView: ({ children }: any) => children,
@@ -244,3 +246,13 @@ it('keeps tickets reachable while paging updates and marking individual alerts r
   fireEvent.click(screen.getAllByText('Mark as read')[0]!);
   expect(mobileFetch).toHaveBeenCalledWith('/notifications/3/read', expect.objectContaining({ method: 'PATCH' }));
 });
+
+it.each([['VEG', 'Veg'], ['EGG', 'Egg'], ['NON_VEG', 'Non-Veg']])(
+  'sizes the %s badge to its content in a vertical item card', (dietaryType, label) => {
+    render(<DietaryBadge dietaryType={dietaryType} compact />);
+    const badge = screen.getByLabelText(label!);
+    expect(badge.style.alignSelf).toBe('flex-start');
+    expect(badge.style.maxWidth).toBe('100%');
+    expect(badge.textContent).toBe(label);
+  },
+);

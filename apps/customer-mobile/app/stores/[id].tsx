@@ -250,7 +250,7 @@ export default function StoreScreen() {
               locale={locale}
               variant="card"
             />
-            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
               <Text style={styles.link}>{formatInr(item.estimatedTotalPayablePaise)}</Text>
               <Text style={{ textDecorationLine: 'line-through', color: '#647069' }}>
                 {formatInr(item.originalPricePaise)}

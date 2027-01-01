@@ -59,7 +59,7 @@ export function DietaryBadge({
           };
 
   return (
-    <View style={[styles.pill, { backgroundColor: meta.bg, borderColor: meta.border }]}>
+    <View accessible accessibilityLabel={meta.label} style={[styles.pill, { backgroundColor: meta.bg, borderColor: meta.border + '40' }]}>
       <View style={[styles.markBox, { borderColor: meta.border }]}>
         {resolved === 'VEG' ? (
           <View style={[styles.dot, { backgroundColor: meta.stroke }]} />
@@ -76,13 +76,15 @@ export function DietaryBadge({
 
 const styles = StyleSheet.create({
   pill: {
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
     borderRadius: 999,
     borderWidth: 1,
     paddingHorizontal: 8,
-    paddingVertical: 3,
+    paddingVertical: 4,
   },
   markBox: {
     width: 13,
@@ -99,6 +101,7 @@ const styles = StyleSheet.create({
     borderRadius: 99,
   },
   label: {
+    flexShrink: 1,
     fontSize: 11,
     fontWeight: '800',
   },
