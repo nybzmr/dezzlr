@@ -152,7 +152,16 @@ if (process.argv.includes('--boot')) {
           assert.equal((await response.json()).status, 'ok');
         });
       `);
-      exec('sh', '-ec', 'echo private > "$PRIVATE_UPLOAD_DIR/probe"; echo public > "$PRIVATE_UPLOAD_DIR/../public-media/probe"');
+      exec('sh', '-ec', 'umask 077; echo private > "$PRIVATE_UPLOAD_DIR/probe"; echo public > "$PRIVATE_UPLOAD_DIR/../public-media/probe"');
+      const checkUploads = () => exec('sh', '-ec', `
+        cd /var/dezzlr
+        for dir in private-uploads public-media; do
+          test -w "$dir" && test -r "$dir/probe" && test -w "$dir/probe" || exit 1
+          test "$(stat -c %a "$dir/probe")" = 600
+          sha256sum "$dir/probe"
+        done
+      `);
+      const uploadHashes = checkUploads();
       compose('up', '--wait', '--wait-timeout', '90', '--force-recreate', '--no-deps', 'api');
       assert.equal(exec('sh', '-ec', 'cat "$PRIVATE_UPLOAD_DIR/probe" "$PRIVATE_UPLOAD_DIR/../public-media/probe"'), 'private\npublic\n');
       exec('node', '-e', `fetch("http://localhost:3001/ready", {
@@ -207,6 +216,26 @@ if (process.argv.includes('--boot')) {
           COMPOSE_FILE: 'docker-compose.yml:deploy/test-compose.yml' }, encoding: 'utf8',
       });
       assert.equal(probe.status, 0, probe.stdout + probe.stderr);
+      const sql = command => compose('exec', '-T', 'mysql', 'sh', '-ec',
+        'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" "$MYSQL_DATABASE" -Nse "$1"', 'sh', command);
+      // Only the fixture's ciphertext enters the backup. Exercise the API's
+      // payout codec against the restored row with the independently supplied key.
+      sql('CREATE TABLE payout_probe (id INT PRIMARY KEY, payload VARBINARY(512) NOT NULL)');
+      const payoutProbe = mode => exec('node', '-e', `
+        const { DatabaseService } = require('./apps/api/dist/database/database.service.js');
+        const { encryptField, decryptField } = require('./apps/api/dist/common/crypto.js');
+        const db = new DatabaseService();
+        const sample = 'synthetic-payout-test';
+        const key = process.env.PAYOUT_DATA_KEY;
+        (async () => {
+          if (process.argv[1] === 'seed') {
+            await db.execute('INSERT INTO payout_probe VALUES (1, ?)', [encryptField(sample, key)]);
+          }
+          const [row] = await db.query('SELECT payload FROM payout_probe WHERE id = 1');
+          if (decryptField(row.payload, key) !== sample) process.exitCode = 1;
+        })().catch(() => { process.exitCode = 1; }).finally(() => db.onModuleDestroy());
+      `, mode);
+      payoutProbe('seed');
       recovery('init');
       recovery('maintenance');
       assert.equal(compose('ps', '--status', 'running', '-q', 'api').trim(), '');
@@ -218,8 +247,6 @@ if (process.argv.includes('--boot')) {
       recovery('hourly');
       assert.equal(compose('ps', '-q', 'api'), apiId);
       assert.equal(exec('cat', '/proc/1/stat').split(' ')[21], started);
-      const sql = command => compose('exec', '-T', 'mysql', 'sh', '-ec',
-        'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" "$MYSQL_DATABASE" -Nse "$1"', 'sh', command);
       // Run the actual monitor query on MySQL, including a retryable signed
       // decline, a failed signature and a replay. Only one should count.
       sql(`INSERT INTO payment_webhook_events
@@ -264,6 +291,8 @@ if (process.argv.includes('--boot')) {
         console.log('Replayed post-dump row 42 from encrypted binary log');
       }
       compose('up', '--wait', 'api');
+      payoutProbe('verify');
+      assert.equal(checkUploads(), uploadHashes);
       assert.equal(exec('sh', '-ec', 'cat "$PRIVATE_UPLOAD_DIR/probe" "$PRIVATE_UPLOAD_DIR/../public-media/probe"'), 'private\npublic\n');
       assert.equal(compose('exec', '-T', 'mysql', 'sh', '-ec',
         'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" "$MYSQL_DATABASE" -Nse "SELECT COUNT(*) FROM users"').trim(), '2');

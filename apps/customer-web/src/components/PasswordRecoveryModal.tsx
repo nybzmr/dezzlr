@@ -175,6 +175,7 @@ function PasswordStrengthMeter({ password }: { password: string }) {
 
 export function PasswordRecoveryModal({
   initialEmail,
+  smsOtpEnabled = true,
   emailOtpEnabled = false,
   locale,
   googleAuth,
@@ -182,13 +183,14 @@ export function PasswordRecoveryModal({
   onRecovered,
 }: {
   initialEmail?: string;
+  smsOtpEnabled?: boolean;
   emailOtpEnabled?: boolean;
   locale: SupportedLocale;
   googleAuth?: PublicConfigResponse['googleAuth'];
   onClose: () => void;
   onRecovered: (recoveredEmail: string) => void;
 }) {
-  const [tab, setTab] = useState<RecoveryTab>('SMS');
+  const [tab, setTab] = useState<RecoveryTab>(smsOtpEnabled ? 'SMS' : emailOtpEnabled ? 'EMAIL' : 'GOOGLE');
   const [identifier, setIdentifier] = useState('');
   const [otpSent, setOtpSent] = useState(false);
   const [otp, setOtp] = useState('');
@@ -223,6 +225,10 @@ export function PasswordRecoveryModal({
       { width: 320, text: 'continue_with' },
     );
   }, [tab, resetSession, googleEnabled, googleAuth?.mode, googleAuth?.clientId]);
+
+  useEffect(() => {
+    if (!smsOtpEnabled && tab === 'SMS') setTab(emailOtpEnabled ? 'EMAIL' : 'GOOGLE');
+  }, [smsOtpEnabled, emailOtpEnabled, tab]);
 
   const switchTab = (next: RecoveryTab) => {
     setTab(next);
@@ -342,7 +348,7 @@ export function PasswordRecoveryModal({
               {t(locale, 'forgotPasswordTitle')}
             </h1>
             <p className="mt-0.5 text-xs text-[#5E6B63]">
-              {t(locale, 'forgotPasswordSubtitle')}
+              {(smsOtpEnabled || emailOtpEnabled || googleEnabled) && t(locale, 'forgotPasswordSubtitle')}
             </p>
           </div>
           <button
@@ -367,7 +373,10 @@ export function PasswordRecoveryModal({
           </div>
         )}
 
-        {resetSession ? (
+        {!smsOtpEnabled && !emailOtpEnabled && !googleEnabled ? (
+          <p className="text-sm text-stone-700">{locale === 'hi' ? 'पासवर्ड रीसेट यहाँ उपलब्ध नहीं है। अपने परीक्षण खाते के लिए आमंत्रित करने वाले से मदद लें।'
+            : 'Password reset is unavailable here. For help with your test account, contact the person who invited you.'}</p>
+        ) : resetSession ? (
           <form onSubmit={(e) => void handleResetPassword(e)} className="space-y-3">
             <div className="flex items-center gap-2 rounded-2xl bg-[#EFF7F1] px-3 py-2.5 text-xs font-bold text-[#0B5D3B]">
               <CheckCircle2 className="h-4 w-4 shrink-0" />
@@ -429,7 +438,7 @@ export function PasswordRecoveryModal({
                   <Mail className="h-3.5 w-3.5" /> Email OTP
                 </button>
               )}
-              <button
+              {smsOtpEnabled && (<button
                 type="button"
                 onClick={() => switchTab('SMS')}
                 className={`flex items-center justify-center gap-1 rounded-xl py-2 transition ${
@@ -437,7 +446,7 @@ export function PasswordRecoveryModal({
                 }`}
               >
                 <Phone className="h-3.5 w-3.5" /> Phone OTP
-              </button>
+              </button>)}
               {googleEnabled && (
                 <button
                   type="button"
@@ -546,6 +555,7 @@ export function PasswordRecoveryModal({
 
 export function PasswordSecurityModal({
   userEmail,
+  smsOtpEnabled = true,
   emailOtpEnabled = false,
   emailVerified,
   phoneVerified,
@@ -559,6 +569,7 @@ export function PasswordSecurityModal({
   onChanged,
 }: {
   userEmail: string;
+  smsOtpEnabled?: boolean;
   emailOtpEnabled?: boolean;
   emailVerified: boolean;
   phoneVerified: boolean;
@@ -762,7 +773,7 @@ export function PasswordSecurityModal({
             >
               <Mail className="h-3.5 w-3.5" /> Email OTP
             </button>)}
-            <button
+            {smsOtpEnabled && (<button
               type="button"
               onClick={() => switchTab('SMS_OTP')}
               className={`flex items-center justify-center gap-1 rounded-xl py-2 transition ${
@@ -770,7 +781,7 @@ export function PasswordSecurityModal({
               }`}
             >
               <Phone className="h-3.5 w-3.5" /> Phone OTP
-            </button>
+            </button>)}
           </div>
         )}
 

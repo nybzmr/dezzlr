@@ -46,6 +46,27 @@ async function signIn(page, user, password) {
   await submit(page, null, '/auth/login', 200);
 }
 
+async function checkLayout(page, label) {
+  await page.locator('main').first().waitFor();
+  await page.waitForLoadState('networkidle');
+  for (const width of [360, 1280]) {
+    await page.setViewportSize({ width, height: 840 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    assert(overflow < 2, label + ' overflows by ' + overflow + ' at ' + width);
+  }
+}
+
+async function checkRoutes(page, portal, paths) {
+  for (const path of paths) {
+    await page.goto(origin(portal) + path);
+    await checkLayout(page, portal + path);
+    assert.equal(new URL(page.url()).pathname, path);
+  }
+  await page.setViewportSize({ width: 360, height: 840 });
+  console.log('PASS narrow and desktop layouts for ' + portal);
+}
+
 async function recoverAndRelist(page) {
   await button(page, /Forgot password/i).click();
   await page.locator('input[type=tel]').fill('+919800000010');
@@ -68,6 +89,8 @@ async function recoverAndRelist(page) {
   const published = await submit(page, /Publish New Slot/, '/republish');
   assert.equal(published.request().postDataJSON().discountedPricePaise, 4575);
   await page.waitForURL('**/listings');
+  await checkRoutes(page, 'merchant', ['/', '/listings', '/listings/new', '/scan', '/no-shows', '/payouts',
+    '/store/profile', '/store/kyc', '/store/staff', '/security']);
   console.log('PASS merchant SMS reset, login and relist');
 }
 
@@ -113,6 +136,21 @@ async function checkout(page, db) {
   assert(paid.pickupCode);
   assert.equal(paid.totalPayablePaise, order.totalPayablePaise);
   await page.getByText(paid.pickupCode, { exact: true }).first().waitFor();
+  await checkRoutes(page, 'customer-web', ['/', '/orders', '/impact', '/help', '/account', '/account/profile',
+    '/account/location', '/account/security', '/account/delete', '/legal/privacy', '/legal/terms', '/legal/refunds']);
+  await page.goto(origin('customer-web') + '/account');
+  await page.getByText(/1 paid order · 0 collected/).waitFor();
+  await page.goto(origin('customer-web'));
+  await page.getByPlaceholder(/Search bakeries/).fill('buns');
+  await page.locator('article a[href^="/listings/"]').first().waitFor();
+  await page.locator('article a[href*="q=buns"]').first().click();
+  await page.getByRole('searchbox').waitFor();
+  assert.equal(await page.getByRole('searchbox').inputValue(), 'buns');
+  await checkLayout(page, 'store');
+  const badge = page.locator('[data-dietary-type]').first();
+  assert(await badge.evaluate(el => el.clientWidth < 144 && el.scrollWidth <= el.clientWidth));
+  await page.locator('a[href^="/listings/"]').first().click();
+  await checkLayout(page, 'item');
   console.log('PASS signup, SMS verification, discovery, payment retry and ticket');
   return paid;
 }
@@ -137,6 +175,22 @@ async function refund(customer, admin, order) {
   await customer.locator('textarea').fill('Test order missing buns from pickup.');
   await submit(customer, /Submit Report/, '/dispute');
   await signIn(admin, 'admin');
+  const jobs = /\/api\/v1\/admin\/jobs$/;
+  await admin.locator('nav').getByText('Operations Dashboard').first().waitFor();
+  await admin.waitForLoadState('networkidle');
+  await admin.route(jobs, route => route.fulfill({ status: 503, json: { message: 'Test outage' } }));
+  await admin.locator('nav').getByText('Background Jobs').first().click();
+  await admin.getByText('This section could not be loaded.').waitFor();
+  await admin.unroute(jobs);
+  await button(admin, /^Retry$/).click();
+  await admin.getByText('This section could not be loaded.').waitFor({state:'hidden'});
+  for (const tab of ['Operations Dashboard', 'Orders & Refunds', 'Payouts', 'Settlements & Finance',
+    'Merchants & KYC', 'Profile Requests', 'Listings Moderation', 'Users', 'Food Safety', 'Support Desk',
+    'Background Jobs', 'Audit Logs', 'Settings']) {
+    await admin.locator('nav').getByText(tab, {exact:true}).first().click();
+    await checkLayout(admin, tab);
+  }
+  console.log('PASS narrow and desktop admin sections and error recovery');
   const queue = /\/api\/v1\/admin\/disputes(\?.*)?$/;
   await admin.route(queue, route => route.fulfill({ status: 503, json: { message: 'Test outage' } }));
   await button(admin, /Disputes/).click();

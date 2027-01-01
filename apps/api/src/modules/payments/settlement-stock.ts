@@ -1,3 +1,4 @@
+import { canConfirm } from '@dezzlr/shared';
 import { insertId } from '../../database/identifiers';
 import type { SettlementInput } from './settlement';
 import { PoolConnection, RowDataPacket } from 'mysql2/promise';
@@ -36,14 +37,14 @@ export async function ensureSettlementStock(
       listingMap.set(String(r.id), r);
     }
     const nowMs = Date.now();
-    if (!(new Date(order.pickup_slot_end).getTime() > nowMs)) canReclaim = false;
+    if (!canConfirm(new Date(order.pickup_slot_end).getTime(), nowMs)) canReclaim = false;
     for (const item of orderItems) {
       const listing = listingMap.get(String(item.listing_id));
       if (
         !listing ||
         listing.archived_at || listing.safety_blocked_at ||
         (listing.status !== 'ACTIVE' && listing.status !== 'SOLD_OUT') ||
-        new Date(listing.pickup_end).getTime() <= nowMs ||
+        !canConfirm(new Date(listing.pickup_end).getTime(), nowMs) ||
         new Date(listing.best_before).getTime() <= nowMs ||
         Number(held ? listing.reserved_qty : listing.available_qty) < Number(item.quantity)
       ) {

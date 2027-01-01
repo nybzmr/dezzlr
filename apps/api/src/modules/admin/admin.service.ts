@@ -149,7 +149,6 @@ export class AdminService {
         active: Number(listingStats[0]?.active_listings ?? 0),
         rescuedUnits,
         estimatedFoodSavedKg: Number((rescuedUnits * 0.65).toFixed(1)),
-        estimatedCo2AvoidedKg: Number((rescuedUnits * 1.6).toFixed(1)),
       },
       dezzlrRevenue: {
         reservationFeeRevenuePaise: Number(orderStats[0]?.reservation_fee_revenue_paise ?? 0),

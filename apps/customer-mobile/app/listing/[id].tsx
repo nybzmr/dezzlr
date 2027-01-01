@@ -1,7 +1,10 @@
+import { bookingNote } from '@dezzlr/shared';
+import { useBookingWindow } from '../../src/lib/useBookingWindow';
+import { useBasket } from '../../src/context/Basket';
+import { Reviews } from '../../src/components/Reviews';
 import { useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Linking,
   Pressable,
   ScrollView,
@@ -12,7 +15,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import {
   calculateOrderTotals,
@@ -26,31 +29,27 @@ import {
 import { ShopImage } from '../../src/components/ShopImage';
 import { PricingBreakdownCard } from '../../src/components/PricingBreakdownCard';
 import { DietaryBadge } from '../../src/components/DietaryBadge';
-import { PhoneVerificationGate } from '../../src/components/PhoneVerificationGate';
 import { PickupSlotBanner } from '../../src/components/PickupSlotBanner';
 import { PolicyNotice } from '../../src/components/PolicyNotice';
 import { useMobile } from '../../src/context/MobileContext';
 import { t } from '../../src/i18n/translations';
-import { MobileApiError, mobileFetch } from '../../src/lib/api';
+import { mobileFetch } from '../../src/lib/api';
 
 export default function ListingDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const {
-    session,
-    locale,
-    locality,
-    publicConfig,
-    isFavorited,
-    toggleFavorite,
-    refreshProfile,
-  } = useMobile();
+  const { session, locale, locality, publicConfig, isFavorited, toggleFavorite } = useMobile();
   const { width } = useWindowDimensions();
   const maxWidth = Math.min(width, 760);
 
   const [qty, setQty] = useState(1);
-  const [phoneGateOpen, setPhoneGateOpen] = useState(false);
+  const { add, lines } = useBasket();
+  const [details, setDetails] = useState(false);
 
-  const { data: item, isLoading, refetch } = useQuery({
+  const {
+    data: item,
+    isLoading,
+    refetch,
+  } = useQuery({
     queryKey: ['listing-detail', id, locality.lat, locality.lng],
     queryFn: () =>
       mobileFetch<ProductDetailPayload>(
@@ -60,40 +59,25 @@ export default function ListingDetailScreen() {
     enabled: Boolean(id),
   });
 
-  const reserveMutation = useMutation({
-    mutationFn: () =>
-      mobileFetch<{ id: string }>('/reservations', {
-        method: 'POST',
-        body: JSON.stringify({
-          locationId: item!.locationId,
-          items: [{ listingId: item!.id, quantity: qty }],
-        }),
-      }),
-    onSuccess: (created) => {
-      router.replace(`/orders/${created.id}`);
-    },
-    onError: (err) => {
-      if (err instanceof MobileApiError && err.code === 'PHONE_NOT_VERIFIED') {
-        setPhoneGateOpen(true);
-        return;
-      }
-      void refetch();
-      Alert.alert(
-        locale === 'hi' ? 'आरक्षण नहीं हो पाया' : 'Cannot reserve',
-        err instanceof MobileApiError ? err.message : 'Unable to lock reservation hold.',
-      );
-    },
-  });
-
+  const end = Date.parse(item?.pickupEnd ?? '');
+  const bookingOpen = useBookingWindow(end);
   const hi = locale === 'hi';
   if (!item) {
     return (
       <SafeAreaView style={styles.safe}>
         <Stack.Screen options={{ title: hi ? 'आइटम' : 'Listing' }} />
-        {isLoading ? <ActivityIndicator color="#0B5D3B" style={{ marginTop: 40 }} /> : (
+        {isLoading ? (
+          <ActivityIndicator color="#0B5D3B" style={{ marginTop: 40 }} />
+        ) : (
           <View style={styles.card}>
-            <Text>{hi ? 'आइटम नहीं मिला या कनेक्शन टूट गया।' : 'Item unavailable or connection lost.'}</Text>
-            <Pressable accessibilityRole="button" onPress={() => void refetch()} style={styles.ctaBtn}>
+            <Text>
+              {hi ? 'आइटम नहीं मिला या कनेक्शन टूट गया।' : 'Item unavailable or connection lost.'}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void refetch()}
+              style={styles.ctaBtn}
+            >
               <Text style={styles.ctaBtnText}>{t(locale, 'retry')}</Text>
             </Pressable>
             <Pressable onPress={() => router.replace('/(tabs)')}>
@@ -108,30 +92,14 @@ export default function ListingDetailScreen() {
   const feeRule = item.feeRule;
   const foodSubtotalPaise = item.discountedPricePaise * qty;
   const totals = calculateOrderTotals(foodSubtotalPaise, feeRule);
-  const available = item.status === 'ACTIVE' && item.availableQty > 0 &&
-    Date.parse(item.pickupEnd) > Date.now() && Date.parse(item.bestBefore) > Date.now();
+  const soldOut = item.availableQty <= 0;
+  const inStock = !soldOut && item.status === 'ACTIVE' && Date.parse(item.bestBefore) > Date.now();
+  const available = inStock && bookingOpen;
+  const unavailableLabel = soldOut
+    ? (hi ? 'बिक गया' : 'Sold out')
+    : (hi ? 'अभी उपलब्ध नहीं' : 'Unavailable');
   const maxSelectable = Math.max(1, Math.min(item.maxPerOrder, item.availableQty));
   const bellActive = isFavorited(item.locationId);
-
-  if (phoneGateOpen) {
-    return (
-      <SafeAreaView style={styles.safe} edges={['bottom']}>
-        <Stack.Screen options={{ title: hi ? 'मोबाइल सत्यापन' : 'Verify mobile' }} />
-        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16 }}>
-          <PhoneVerificationGate
-            initialPhone={session?.user.phone}
-            locale={locale}
-            onCancel={() => setPhoneGateOpen(false)}
-            onVerified={async () => {
-              await refreshProfile();
-              setPhoneGateOpen(false);
-              reserveMutation.mutate();
-            }}
-          />
-        </ScrollView>
-      </SafeAreaView>
-    );
-  }
 
   const openDirections = () => {
     const url = `https://www.google.com/maps/search/?api=1&query=${item.location.lat},${item.location.lng}`;
@@ -143,8 +111,6 @@ export default function ListingDetailScreen() {
       <Stack.Screen
         options={{
           title: item.merchant.businessName,
-          headerStyle: { backgroundColor: '#F6F1E7' },
-          headerTintColor: '#18221D',
           headerRight: () => (
             <Pressable
               onPress={() => {
@@ -159,7 +125,7 @@ export default function ListingDetailScreen() {
               <Ionicons
                 name={bellActive ? 'notifications' : 'notifications-outline'}
                 size={22}
-                color="#0B5D3B"
+                color={bellActive ? '#F3C64F' : '#FFFFFF'}
               />
             </Pressable>
           ),
@@ -170,7 +136,7 @@ export default function ListingDetailScreen() {
         contentContainerStyle={{
           padding: 16,
           gap: 14,
-          paddingBottom: 110,
+          paddingBottom: 18,
           maxWidth,
           width: '100%',
           alignSelf: 'center',
@@ -181,7 +147,12 @@ export default function ListingDetailScreen() {
         {/* Store Header + Dietary Identity */}
         <View style={styles.card}>
           <View style={styles.topMetaRow}>
-            <Text style={styles.storeName}>{item.merchant.businessName}</Text>
+            <Pressable
+              style={{ flex: 1 }}
+              onPress={() => router.navigate(`/stores/${item.locationId}`)}
+            >
+              <Text style={styles.storeName}>{item.merchant.businessName} →</Text>
+            </Pressable>
             <DietaryBadge
               dietaryType={item.dietaryType}
               allergens={item.allergens}
@@ -193,9 +164,7 @@ export default function ListingDetailScreen() {
             {item.location.name} · {item.location.neighborhood}, {item.location.city}
           </Text>
           {item.merchant.fssaiLicenseNo ? (
-            <Text style={styles.fssaiText}>
-              FSSAI Lic. No. {item.merchant.fssaiLicenseNo}
-            </Text>
+            <Text style={styles.fssaiText}>FSSAI Lic. No. {item.merchant.fssaiLicenseNo}</Text>
           ) : null}
         </View>
 
@@ -220,8 +189,7 @@ export default function ListingDetailScreen() {
             )}
             <Text style={styles.bigPrice}>
               {formatInr(
-                calculateOrderTotals(item.discountedPricePaise, feeRule)
-                  .totalPayablePaise,
+                calculateOrderTotals(item.discountedPricePaise, feeRule).totalPayablePaise,
               )}
             </Text>
             <Text style={styles.oldPrice}>
@@ -237,6 +205,8 @@ export default function ListingDetailScreen() {
           locale={locale}
           variant="detail"
         />
+
+        {inStock && <Text style={styles.bodyText}>{bookingNote(end, locale)}</Text>}
 
         {/* Location & Directions */}
         <View style={styles.cardRow}>
@@ -254,28 +224,40 @@ export default function ListingDetailScreen() {
           <Text style={styles.sectionLabel}>{t(locale, 'whatYouGetLabel')}</Text>
           <Text style={styles.bodyText}>{item.description}</Text>
 
-          <View style={styles.metaGrid}>
-            <Text style={styles.metaLine}>
-              <Text style={styles.metaStrong}>Allergens: </Text>
-              {item.allergens.length > 0
-                ? item.allergens.map((a) => formatAllergenLabel(a)).join(', ')
-                : 'None'}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: details }}
+            onPress={() => setDetails(!details)}
+          >
+            <Text style={styles.storeName}>
+              {hi ? 'सुरक्षा, सामग्री और निर्देश' : 'Food safety, allergens & instructions'}{' '}
+              {details ? '−' : '+'}
             </Text>
-            <Text style={styles.metaLine}>
-              <Text style={styles.metaStrong}>Prepared: </Text>
-              {formatIstDateTime(item.preparedAt)} ·{' '}
-              <Text style={styles.metaStrong}>Best before: </Text>
-              {formatIstDateTime(item.bestBefore)}
-            </Text>
-            <Text style={styles.metaLine}>
-              <Text style={styles.metaStrong}>Storage: </Text>
-              {item.storageInstructions}
-            </Text>
-            <Text style={styles.metaLine}>
-              <Text style={styles.metaStrong}>{t(locale, 'collectionInstructions')}: </Text>
-              {item.collectionInstructions}
-            </Text>
-          </View>
+          </Pressable>
+          {details && (
+            <View style={styles.metaGrid}>
+              <Text style={styles.metaLine}>
+                <Text style={styles.metaStrong}>Allergens: </Text>
+                {item.allergens.length > 0
+                  ? item.allergens.map((a) => formatAllergenLabel(a)).join(', ')
+                  : 'None'}
+              </Text>
+              <Text style={styles.metaLine}>
+                <Text style={styles.metaStrong}>Prepared: </Text>
+                {formatIstDateTime(item.preparedAt)} ·{' '}
+                <Text style={styles.metaStrong}>Best before: </Text>
+                {formatIstDateTime(item.bestBefore)}
+              </Text>
+              <Text style={styles.metaLine}>
+                <Text style={styles.metaStrong}>Storage: </Text>
+                {item.storageInstructions}
+              </Text>
+              <Text style={styles.metaLine}>
+                <Text style={styles.metaStrong}>{t(locale, 'collectionInstructions')}: </Text>
+                {item.collectionInstructions}
+              </Text>
+            </View>
+          )}
         </View>
 
         {/* Quantity + Pricing */}
@@ -285,8 +267,8 @@ export default function ListingDetailScreen() {
             <View style={styles.stepper}>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={hi ? "मात्रा घटाएँ" : "Decrease quantity"}
-                disabled={reserveMutation.isPending || qty <= 1}
+                accessibilityLabel={hi ? 'मात्रा घटाएँ' : 'Decrease quantity'}
+                disabled={!available || qty <= 1}
                 onPress={() => setQty((q) => Math.max(1, q - 1))}
                 style={styles.stepBtn}
               >
@@ -295,8 +277,8 @@ export default function ListingDetailScreen() {
               <Text style={styles.qtyVal}>{qty}</Text>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={hi ? "मात्रा बढ़ाएँ" : "Increase quantity"}
-                disabled={reserveMutation.isPending || qty >= maxSelectable}
+                accessibilityLabel={hi ? 'मात्रा बढ़ाएँ' : 'Increase quantity'}
+                disabled={!available || qty >= maxSelectable}
                 onPress={() => setQty((q) => Math.min(maxSelectable, q + 1))}
                 style={styles.stepBtn}
               >
@@ -310,35 +292,37 @@ export default function ListingDetailScreen() {
 
           <PolicyNotice locale={locale} publicConfig={publicConfig} />
         </View>
+        <Reviews items={item.reviews} />
       </ScrollView>
-
-      {/* Sticky Bottom Book & Pay Bar */}
       <View style={styles.stickyBar}>
         <View style={{ maxWidth, width: '100%', alignSelf: 'center' }}>
+          {lines.length > 0 && (
+            <Pressable onPress={() => router.push('/checkout')}>
+              <Text style={[styles.storeName, { textAlign: 'center', paddingBottom: 10 }]}>
+                {hi ? 'टोकरी देखें' : 'View basket'} →
+              </Text>
+            </Pressable>
+          )}
           <Pressable
-            onPress={() => {
-              if (!session) {
-                router.push('/(tabs)/account');
-                return;
-              }
-              reserveMutation.mutate();
-            }}
-            disabled={reserveMutation.isPending || !available || qty > maxSelectable}
-            style={styles.ctaBtn}
+            accessibilityRole="button"
+            onPress={() => add(item, qty)}
+            disabled={!available || qty > maxSelectable}
+            style={[styles.ctaBtn, (!available || qty > maxSelectable) && { opacity: 0.55 }]}
           >
             <Text style={styles.ctaBtnText}>
-              {!available ? (hi ? 'अभी उपलब्ध नहीं है' : 'Currently unavailable')
-                : qty > maxSelectable ? (hi ? 'मात्रा कम करें' : 'Reduce quantity')
-                : reserveMutation.isPending
-                ? t(locale, 'lockingInventory')
-                : session
-                  ? `${t(locale, 'reserveNow')} · ${formatInr(totals.totalPayablePaise)}`
-                  : hi ? 'आरक्षण के लिए साइन इन करें' : 'Sign In to Reserve'}
+              {!available
+                ? unavailableLabel
+                : qty > maxSelectable
+                  ? hi
+                    ? 'मात्रा घटाएँ'
+                    : 'Reduce quantity'
+                  : (hi ? 'टोकरी में जोड़ें' : 'Add to basket') +
+                    ' · ' +
+                    formatInr(totals.totalPayablePaise)}
             </Text>
           </Pressable>
         </View>
       </View>
-
     </SafeAreaView>
   );
 }
@@ -365,7 +349,12 @@ const styles = StyleSheet.create({
     borderColor: '#E6DFD1',
     padding: 16,
   },
-  topMetaRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  topMetaRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
   storeName: { fontSize: 18, fontWeight: '900', color: '#18221D', flex: 1 },
   addressLine: { fontSize: 12, fontWeight: '600', color: '#5E6B63' },
   fssaiText: { fontSize: 11, color: '#6E7A72' },
@@ -381,7 +370,12 @@ const styles = StyleSheet.create({
   highlightType: { fontSize: 11, fontWeight: '800', color: '#A7F3D0', textTransform: 'uppercase' },
   highlightTitle: { fontSize: 18, fontWeight: '900', color: '#FFFFFF', marginTop: 2 },
   highlightSub: { fontSize: 12, color: '#D1FAE5', marginTop: 2 },
-  leftPill: { backgroundColor: '#F6F1E7', borderRadius: 999, paddingHorizontal: 9, paddingVertical: 3 },
+  leftPill: {
+    backgroundColor: '#F6F1E7',
+    borderRadius: 999,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+  },
   leftPillText: { fontSize: 11, fontWeight: '900', color: '#0B5D3B' },
   bigPrice: { fontSize: 22, fontWeight: '900', color: '#F3C64F' },
   oldPrice: { fontSize: 11, color: '#A7F3D0', textDecorationLine: 'line-through' },
@@ -411,10 +405,6 @@ const styles = StyleSheet.create({
   stepBtnText: { fontSize: 18, fontWeight: '900', color: '#0B5D3B' },
   qtyVal: { fontSize: 16, fontWeight: '900', color: '#18221D' },
   stickyBar: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
     backgroundColor: '#FFFFFF',
     borderTopWidth: 1,
     borderTopColor: '#E6DFD1',

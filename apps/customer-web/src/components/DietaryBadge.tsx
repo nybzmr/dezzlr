@@ -63,10 +63,10 @@ export function DietaryBadge({
     <span
       data-dietary-type={resolved}
       title={meta.title}
-      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-bold ${meta.pillClass}`}
+      className={`inline-flex w-fit max-w-full items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-bold ${meta.pillClass}`}
     >
       <span
-        className={`flex h-3.5 w-3.5 items-center justify-center rounded-[3px] border-[1.5px] bg-white ${meta.borderColor}`}
+        className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] border-[1.5px] bg-white ${meta.borderColor}`}
         aria-hidden="true"
       >
         {meta.shape === 'dot' ? (

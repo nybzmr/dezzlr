@@ -17,10 +17,9 @@ All currency amounts use **integer paise**. The [API modules](../apps/api/src/mo
 | `POST /auth/google` | Public | Verify Google OIDC ID token via JWKS (or `dev-google:` tokens in non-production simulated mode) and sign in or provision a `CUSTOMER` account |
 | `POST /auth/refresh` | Public | Rotate refresh token from surface cookie (`dezzlr_refresh_customer\|merchant\|admin`) or request body |
 | `POST /auth/logout` | Public | Revoke the active refresh token and clear the surface cookie |
-| `GET /auth/me` | Any auth | Current user profile (`dietPreference`, `preferredCity`, `preferredLocalityId`, `notificationsEnabled`, `referralCode`, `hasRedeemedReferral`, `referralCount`, and order `stats`) |
+| `GET /auth/me` | Any auth | Current user profile (`dietPreference`, `preferredCity`, `preferredLocalityId`, `notificationsEnabled`, and order `stats`. `paidOrders` counts PAID including pending pickup, `collectedOrders` counts collected pickups, and `totalOrders` includes holds) |
 | `PATCH /auth/me` | Any auth | Update `fullName`, `email`, `preferredLocale`, `dietPreference` (`ALL\|VEG\|EGG\|NON_VEG`), `preferredCity`, `preferredLocalityId`, and `notificationsEnabled` |
 | `PATCH /auth/preferences` | Any auth | Update `preferredLocale` |
-| `POST /auth/referral/redeem` | `CUSTOMER` | Redeem an invite code prior to placing an active or paid order |
 | `POST /auth/phone/request-otp` | Any auth | Issue a 6-digit phone verification OTP (`console` in dev/test; MSG91 in production) |
 | `POST /auth/phone/verify-otp` | Any auth | Verify phone OTP and set `verified_phone` and `phone_verified_at` |
 | `DELETE /auth/me` | `CUSTOMER` | Remove profile contacts and revoke access. [Linked records remain](#pilot-controls) (returns `409` while active holds, confirmed pickups, or open disputes exist) |
@@ -31,7 +30,7 @@ All currency amounts use **integer paise**. The [API modules](../apps/api/src/mo
 
 | Method & Path | Auth | Purpose |
 | --- | --- | --- |
-| `GET /discovery/stores` · `GET /discovery/stores/:locationId` | Public | Nearby shops and a selected location’s catalogue |
+| `GET /discovery/stores` · `GET /discovery/stores/:locationId` | Public | Nearby shops and a selected location’s catalogue. With `q` (up to 100 characters), each shop includes up to three `matchingItems` with listing ID, title and fee-inclusive total in paise. A shop-only match leaves this list empty. |
 | `GET /discovery/listings` | Public | Nearby `ACTIVE` itemized listings filtered by `lat`, `lng`, `radiusKm`, `category`, `q`, `dietaryType` (`VEG\|EGG\|NON_VEG`), and `dietPreference` (`ALL\|VEG\|EGG\|NON_VEG`) |
 | `GET /discovery/listings/:id` | Public | Listing detail including store FSSAI metadata, coordinates, food safety/allergens, `dietaryType`, `listingType`, `portionLabel`, pickup window, and estimated prepay totals |
 | `GET /favorites` | `CUSTOMER` | Followed store locations with active listing counts |
@@ -46,7 +45,7 @@ All currency amounts use **integer paise**. The [API modules](../apps/api/src/mo
 | --- | --- | --- |
 | `POST /reservations` | `CUSTOMER` | Lock the customer, check phone eligibility, lock listings in ID order, compute integer prepay breakdown, and create order (`FEE_PENDING`) |
 | `GET /orders/my` | `CUSTOMER` | Customer orders with pickup window bounds, itemized details (`dietaryType`, `listingType`, `portionLabel`), missed-pickup time and settlement, dispute state, `pickupCode`, and `qrToken` |
-| `GET /orders/impact` | `CUSTOMER` | Personal and community rescued order/savings metrics (`totalMoneySavedPaise`, `estimatedFoodSavedKg`, `estimatedCo2AvoidedKg`, `recentRescues`) |
+| `GET /orders/impact` | `CUSTOMER` | Personal and community rescued order/savings metrics (`totalMoneySavedPaise`, `estimatedFoodSavedKg`, `recentRescues`) |
 | `GET /orders/:id` | `CUSTOMER` | Full order detail with pickup instructions and store coordinates |
 | `POST /orders/:id/cancel` | `CUSTOMER` | Release an unpaid hold. Paid orders return 409. |
 | `POST /orders/:orderId/payment/initiate` | `CUSTOMER` | Create or reuse a `payment_attempts` row and return Razorpay order payload or hosted mobile checkout URL |
@@ -99,6 +98,9 @@ All currency amounts use **integer paise**. The [API modules](../apps/api/src/mo
 Batch CSV export and mark-paid return HTTP 409 with `PAYOUT_LEDGER_MISMATCH` if transfer totals or counts disagree with the underlying payables. Repeating a completed payment with the same reference preserves the recorded payment time.
 
 ## Payment and dispute policy
+
+- The earliest pickup end in the basket controls all deadlines. New reservations close 10 minutes before that end (`409 BOOKING_CLOSED`). The payment deadline is the earlier of hold expiry and five minutes before pickup ends. The server checks the pickup buffer before initiating payment, before capture and under the order and stock locks after capture. An expired hold can still recover stock for a delayed confirmation only while more than five minutes remain.
+- A late authorization is left uncaptured. The customer's order reports `authorizationNotCaptured` when recorded. A subsequent capture supersedes this notice and queues a full refund including fees. Replays do not issue another ticket or refund. A separate captured payment uses duplicate-payment recovery. A QR cannot be used after pickup ends. Ordinary no-shows on valid confirmed tickets retain the existing dispute policy.
 
 - The customer sees **No cancellation after payment** before paying and in the terms.
 - Dispute kinds include `STORE_CLOSED`, `I_WAS_THERE`, `WRONG_FOOD`, `UNSAFE_FOOD` and `OTHER`. Collected orders allow only wrong or unsafe food. Admin resolution accepts `REFUND_FULL` or `UPHELD`. Manual refunds cannot bypass these rules.
@@ -167,7 +169,6 @@ The [route policy test](../apps/api/test/unit/route-policy.spec.ts) compares eve
 | POST | `/api/v1/auth/logout` | Public | — | Presented session and client surface |
 | GET | `/api/v1/auth/me` | Signed in | — | Current user ID |
 | PATCH | `/api/v1/auth/me` | Signed in | Body (locality preference) | Current user ID |
-| POST | `/api/v1/auth/referral/redeem` | Customer | — | Current user ID |
 | POST | `/api/v1/auth/phone/request-otp` | Signed in | — | Current user ID |
 | POST | `/api/v1/auth/phone/verify-otp` | Signed in | — | Current user ID |
 | POST | `/api/v1/auth/phone/change/request-otp` | Signed in | — | Current user ID |

@@ -260,7 +260,6 @@ export async function runSeed(config: AppConfig, browserPassword?: string): Prom
       address: string;
       lat: number;
       lng: number;
-      referredBy?: string;
     }> = [
       {
         id: SEED_IDS.adminUser,
@@ -309,7 +308,6 @@ export async function runSeed(config: AppConfig, browserPassword?: string): Prom
         address: '42 Civil Lines Opp. District Court',
         lat: 27.9515,
         lng: 80.7735,
-        referredBy: SEED_IDS.customerUser,
       },
       {
         id: SEED_IDS.customer3User,
@@ -474,11 +472,10 @@ export async function runSeed(config: AppConfig, browserPassword?: string): Prom
     ];
 
     for (const u of users) {
-      const referralCode = `DZ${u.id.slice(-6).toUpperCase()}`;
       await conn.execute(
         `INSERT INTO users
-          (id, email, email_verified_at, phone, verified_phone, phone_verified_at, password_hash, full_name, role, status, preferred_locale, diet_preference, preferred_city, preferred_locality_id, preferred_address, preferred_lat, preferred_lng, notifications_enabled, referral_code, referred_by_user_id, referred_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, 'Lakhimpur', ?, ?, ?, ?, 1, ?, ?, ?)`,
+          (id, email, email_verified_at, phone, verified_phone, phone_verified_at, password_hash, full_name, role, status, preferred_locale, diet_preference, preferred_city, preferred_locality_id, preferred_address, preferred_lat, preferred_lng, notifications_enabled)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, 'Lakhimpur', ?, ?, ?, ?, 1)`,
         [
           u.id,
           u.email,
@@ -495,9 +492,6 @@ export async function runSeed(config: AppConfig, browserPassword?: string): Prom
           u.address,
           u.lat,
           u.lng,
-          referralCode,
-          u.referredBy ?? null,
-          u.referredBy ? daysAgo(8) : null,
         ],
       );
     }

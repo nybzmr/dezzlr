@@ -64,3 +64,10 @@ export const LAKHIMPUR_LOCALITIES: readonly LocalityPreset[] = [
     lng: 80.7892,
   },
 ];
+
+// Older web clients saved the nearest preset as a guessed street, up to 15 km away.
+export function savedLocationLabel(address: string) {
+  const gps = address === 'Saved GPS pin' || / \(GPS detected\)$|^GPS Pin \(/i.test(address);
+  return gps ? { labelEn: 'Saved GPS pin', labelHi: 'सहेजा गया जीपीएस' }
+    : { labelEn: address, labelHi: address };
+}

@@ -16,12 +16,14 @@ interface VerifyOtpResponse {
 }
 
 export function PhoneVerificationGate({
+  smsOtpEnabled = true,
   initialPhone,
   locale,
   submitLabel,
   onVerified,
   onCancel,
 }: {
+  smsOtpEnabled?: boolean;
   initialPhone?: string | null;
   locale: SupportedLocale;
   submitLabel?: string;
@@ -83,6 +85,18 @@ export function PhoneVerificationGate({
     }
   };
 
+  if (!smsOtpEnabled) {
+    return (
+      <View style={styles.card}>
+        <Text style={styles.subtitle}>{locale === 'hi' ? 'यहाँ SMS बंद है। बुकिंग के लिए सत्यापित परीक्षण खाते का उपयोग करें।'
+          : 'SMS is disabled here. Use a verified test account to book a pickup.'}</Text>
+        {onCancel && <Pressable onPress={onCancel} style={styles.secondaryBtn}>
+          <Text style={styles.secondaryText}>{t(locale, 'cancel')}</Text>
+        </Pressable>}
+      </View>
+    );
+  }
+
   return (
     <View style={styles.card}>
       <Text style={styles.title}>{t(locale, 'verifyPhoneTitle')}</Text>
@@ -93,6 +107,7 @@ export function PhoneVerificationGate({
       {!sentPhone ? (
         <>
           <TextInput
+            placeholderTextColor="#52635C"
             value={phone}
             onChangeText={setPhone}
             accessibilityLabel={t(locale, 'phonePlaceholder')}
@@ -136,6 +151,7 @@ export function PhoneVerificationGate({
             </Pressable>
           </View>
           <TextInput
+            placeholderTextColor="#52635C"
             value={otp}
             onChangeText={(txt) => setOtp(txt.replace(/\D/g, '').slice(0, 6))}
             accessibilityLabel={t(locale, 'otpPlaceholder')}
@@ -207,6 +223,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   input: {
+    color: '#18221D',
     backgroundColor: '#ffffff',
     borderWidth: 1,
     borderColor: '#fcd34d',
@@ -215,6 +232,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
   },
   otpInput: {
+    color: '#18221D',
     backgroundColor: '#ffffff',
     borderWidth: 1,
     borderColor: '#fcd34d',

@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
   DEFAULT_LAUNCH_CITY,
+  savedLocationLabel,
   DEFAULT_RESERVATION_FEE_CONFIG,
   DietaryType,
   LAKHIMPUR_LOCALITIES,
@@ -176,12 +177,11 @@ export function AuthCartProvider({ children }: { children: React.ReactNode }) {
     ) {
       setCoords({
         id: user.preferredLocalityId || 'custom',
-        labelEn: user.preferredAddress,
-        labelHi: user.preferredAddress,
+        ...savedLocationLabel(user.preferredAddress),
         city: user.preferredCity || DEFAULT_LAUNCH_CITY.city,
         lat: Number(user.preferredLat),
         lng: Number(user.preferredLng),
-        address: user.preferredAddress,
+        address: savedLocationLabel(user.preferredAddress).labelEn,
       });
       return;
     }
@@ -226,7 +226,7 @@ export function AuthCartProvider({ children }: { children: React.ReactNode }) {
         setMemorySession(next);
         return next;
       });
-      syncUserToLocalState(profile);
+      // Refresh account data without overwriting an in-session location choice.
       return profile;
     } catch {
       return null;
@@ -295,6 +295,7 @@ export function AuthCartProvider({ children }: { children: React.ReactNode }) {
       syncUserToLocalState(s.user);
       void refreshProfile();
     } else {
+      setCoords(DEFAULT_LOC);
       setFavorites([]);
       setUnreadNotificationsCount(0);
     }
@@ -323,7 +324,7 @@ export function AuthCartProvider({ children }: { children: React.ReactNode }) {
       setMemorySession(next);
       return next;
     });
-    syncUserToLocalState(updated);
+    if ('preferredAddress' in patch || 'preferredLocalityId' in patch) syncUserToLocalState(updated);
     return updated;
   };
 

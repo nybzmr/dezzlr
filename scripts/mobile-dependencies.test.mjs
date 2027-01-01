@@ -11,7 +11,7 @@ const selectors = createRequire(svg.resolve('css-select'));
 // Remove the temporary pins and revisit these checks when the parents support
 // the updated majors. Exercise the CommonJS consumers used in this workspace.
 test('Expo fingerprint resolves the reviewed glob matcher and respects ignore paths', () => {
-  assert.equal(fingerprint('minimatch/package.json').version, '11.0.13');
+  assert.equal(fingerprint('minimatch/package.json').version, '11.0.33');
   const { Minimatch } = fingerprint('minimatch');
   const ignore = new Minimatch('**/build/**');
   assert.equal(ignore.match('android/app/build/outputs/app.apk'), true);

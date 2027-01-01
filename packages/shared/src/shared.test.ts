@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildGoogleMapsDirectionsUrl,
+  orderSummary, canBook, canConfirm, bookingNote, closedPaymentNote,
+  savedLocationLabel,
   confirmEmailChangeSchema,
   confirmPhoneChangeSchema,
   requestEmailChangeOtpSchema,
@@ -25,7 +27,6 @@ import {
   isTerminalOrderStatus,
   LISTING_TYPES,
   normalizeIndianPhone,
-  redeemReferralSchema,
   registerCustomerSchema,
   requestPasswordOtpSchema,
   requestPhoneOtpSchema,
@@ -587,10 +588,6 @@ test('dietaryType enforces non-negotiable VEG / EGG / NON_VEG rules and eliminat
     }).success,
     true,
   );
-  assert.equal(
-    redeemReferralSchema.parse({ code: ' dzdiya01 ' }).code,
-    'DZDIYA01',
-  );
 });
 
 test('googleSignInSchema and createWebSessionCoordinator prevent concurrent refresh logouts', async () => {
@@ -1135,4 +1132,25 @@ test('paise arithmetic rejects unsafe amounts and invalid fee configuration', ()
   for (const invalid of [{ feeMinPaise: -1 }, { taxRateBps: 1.5 }, { taxRateBps: 2801 }]) {
     assert.throws(() => calculateOrderTotals(100, { ...DEFAULT_RESERVATION_FEE_CONFIG, ...invalid }));
   }
+});
+
+test('profile distinguishes current paid orders from collections and labels saved pins', () => {
+  assert.equal(orderSummary({paidOrders: 1, collectedOrders: 0}, 'en'), '1 paid order · 0 collected');
+  assert.equal(orderSummary({paidOrders: 2, collectedOrders: 1}, 'en'), '2 paid orders · 1 collected');
+  assert.equal(savedLocationLabel('Station Road (GPS detected)').labelEn, 'Saved GPS pin');
+  assert.equal(savedLocationLabel('Station Road').labelEn, 'Station Road');
+});
+
+test('pickup closes to new bookings and confirmations at separate, inclusive cutoffs', () => {
+  const end = Date.parse('2027-01-01T14:30:00Z');
+  assert.equal(canBook(end, end - 600001), true);
+  assert.equal(canBook(end, end - 600000), false);
+  assert.equal(canConfirm(end, end - 300001), true);
+  assert.equal(canConfirm(end, end - 300000), false);
+  assert.equal(canConfirm(NaN), false);
+  assert.match(bookingNote(end, 'en', end - 600000), /Booking closed/);
+  assert.match(bookingNote(end, 'en', end - 660000), /7:50.*7:55/);
+  assert.match(closedPaymentNote({status: 'EXPIRED', authorizationNotCaptured: true}, 'en'), /did not capture/);
+  assert.match(closedPaymentNote({status: 'REFUND_REQUIRED', authorizationNotCaptured: true}, 'en'), /full refund/);
+  assert.equal(closedPaymentNote({status: 'CONFIRMED'}, 'en'), '');
 });

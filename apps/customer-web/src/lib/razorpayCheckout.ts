@@ -115,6 +115,7 @@ export async function openRazorpayCheckout({
   onDismiss,
   onError,
 }: OpenRazorpayCheckoutParams): Promise<void> {
+  await loadRazorpayCheckoutScript();
   let checkoutTimeoutSeconds: number | undefined;
   if (reservationExpiresAt) {
     const remainingSec = Math.floor(
@@ -128,7 +129,6 @@ export async function openRazorpayCheckout({
     checkoutTimeoutSeconds = Math.max(15, remainingSec - 10);
   }
 
-  await loadRazorpayCheckoutScript();
   const RazorpayCtor = window.Razorpay;
   if (!RazorpayCtor) {
     throw new Error('Razorpay Checkout SDK unavailable after loading');
@@ -201,6 +201,7 @@ export async function openRazorpayCheckout({
 
   if (typeof rzp.on === 'function') {
     rzp.on('payment.failed', (err) => {
+      if (handled) return;
       onError?.(normalizeRazorpayError(err));
     });
   }

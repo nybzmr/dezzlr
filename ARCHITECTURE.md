@@ -220,7 +220,6 @@ A universally unique identifier (UUID) here uses version 4 with 122 random bits.
 | Webhook row, event and claim | Row and claim UUIDs. Provider event ID or 256-bit keyed digest of the raw body. | Primary key and unique provider/event pair. Claims are scoped to the event. | A duplicate row ID gets a new UUID. Only the event index signals redelivery. Completion checks the claim. |
 | Job ID, schedule and notification keys | UUID per job. Keys derive from the operation, source ID or job UUID. | Primary key and unique non-null deduplication key | A new row ID resolves primary conflicts. An existing operation key suppresses duplicate work. Generated keys retry. Favorite alerts use the persisted notification ID. |
 | Worker and request IDs | Process ID plus UUID, caller request ID or UUID | No global unique constraint | Worker completion also checks job ID and attempt. Request IDs only correlate logs. |
-| Referral code | DZ plus 2⁶⁴ possible suffixes | Unique user referral code | Conditional assignment retries a duplicate and reads the stored winner on concurrent assignment. Existing codes stay valid. |
 | Refresh token and family | UUID token ID. The initial token ID names the family. | Primary key and unique token hash. Family membership repeats by design. | The insert regenerates the token and signature. Rotation preserves the family. |
 | Password reset link | 2²⁵⁶ secrets and a UUID row ID | Primary key and unique token hash | The insert redraws both before returning the secret. |
 | Phone, email and password verification | 900,000 six-digit values per challenge and a UUID row ID | Primary key. Codes are scoped to the account, target and purpose. | Only the row ID changes on conflict. A hash bound to that ID is recalculated without sending another message. |
@@ -231,7 +230,7 @@ A universally unique identifier (UUID) here uses version 4 with 122 random bits.
 | Mobile Google nonce and development subject | Millisecond time plus a variable-length JavaScript random fraction, or 96 digest bits for a simulated email | No nonce index. Unique Google subject on users. | The mobile nonce has no guaranteed random space or local replay check. Identity conflicts must not assign a different identity. |
 | Fixture identifiers and migration backfills | Fixed fixture keys, UUIDs and counters. Migration 008 uses 32 digest bits, 013 uses 120 digest bits and 015 uses eight UUID hex characters. | Target schema constraints | Fixtures run in isolated databases. Applied migrations remain immutable. A backfill conflict requires investigation before deployment. |
 
-[Identifier tests](apps/api/test/unit/identifiers.spec.ts) cover key selection, retry bounds, referral assignment and exclusive file creation. [MySQL tests](apps/api/test/integration/marketplace.spec.ts) exercise inventory, pickup races, gateway references, receipt exhaustion and redelivery.
+[Identifier tests](apps/api/test/unit/identifiers.spec.ts) cover key selection, retry bounds and exclusive file creation. [MySQL tests](apps/api/test/integration/marketplace.spec.ts) exercise inventory, pickup races, gateway references, receipt exhaustion and redelivery.
 
 ### Limitations
 

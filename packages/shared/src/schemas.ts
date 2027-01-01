@@ -809,15 +809,6 @@ export const reviewProfileRequestSchema = z.object({
   notes: z.string().trim().min(3).max(400).optional(),
 });
 
-export const redeemReferralSchema = z.object({
-  code: z
-    .string()
-    .trim()
-    .min(4)
-    .max(24)
-    .transform((s) => s.toUpperCase()),
-});
-
 const baseProductShape = {
   title: z.string().trim().min(3).max(140),
   description: z.string().trim().min(10).max(1000),
@@ -1195,7 +1186,6 @@ export type UpdateLocationInput = z.infer<typeof updateLocationSchema>;
 export type UpdateStaffInput = z.infer<typeof updateStaffSchema>;
 export type MerchantProfileRequestInput = z.infer<typeof merchantProfileRequestSchema>;
 export type ReviewProfileRequestInput = z.infer<typeof reviewProfileRequestSchema>;
-export type RedeemReferralInput = z.infer<typeof redeemReferralSchema>;
 export type RegisterCustomerInput = z.infer<typeof registerCustomerSchema>;
 export type RegisterMerchantInput = z.infer<typeof registerMerchantSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;

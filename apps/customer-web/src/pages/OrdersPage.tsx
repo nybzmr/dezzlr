@@ -1,3 +1,4 @@
+import { closedPaymentNote, checkoutNote } from '@dezzlr/shared';
 import { TaskPage } from '@dezzlr/shared-ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -20,7 +21,6 @@ import {
   formatInr,
   formatIstDate,
   formatIstDateTime,
-  formatIstTime,
   LISTING_TYPE_LABELS,
   ListingType,
   SupportedLocale,
@@ -276,7 +276,8 @@ export function OrdersPage() {
           prev.map((o) => (o.id === updated.id ? updated : o)),
         );
         if (!['RESERVED', 'FEE_PENDING', 'PAYMENT_PENDING'].includes(updated.status)) {
-          setActionMessage(paymentResultMessage(locale, updated.status));
+          if (!ACTIVE_ORDER_STATUSES.has(updated.status)) setTab('PAST');
+          setActionMessage(closedPaymentNote(updated, locale) || paymentResultMessage(locale, updated.status));
           setError('');
           setPollingOrderId(null);
         }
@@ -285,12 +286,18 @@ export function OrdersPage() {
       }
     };
 
+    void pollOnce();
+    const deadline = window.setTimeout(() => {
+      setPollingOrderId(null);
+      setActionMessage(t(locale, 'paymentUnconfirmed'));
+    }, 90_000);
     pollTimerRef.current = window.setInterval(() => {
       void pollOnce();
     }, 5000);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(deadline);
       if (pollTimerRef.current) {
         window.clearInterval(pollTimerRef.current);
         pollTimerRef.current = null;
@@ -306,6 +313,15 @@ export function OrdersPage() {
     () => orders.filter((o) => !ACTIVE_ORDER_STATUSES.has(o.status)),
     [orders],
   );
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const deadlines = activeOrders.map(order => order.status === 'CONFIRMED'
+      ? Date.parse(order.pickupSlotEnd ?? '') : Date.parse(order.reservationExpiresAt) - 15_000);
+    const next = Math.min(...deadlines.filter(t => t > now));
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, next - Date.now()) + 1);
+    return () => clearTimeout(timer);
+  }, [activeOrders, now]);
   const visibleOrders = tab === 'ACTIVE' ? activeOrders : pastOrders;
 
   useEffect(() => {
@@ -365,18 +381,13 @@ export function OrdersPage() {
         },
         onDismiss: () => {
           setPollingOrderId(order.id);
-          setActionMessage(
-            `${t(locale, 'paymentModalClosed')} ${formatIstTime(init.reservationExpiresAt)}`,
-          );
+          setActionMessage(t(locale, 'paymentUnconfirmed'));
         },
-        onError: (err) => {
+        onError: () => {
           setPollingOrderId(order.id);
-          const msg = err instanceof Error ? err.message : t(locale, 'paymentVerifyFailed');
-          setError(msg);
-          toast.error(msg);
+          setActionMessage(t(locale, 'paymentUnconfirmed'));
         },
       });
-      setPollingOrderId(order.id);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'PHONE_VERIFICATION_REQUIRED') {
         setPhoneGateOrder(order);
@@ -569,6 +580,7 @@ export function OrdersPage() {
     return (
       <TaskPage>
         <PhoneVerificationGate
+          smsOtpEnabled={publicConfig?.smsOtpEnabled}
           initialPhone={session.user.phone}
           locale={locale}
           submitLabel={locale === 'hi' ? 'सत्यापित करें व भुगतान करें' : 'Verify & Pay'}
@@ -799,6 +811,12 @@ export function OrdersPage() {
                     </div>
                   </div>
 
+                  {['EXPIRED', 'CANCELLED'].includes(order.status) && (
+                    <div className="rounded-xl border border-stone-200 bg-stone-50 p-2.5 text-xs text-stone-700">
+                      {closedPaymentNote(order, locale)}
+                    </div>
+                  )}
+
                   {/* Compact Items Summary */}
                   <div className="space-y-1.5 rounded-2xl border border-[#EFE8DA] bg-[#FBF9F4] p-3">
                     {order.items.map((item) => (
@@ -980,12 +998,6 @@ export function OrdersPage() {
                         </div>
                       )}
 
-                      {order.status === 'EXPIRED' && (
-                        <div className="rounded-xl border border-stone-200 bg-stone-50 p-2.5 text-xs text-stone-700">
-                          {locale === 'hi' ? 'होल्ड की समय सीमा समाप्त हो गई है।' : 'Your unpaid hold expired.'}
-                        </div>
-                      )}
-
                       {order.status === 'NO_SHOW_FORFEITED' && (
                         <div className="rounded-xl border border-stone-200 bg-stone-50 p-2.5 text-xs text-stone-800">
                           <div className="font-extrabold">
@@ -1102,8 +1114,10 @@ export function OrdersPage() {
                 order.status === 'RESERVED' ||
                 order.status === 'FEE_PENDING' ||
                 order.status === 'PAYMENT_PENDING';
+              const windowClosed = Boolean(slotEnd && Date.parse(slotEnd) <= now);
+              const checkoutClosed = Date.parse(order.reservationExpiresAt) - now <= 15_000;
               const isConfirmedTicket =
-                order.status === 'CONFIRMED' && Boolean(order.qrToken);
+                order.status === 'CONFIRMED' && !windowClosed && Boolean(order.qrToken);
               const isSingleDesktopSplit =
                 visibleOrders.length === 1 && (isConfirmedTicket || needsPayment);
               const showBreakdown = Boolean(expandedBreakdownIds[order.id]);
@@ -1250,7 +1264,7 @@ export function OrdersPage() {
 
                   {order.status === 'REFUND_REQUIRED' && (
                     <div className="rounded-2xl border border-sky-200 bg-sky-50 p-3 text-xs font-semibold text-sky-900">
-                      {t(locale, 'refundProcessingMessage')}
+                      {closedPaymentNote(order, locale)}
                     </div>
                   )}
 
@@ -1340,6 +1354,9 @@ export function OrdersPage() {
 
               const ticketOrPayColumn = (
                 <div className="space-y-3">
+                  {order.status === 'CONFIRMED' && windowClosed && (
+                    <p className="text-sm font-bold text-amber-950">{t(locale, 'pickupWindowEnded')} · <Link to="/help">{t(locale, 'navHelp')}</Link></p>
+                  )}
                   {/* Confirmed QR Ticket */}
                   {isConfirmedTicket && order.qrToken && (
                     <div className="rounded-2xl border border-[#CBE2D2] bg-[#EFF7F1] p-4">
@@ -1412,6 +1429,9 @@ export function OrdersPage() {
                         mode="due"
                       />
 
+                      <p className="text-sm font-semibold text-amber-950">
+                        {checkoutClosed ? t(locale, 'paymentUnconfirmed') : checkoutNote(order.reservationExpiresAt, locale)}
+                      </p>
                       {pollingOrderId === order.id && (
                         <div className="rounded-xl bg-[#FEF3D6] px-3 py-2 text-xs font-semibold text-[#8A5A00]">
                           {t(locale, 'checkingPaymentStatus')}
@@ -1421,9 +1441,10 @@ export function OrdersPage() {
                       <div className="flex flex-wrap gap-2">
                         <AsyncButton
                           type="button"
+                          disabled={checkoutClosed}
                           onClick={() => void startPayment(order)}
-                          busy={busyOrderId === order.id}
-                          busyLabel={t(locale, 'initiatingPayment')}
+                          busy={busyOrderId === order.id || pollingOrderId === order.id}
+                          busyLabel={t(locale, pollingOrderId === order.id ? 'checkingPaymentStatus' : 'initiatingPayment')}
                           className="flex-1 rounded-2xl bg-[#0B5D3B] px-4 py-2.5 text-xs font-extrabold text-white transition hover:bg-[#094C30] disabled:opacity-50"
                         >
                           {order.status === 'PAYMENT_PENDING'
@@ -1440,7 +1461,7 @@ export function OrdersPage() {
                             setCancelError('');
                             setCancelTarget(order);
                           }}
-                          disabled={busyOrderId === order.id || simModal?.order.id === order.id}
+                          disabled={busyOrderId === order.id || pollingOrderId === order.id || simModal?.order.id === order.id}
                           className="rounded-2xl border border-[#E6DFD1] bg-[#FBF9F4] px-4 py-2.5 text-xs font-bold text-[#4F5B54] hover:bg-[#EFE8DA] disabled:opacity-50"
                         >
                           {t(locale, 'cancelHold')}
@@ -1481,7 +1502,7 @@ export function OrdersPage() {
                   ) : (
                     <>
                       {detailsColumn}
-                      {(isConfirmedTicket || needsPayment) && ticketOrPayColumn}
+                      {(isConfirmedTicket || needsPayment || windowClosed) && ticketOrPayColumn}
                     </>
                   )}
                 </article>

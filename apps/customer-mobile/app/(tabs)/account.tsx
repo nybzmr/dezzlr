@@ -1,12 +1,11 @@
 import { TaskScreen } from '../../src/components/TaskScreen';
 import { PRIVACY_NOTICE_VERSION, CANCELLATION_POLICY, MISSED_PICKUP_POLICY, PAYMENT_EXCEPTIONS } from '@dezzlr/shared';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator, Linking,
   Alert,
   Pressable,
   ScrollView,
-  Share,
   StyleSheet,
   Switch,
   Text,
@@ -16,13 +15,15 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { router } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import {
   formatInr,
+  orderSummary,
   formatIstDate,
   LAKHIMPUR_LOCALITIES,
   USER_DIET_PREFERENCES,
   UserDietPreference,
+  type SupportedLocale,
 } from '@dezzlr/shared';
 import { ConfirmDialog } from '../../src/components/ConfirmDialog';
 import { EmailVerificationGate } from '../../src/components/EmailVerificationGate';
@@ -60,11 +61,13 @@ export default function YouAccountScreen() {
     locale,
     setLocale,
     locality,
-    setLocality,
     favorites,
     toggleFavorite,
     publicConfig,
   } = useMobile();
+  useFocusEffect(useCallback(() => {
+    if (session?.user.id) void refreshProfile();
+  }, [session?.user.id]));
   const { width } = useWindowDimensions();
   const maxWidth = Math.min(width, 900);
 
@@ -72,6 +75,13 @@ export default function YouAccountScreen() {
     const origin = ASSET_BASE_URL.replace('://staging-api.', '://staging.').replace('://api.', '://').replace(':3001',':5173');
     void Linking.openURL(origin+'/legal/'+page).catch(()=>Alert.alert('Unable to open policy.'));
   };
+  const { returnTo } = useLocalSearchParams<{ returnTo?: string }>();
+  useEffect(() => {
+    if (session && returnTo === 'checkout') {
+      router.setParams({ returnTo: undefined });
+      router.replace('/checkout');
+    }
+  }, [session, returnTo]);
   const [acknowledged, setAcknowledged] = useState(false);
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
@@ -85,8 +95,6 @@ export default function YouAccountScreen() {
   const [editEmail, setEditEmail] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
 
-  const [inviteCode, setInviteCode] = useState('');
-  const [redeemingInvite, setRedeemingInvite] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
   const [forgotModalOpen, setForgotModalOpen] = useState(false);
@@ -146,6 +154,15 @@ export default function YouAccountScreen() {
   }, [session?.user]);
 
   const handleAuth = async () => {
+    if (submitting) return;
+    if (mode === 'register' && fullName.trim().length < 2) {
+      Alert.alert(locale === 'hi' ? 'पूरा नाम दर्ज करें।' : 'Enter your full name.');
+      return;
+    }
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim()) || password.length < 8) {
+      Alert.alert(locale === 'hi' ? 'सही ईमेल और कम से कम 8 अक्षरों का पासवर्ड डालें।' : 'Enter a valid email and a password of at least 8 characters.');
+      return;
+    }
     setSubmitting(true);
     try {
       if (mode === 'login') {
@@ -208,12 +225,12 @@ export default function YouAccountScreen() {
   const handleSelectLocality = async (locId: string) => {
     const chosen = LAKHIMPUR_LOCALITIES.find((l) => l.id === locId);
     if (!chosen) return;
-    setLocality(chosen);
     setSavingProfile(true);
     try {
       await updateProfile({
         preferredCity: chosen.city,
         preferredLocalityId: chosen.id,
+        preferredAddress: null, preferredLat: null, preferredLng: null,
       });
       setActiveModal(null);
     } catch {
@@ -240,47 +257,6 @@ export default function YouAccountScreen() {
       Alert.alert('Error', 'Could not update diet preference.');
     } finally {
       setSavingProfile(false);
-    }
-  };
-
-  const handleRedeemInvite = async () => {
-    if (inviteCode.trim().length < 4) return;
-    setRedeemingInvite(true);
-    try {
-      const res = await mobileFetch<{
-        redeemed: boolean;
-        code: string;
-        referrerFirstName?: string;
-      }>('/auth/referral/redeem', {
-        method: 'POST',
-        body: JSON.stringify({ code: inviteCode.trim().toUpperCase() }),
-      });
-      setInviteCode('');
-      await refreshProfile();
-      Alert.alert(
-        'Invite Linked',
-        `Linked invite code ${res.code}${
-          res.referrerFirstName ? ` from ${res.referrerFirstName}` : ''
-        }.`,
-      );
-    } catch (err) {
-      Alert.alert(
-        'Invite Code Issue',
-        err instanceof MobileApiError ? err.message : 'Could not apply invite code.',
-      );
-    } finally {
-      setRedeemingInvite(false);
-    }
-  };
-
-  const handleShareInvite = async () => {
-    if (!session?.user.referralCode) return;
-    try {
-      await Share.share({
-        message: `Save up to 60% on fresh bakery & food batches near you with Dezzlr! Use my invite code ${session.user.referralCode} before your first order.`,
-      });
-    } catch {
-      // Cancelled share sheet
     }
   };
 
@@ -325,8 +301,10 @@ export default function YouAccountScreen() {
 
   if (!session) {
     return (
-      <SafeAreaView style={styles.safe} edges={['top']}>
+      <SafeAreaView style={styles.safe} edges={[]}>
         <ScrollView
+          keyboardShouldPersistTaps="handled"
+          automaticallyAdjustKeyboardInsets
           contentContainerStyle={{
             padding: 18,
             maxWidth: Math.min(maxWidth, 560),
@@ -335,17 +313,10 @@ export default function YouAccountScreen() {
             gap: 16,
           }}
         >
-          <View style={styles.signedOutBanner}>
-            <Text style={styles.bannerKicker}>DEZZLR ACCOUNT</Text>
-            <Text style={styles.bannerTitle}>Fresh surplus food, transparently tagged</Text>
-            <Text style={styles.bannerSub}>
-              Exact Veg (Eggless), Contains Egg & Non-Veg badges. No surprise bags.
-            </Text>
-          </View>
-
           <View style={styles.card}>
             <View style={styles.segRow}>
               <Pressable
+                disabled={submitting}
                 onPress={() => setMode('login')}
                 style={[styles.segBtn, mode === 'login' && styles.segBtnActive]}
               >
@@ -356,6 +327,7 @@ export default function YouAccountScreen() {
                 </Text>
               </Pressable>
               <Pressable
+                disabled={submitting}
                 onPress={() => setMode('register')}
                 style={[styles.segBtn, mode === 'register' && styles.segBtnActive]}
               >
@@ -367,55 +339,62 @@ export default function YouAccountScreen() {
               </Pressable>
             </View>
 
-            {mode === 'register' ? (
+            {(mode === 'register' || publicConfig?.googleAuth?.enabled) && (
+              <View style={styles.noticeRow}>
+                <Switch accessibilityLabel="Acknowledge privacy notice" value={acknowledged} onValueChange={setAcknowledged} />
+                <View style={{ flex: 1 }}>
+                  <Text accessibilityRole="link" style={styles.rowTitle} onPress={() => policies('privacy')}>
+                    {locale === 'hi' ? 'गोपनीयता सूचना पढ़ें' : 'Read privacy notice'}
+                  </Text>
+                  <Text style={styles.rowSub}>{locale === 'hi'
+                    ? 'मैंने खाता और ऑर्डर की सूचना पढ़ ली है। वैकल्पिक अलर्ट बंद हैं।'
+                    : 'I have read the notice for account creation and ordering. Optional alerts start off.'}</Text>
+                </View>
+              </View>
+            )}
+            {mode === 'register' && (
               <>
+                <Text style={styles.fieldLabel}>{locale === 'hi' ? 'पूरा नाम' : 'Full name'}</Text>
                 <TextInput
-                  value={fullName}
-                  onChangeText={setFullName}
-                  placeholder="Full name"
-                  style={styles.input}
+                  placeholderTextColor="#52635C"
+                  accessibilityLabel={locale === 'hi' ? 'पूरा नाम' : 'Full name'}
+                  value={fullName} onChangeText={setFullName} autoComplete="name" autoCapitalize="words"
+                  placeholder="e.g. Aarav Sharma" editable={!submitting} style={styles.input}
                 />
+                <Text style={styles.fieldLabel}>{locale === 'hi' ? 'मोबाइल नंबर (वैकल्पिक)' : 'Mobile number (optional for sign-up)'}</Text>
                 <TextInput
-                  value={phone}
-                  onChangeText={setPhone}
-                  placeholder="Mobile number (+91...)"
-                  keyboardType="phone-pad"
-                  style={styles.input}
+                  placeholderTextColor="#52635C"
+                  accessibilityLabel={locale === 'hi' ? 'मोबाइल नंबर' : 'Mobile number'}
+                  value={phone} onChangeText={setPhone} autoComplete="tel"
+                  placeholder="+91 98765 43210" keyboardType="phone-pad" editable={!submitting} style={styles.input}
                 />
               </>
-            ) : null}
-
+            )}
+            <Text style={styles.fieldLabel}>{locale === 'hi' ? 'ईमेल' : 'Email address'}</Text>
             <TextInput
-              value={email}
-              onChangeText={setEmail}
-              placeholder="Email"
-              autoCapitalize="none"
-              keyboardType="email-address"
+              placeholderTextColor="#52635C"
+              accessibilityLabel={locale === 'hi' ? 'ईमेल' : 'Email address'}
+              value={email} onChangeText={setEmail} autoComplete="email" autoCorrect={false}
+              placeholder="you@example.com" autoCapitalize="none" keyboardType="email-address"
+              editable={!submitting} style={styles.input}
+            />
+            <View style={styles.labelRow}>
+              <Text style={styles.fieldLabel}>{locale === 'hi' ? 'पासवर्ड' : 'Password'}</Text>
+              {mode === 'login' && (
+                <Pressable accessibilityRole="button" onPress={() => setForgotModalOpen(true)} hitSlop={6}>
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#0B5D3B' }}>{t(locale, 'forgotPasswordLink')}</Text>
+                </Pressable>
+              )}
+            </View>
+            <TextInput
+              placeholderTextColor="#52635C"
+              accessibilityLabel={locale === 'hi' ? 'पासवर्ड' : 'Password'}
+              value={password} onChangeText={setPassword}
+              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+              placeholder={locale === 'hi' ? 'कम से कम 8 अक्षर' : 'At least 8 characters'}
+              secureTextEntry autoCapitalize="none" editable={!submitting} onSubmitEditing={() => void handleAuth()}
               style={styles.input}
             />
-            <TextInput
-              value={password}
-              onChangeText={setPassword}
-              placeholder="Password (min 8 chars)"
-              secureTextEntry
-              style={styles.input}
-            />
-            {mode === 'login' ? (
-              <Pressable
-                onPress={() => setForgotModalOpen(true)}
-                style={{ alignSelf: 'flex-end', paddingVertical: 2 }}
-              >
-                <Text style={{ fontSize: 12, fontWeight: '800', color: '#0B5D3B' }}>
-                  {t(locale, 'forgotPasswordLink')}
-                </Text>
-              </Pressable>
-            ) : null}
-
-            {(mode==='register' || publicConfig?.googleAuth?.enabled) && <View>
-              <Text accessibilityRole="link" style={styles.rowTitle} onPress={()=>policies('privacy')}>Read privacy notice</Text>
-              <Text style={styles.rowSub}>I have read the notice for account creation and ordering. Optional alerts start off.</Text>
-              <Switch accessibilityLabel="Acknowledge privacy notice" value={acknowledged} onValueChange={setAcknowledged}/>
-            </View>}
             <Pressable
               onPress={() => void handleAuth()}
               disabled={submitting}
@@ -450,12 +429,20 @@ export default function YouAccountScreen() {
               </>
             ) : null}
           </View>
+          <View style={styles.signedOutBanner}>
+            <Text style={styles.bannerKicker}>DEZZLR ACCOUNT</Text>
+            <Text style={styles.bannerTitle}>{locale==='hi'?'आपका Dezzlr खाता':'Your Dezzlr account'}</Text>
+            <Text style={styles.bannerSub}>
+              {locale==='hi'?'अपने ऑर्डर और पसंदीदा दुकानें देखें।':'Sign in to see pickups, orders and the shops you follow.'}
+            </Text>
+          </View>
         </ScrollView>
 
         <MobilePasswordRecoveryModal
           visible={forgotModalOpen}
           initialEmail={email}
           locale={locale}
+          smsOtpEnabled={publicConfig?.smsOtpEnabled}
           emailOtpEnabled={publicConfig?.emailOtpEnabled}
           googleAuth={publicConfig?.googleAuth}
           onClose={() => setForgotModalOpen(false)}
@@ -484,23 +471,9 @@ export default function YouAccountScreen() {
   const notificationsOn = user.notificationsEnabled ?? false;
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
+    <SafeAreaView style={styles.safe} edges={[]}>
       <ScrollView contentContainerStyle={{ paddingBottom: 32 }}>
         {/* Header */}
-        <View style={styles.headerBanner}>
-          <View style={[styles.rowBetween, { maxWidth, width: '100%', alignSelf: 'center' }]}>
-            <Text style={styles.headerTitle}>{t(locale, 'navYou')}</Text>
-            <Pressable
-              onPress={() => void setLocale(locale === 'en' ? 'hi' : 'en')}
-              style={styles.langPill}
-            >
-              <Text style={styles.langPillText}>
-                {locale === 'en' ? 'हिन्दी' : 'English'}
-              </Text>
-            </Pressable>
-          </View>
-        </View>
-
         <View
           style={{
             paddingHorizontal: 16,
@@ -526,21 +499,16 @@ export default function YouAccountScreen() {
                 </Text>
                 <Ionicons name="chevron-forward" size={16} color="#A7F3D0" />
               </View>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2, flexWrap: 'wrap' }}>
-                {user.phone ? (
-                  <Text style={styles.heroMeta}>{user.phone} ·</Text>
-                ) : null}
-                <Ionicons
-                  name={user.emailVerified ? 'checkmark-circle' : 'alert-circle'}
-                  size={13}
-                  color={user.emailVerified ? '#A8D5BA' : '#F3C64F'}
-                />
-                <Text style={styles.heroMeta} numberOfLines={1}>
-                  {user.email}
+              {user.phone ? (
+                <Text style={styles.heroMeta}>
+                  {user.phone} · {user.phoneVerified
+                    ? (locale === 'hi' ? 'सत्यापित' : 'Verified')
+                    : (locale === 'hi' ? 'असत्यापित' : 'Unverified')}
                 </Text>
-              </View>
+              ) : null}
+              <Text style={styles.heroMeta}>{user.email}</Text>
               <Text style={styles.heroStats}>
-                {user.stats?.collectedOrders ?? 0} orders · since {memberSince}
+                {user.stats ? orderSummary(user.stats, locale) + '\n' : ''}{locale === 'hi' ? 'सदस्यता' : 'Member since'} {memberSince}
                 {(user.stats?.moneySavedPaise ?? 0) > 0
                   ? ` · Saved ${formatInr(user.stats?.moneySavedPaise ?? 0)}`
                   : ''}
@@ -586,68 +554,6 @@ export default function YouAccountScreen() {
               </View>
             </Pressable>
           ) : null}
-
-          {/* INVITE / BRING CARD — INSIDE PROFILE ONLY */}
-          <View style={styles.card}>
-            <View style={styles.rowGap}>
-              <View style={[styles.rowIcon, { backgroundColor: '#FEF3D6' }]}>
-                <Ionicons name="gift-outline" size={20} color="#9A6300" />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.rowTitle}>{t(locale, 'inviteCardTitle')}</Text>
-                <Text style={styles.rowSub}>{t(locale, 'inviteCardSubtitle')}</Text>
-              </View>
-            </View>
-
-            {user.referralCode ? (
-              <View style={styles.referralCodeBox}>
-                <View>
-                  <Text style={styles.refTiny}>
-                    YOUR CODE ({user.referralCount ?? 0} JOINED)
-                  </Text>
-                  <Text style={styles.refCode}>{user.referralCode}</Text>
-                </View>
-                <Pressable onPress={() => void handleShareInvite()} style={styles.shareBtn}>
-                  <Ionicons name="share-outline" size={14} color="#FFFFFF" />
-                  <Text style={styles.shareBtnText}>Share</Text>
-                </Pressable>
-              </View>
-            ) : null}
-
-            <View style={styles.divider} />
-
-            {user.hasRedeemedReferral ? (
-              <View style={styles.redeemedBanner}>
-                <Ionicons name="checkmark-circle" size={16} color="#0B5D3B" />
-                <Text style={styles.redeemedText}>
-                  Invited by {user.referredByFirstName ?? 'a friend'}
-                </Text>
-              </View>
-            ) : (
-              <View style={{ gap: 8 }}>
-                <Text style={styles.rowTitle}>{t(locale, 'redeemInviteTitle')}</Text>
-                <Text style={styles.rowSub}>{t(locale, 'redeemInviteSubtitle')}</Text>
-                <View style={{ flexDirection: 'row', gap: 8 }}>
-                  <TextInput
-                    value={inviteCode}
-                    onChangeText={(val) => setInviteCode(val.toUpperCase())}
-                    placeholder="e.g. DZ000003"
-                    autoCapitalize="characters"
-                    style={[styles.input, { flex: 1 }]}
-                  />
-                  <Pressable
-                    onPress={() => void handleRedeemInvite()}
-                    disabled={redeemingInvite || inviteCode.trim().length < 4}
-                    style={styles.applyBtn}
-                  >
-                    <Text style={styles.applyBtnText}>
-                      {t(locale, 'applyInviteCode')}
-                    </Text>
-                  </Pressable>
-                </View>
-              </View>
-            )}
-          </View>
 
           {/* Menu Card 1: Name/Email, Phone OTP, City/Area, Notifications, Usuals, Diet */}
           <View style={styles.menuGroup}>
@@ -768,7 +674,7 @@ export default function YouAccountScreen() {
               ) : null}
             </Pressable>)}
 
-            <Pressable onPress={() => setActiveModal('PHONE')} style={styles.menuRow}>
+            <Pressable disabled={user.phoneVerified} onPress={() => setActiveModal('PHONE')} style={styles.menuRow}>
               <View style={[styles.rowIcon, { backgroundColor: '#E3F2EA' }]}>
                 <Ionicons name="call-outline" size={18} color="#0B5D3B" />
               </View>
@@ -791,10 +697,10 @@ export default function YouAccountScreen() {
                     color: user.phoneVerified ? '#0B5D3B' : '#8A5A00',
                   }}
                 >
-                  {user.phoneVerified ? 'Verified' : 'Verify'}
+                  {user.phoneVerified ? 'Verified' : publicConfig?.smsOtpEnabled === false ? 'Unavailable' : 'Verify'}
                 </Text>
               </View>
-              <Ionicons name="chevron-forward" size={16} color="#6E7A72" />
+              {!user.phoneVerified && <Ionicons name="chevron-forward" size={16} color="#6E7A72" />}
             </Pressable>
 
             <Pressable
@@ -912,6 +818,7 @@ export default function YouAccountScreen() {
           Full Name
         </Text>
         <TextInput
+          placeholderTextColor="#52635C"
           value={editName}
           onChangeText={setEditName}
           placeholder="Full name"
@@ -986,11 +893,12 @@ export default function YouAccountScreen() {
             }
           />
           <TextInput
+            placeholderTextColor="#52635C"
             value={editEmail}
             onChangeText={setEditEmail}
             placeholder="Email"
             autoCapitalize="none"
-            style={{ flex: 1, paddingVertical: 10, fontSize: 14 }}
+            style={{ flex: 1, paddingVertical: 10, fontSize: 16, color: '#18221D' }}
           />
         </View>
         {editEmail.trim().toLowerCase() !== user.email.toLowerCase() ? (
@@ -1020,6 +928,7 @@ export default function YouAccountScreen() {
       <MobilePasswordSecurityModal
         visible={activeModal === 'PASSWORD_SECURITY'}
         userEmail={user.email}
+        smsOtpEnabled={publicConfig?.smsOtpEnabled}
         emailOtpEnabled={publicConfig?.emailOtpEnabled}
         emailVerified={Boolean(user.emailVerified)}
         phoneVerified={Boolean(user.phoneVerified)}
@@ -1053,6 +962,7 @@ export default function YouAccountScreen() {
 
       <TaskScreen visible={activeModal === 'PHONE'} onClose={() => setActiveModal(null)}>
         <PhoneVerificationGate
+          smsOtpEnabled={publicConfig?.smsOtpEnabled}
           initialPhone={user.phone}
           locale={locale}
           onCancel={() => setActiveModal(null)}
@@ -1194,15 +1104,7 @@ export default function YouAccountScreen() {
           ))}
         </View>
 
-        <Pressable
-          onPress={confirmDelete}
-          disabled={deleting}
-          style={styles.deleteBtn}
-        >
-          <Text style={styles.deleteBtnText}>
-            {deleting ? t(locale, 'deletingAccount') : t(locale, 'deleteMyAccount')}
-          </Text>
-        </Pressable>
+        <DeleteAccountReview locale={locale} deleting={deleting} onConfirm={confirmDelete} />
 
         <Pressable onPress={() => setActiveModal(null)} style={styles.secBtn}>
           <Text style={styles.secBtnText}>{t(locale, 'close')}</Text>
@@ -1221,6 +1123,48 @@ export default function YouAccountScreen() {
         onCancel={() => setConfirmSignOut(false)}
       />
     </SafeAreaView>
+  );
+}
+
+// TaskScreen unmounts this form when Settings closes, clearing both confirmations.
+export function DeleteAccountReview({ locale, deleting, onConfirm }: {
+  locale: SupportedLocale;
+  deleting: boolean;
+  onConfirm: () => void;
+}) {
+  const hi = locale === 'hi';
+  const [review, setReview] = useState(false);
+  const [accepted, setAccepted] = useState(false);
+  const [word, setWord] = useState('');
+  const ready = accepted && word.trim().toUpperCase() === 'DELETE' && !deleting;
+  const label = hi ? 'खाता हटाने के लिए DELETE लिखें' : 'Type DELETE to enable account removal';
+  const acknowledgment = hi
+    ? 'मैं समझता हूँ कि खाते का ऐक्सेस खत्म हो जाएगा और संपर्क विवरण हट जाएंगे।'
+    : 'I understand I will lose account access and my contact details will be removed.';
+
+  if (!review) return (
+    <Pressable disabled={deleting} onPress={() => setReview(true)} style={styles.deleteBtn}>
+      <Text style={styles.deleteBtnText}>{t(locale, 'deleteMyAccount')}</Text>
+    </Pressable>
+  );
+  return (
+    <>
+      <Text style={styles.rowTitle}>{t(locale, 'deleteAccountConfirmTitle')}</Text>
+      <Text style={styles.rowSub}>{hi
+        ? 'पहले सभी पिकअप और विवाद पूरे करें। पता, फ़ोन, ईमेल, सूचना टोकन और पसंदीदा दुकानें हट जाएँगी। हिसाब के लिए बिल, भुगतान, रिफंड और विवादों के रिकॉर्ड रहेंगे।'
+        : 'Finish active reservations and pickups and resolve open disputes first. Your saved address, phone, email, notification tokens and shop preferences will be removed. Invoices, payment references, refunds and dispute records remain for accounting.'}</Text>
+      <View style={styles.noticeRow}>
+        <Switch accessibilityLabel={acknowledgment} value={accepted} onValueChange={setAccepted} disabled={deleting} />
+        <Text style={[styles.rowSub, { flex: 1 }]}>{acknowledgment}</Text>
+      </View>
+      <Text style={styles.fieldLabel}>{label}</Text>
+      <TextInput accessibilityLabel={label} value={word} onChangeText={setWord} editable={!deleting}
+        placeholder="DELETE" placeholderTextColor="#52635C" autoCapitalize="characters" autoCorrect={false} style={styles.input} />
+      <Pressable disabled={!ready} onPress={() => { if (ready) onConfirm(); }}
+        style={[styles.deleteBtn, !ready && { opacity: 0.55 }]}>
+        <Text style={styles.deleteBtnText}>{t(locale, deleting ? 'deletingAccount' : 'deleteMyAccount')}</Text>
+      </Pressable>
+    </>
   );
 }
 
@@ -1274,46 +1218,6 @@ const styles = StyleSheet.create({
     padding: 16,
     gap: 10,
   },
-  referralCodeBox: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#EFE8DA',
-    backgroundColor: '#FBF9F4',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  refTiny: { fontSize: 10, fontWeight: '800', color: '#5E6B63' },
-  refCode: { fontSize: 17, fontWeight: '900', color: '#0B5D3B', letterSpacing: 2 },
-  shareBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: '#0B5D3B',
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-  },
-  shareBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
-  divider: { height: 1, backgroundColor: '#EFE8DA' },
-  redeemedBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    borderRadius: 12,
-    backgroundColor: '#EFF7F1',
-    padding: 10,
-  },
-  redeemedText: { fontSize: 12, fontWeight: '800', color: '#0B5D3B' },
-  applyBtn: {
-    backgroundColor: '#0B5D3B',
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    justifyContent: 'center',
-  },
-  applyBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
   menuGroup: {
     backgroundColor: '#FFFFFF',
     borderRadius: 22,
@@ -1363,14 +1267,18 @@ const styles = StyleSheet.create({
   segBtnActive: { backgroundColor: '#0B5D3B' },
   segText: { fontSize: 12, fontWeight: '800', color: '#5E6B63' },
   segTextActive: { color: '#FFFFFF' },
+  noticeRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  labelRow: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 },
+  fieldLabel: { color: '#40534A', fontSize: 13, fontWeight: '800', letterSpacing: 0.3 },
   input: {
+    minHeight: 48,
     borderWidth: 1,
     borderColor: '#DDD4C4',
     backgroundColor: '#FBF9F4',
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    fontSize: 13,
+    fontSize: 16,
     color: '#18221D',
   },
   primaryBtn: {

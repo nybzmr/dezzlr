@@ -135,7 +135,7 @@ mysqlbinlog --no-defaults --verify-binlog-checksum --start-position="$START_POS"
 
 A replay error requires a fresh restore. Retrying in place can duplicate writes. An incomplete chain limits recovery to the last verified commit. The operator records the lost interval and removes sensitive extracts after validation.
 
-The disposable local drill requires mysqlbinlog on the host.
+The disposable local drill requires mysqlbinlog on the host. It writes nonempty private and public file probes and a synthetic payout field encrypted with a temporary key. After restoring to fresh volumes, it compares SHA-256 hashes, checks owner-only file permissions and API read/write access, decrypts the restored field and verifies a post-dump row after log replay. This checks local recovery mechanics. Independent key custody, off-host storage and public failover require separate rehearsal.
 
 ```sh
 node scripts/production.test.mjs --boot --replay

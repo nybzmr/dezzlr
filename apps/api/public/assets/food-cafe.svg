@@ -11,5 +11,5 @@
   <rect x="435" y="205" width="46" height="76" rx="22" fill="none" stroke="#064e3b" stroke-width="15"/>
   <ellipse cx="360" cy="175" rx="75" ry="15" fill="#78350f"/>
   <path d="M335 142 Q326 124 340 110 M375 144 Q366 122 380 108" stroke="#047857" stroke-width="7" stroke-linecap="round" fill="none"/>
-  <text x="40" y="96" font-family="system-ui, sans-serif" font-size="24" font-weight="800" fill="#064e3b">CAFE &amp; SANDWICH COMBO</text>
+  <text x="40" y="96" font-family="system-ui, sans-serif" font-size="24" font-weight="800" fill="#064e3b">CAFE AND SANDWICH COMBO</text>
 </svg>

@@ -175,6 +175,7 @@ describe('OrdersPage UX', () => {
       }),
       baseOrder({
         id: 'ord-exp',
+        authorizationNotCaptured: true,
         orderNumber: 'DZ-20261214-EXP001',
         status: 'EXPIRED',
         displayStatus: 'EXPIRED',
@@ -202,6 +203,7 @@ describe('OrdersPage UX', () => {
 
     expect(screen.getByText(/Refunded:\s*₹149 of ₹149/)).toBeTruthy();
     expect(screen.getByText('Not charged')).toBeTruthy();
+    expect(screen.getByText(/did not capture/)).toBeTruthy();
     expect(screen.queryByText('Total to pay now')).toBeNull();
     // Hidden until Details is expanded
     expect(screen.queryByText('DZ-FEE-20261215-49F778')).toBeNull();
@@ -301,4 +303,23 @@ it('does not report an empty order history when the connection fails', async () 
   render(<MemoryRouter><OrdersPage /></MemoryRouter>);
   expect(await screen.findByRole('alert')).toBeTruthy();
   expect(screen.queryByText(/No active orders|No orders yet/)).toBeNull();
+});
+
+it('rechecks the order after checkout closes even if the webhook confirmed first', async () => {
+  mockUseAuthCart.mockReturnValue({ session: { user: { id: 'buyer' } }, locale: 'en' });
+  mockApiFetch.mockResolvedValueOnce([baseOrder({ status: 'PAYMENT_PENDING', qrToken: null })])
+    .mockResolvedValueOnce({ provider: 'RAZORPAY', amountPaise: 27500, currency: 'INR' })
+    .mockResolvedValueOnce(baseOrder());
+  window.Razorpay = class {
+    constructor(private options: any) {}
+    open() { this.options.modal.ondismiss(); }
+  };
+  try {
+    render(<MemoryRouter><OrdersPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: /retry payment/i }));
+    expect(await screen.findByText(/Payment confirmed!/)).toBeTruthy();
+    expect(screen.queryByText(/Payment is unconfirmed/)).toBeNull();
+  } finally {
+    delete window.Razorpay;
+  }
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -11,13 +11,15 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { formatInr } from '@dezzlr/shared';
 import { useMobile } from '../../src/context/MobileContext';
 import { CustomerImpactSummary, mobileFetch } from '../../src/lib/api';
 
 export default function ImpactTab() {
-  const { session } = useMobile();
+  const { session, locale } = useMobile();
+  const hi = locale === 'hi';
+  const [failed, setFailed] = useState(false);
   const { width } = useWindowDimensions();
   const containerStyle = {
     width: '100%' as const,
@@ -29,25 +31,31 @@ export default function ImpactTab() {
   const [loading, setLoading] = useState(false);
 
   const loadImpact = useCallback(async () => {
-    if (!session) return;
+    if (!session) {
+      setData(null);
+      return;
+    }
+    setFailed(false);
     setLoading(true);
     try {
       const res = await mobileFetch<CustomerImpactSummary>('/orders/impact');
       setData(res);
     } catch {
-      // Non-blocking
+      setFailed(true);
     } finally {
       setLoading(false);
     }
   }, [session]);
 
-  useEffect(() => {
-    void loadImpact();
-  }, [loadImpact]);
+  useFocusEffect(
+    useCallback(() => {
+      void loadImpact();
+    }, [loadImpact]),
+  );
 
   if (!session) {
     return (
-      <SafeAreaView style={styles.safe} edges={['top']}>
+      <SafeAreaView style={styles.safe} edges={[]}>
         <View style={[styles.container, containerStyle, { paddingTop: 24 }]}>
           <View style={styles.guestCard}>
             <View style={styles.iconCircle}>
@@ -55,12 +63,9 @@ export default function ImpactTab() {
             </View>
             <Text style={styles.guestTitle}>Your Rescue Impact</Text>
             <Text style={styles.guestSub}>
-              Sign in to see rupees saved, CO2 avoided, and surplus bakery & kitchen meals rescued.
+              Sign in to see rupees saved and surplus bakery & kitchen meals rescued.
             </Text>
-            <Pressable
-              onPress={() => router.push('/(tabs)/account')}
-              style={styles.primaryBtn}
-            >
+            <Pressable onPress={() => router.push('/(tabs)/account')} style={styles.primaryBtn}>
               <Text style={styles.primaryBtnText}>Sign In / Register</Text>
             </Pressable>
           </View>
@@ -69,45 +74,60 @@ export default function ImpactTab() {
     );
   }
 
+  if (!data) {
+    return <View style={styles.container}>
+      {failed ? <Pressable onPress={() => void loadImpact()}>
+        <Text accessibilityRole="alert" style={styles.muted}>{hi ? 'जानकारी नहीं मिली · पुनः प्रयास करें' : 'Unable to load impact · Retry'}</Text>
+      </Pressable> : <ActivityIndicator color="#0B5D3B" />}
+    </View>;
+  }
+
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
+    <SafeAreaView style={styles.safe} edges={[]}>
       <ScrollView
         contentContainerStyle={{ paddingBottom: 32 }}
-        refreshControl={
-          <RefreshControl refreshing={loading} onRefresh={() => void loadImpact()} />
-        }
+        refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void loadImpact()} />}
       >
         {/* Emerald Hero */}
         <View style={styles.headerBanner}>
           <View style={containerStyle}>
             <Text style={styles.headerKicker}>DEZZLR IMPACT</Text>
-            <Text style={styles.headerTitle}>Every pickup saves fresh food</Text>
+            <Text style={styles.headerTitle}>
+              {hi ? 'हर पिकअप से खाना बचता है' : 'Every pickup saves fresh food'}
+            </Text>
             <View style={styles.statsRow}>
               <View style={styles.statBox}>
-                <Text style={styles.statVal}>
-                  {formatInr(data?.totalMoneySavedPaise ?? 0)}
-                </Text>
+                <Text style={styles.statVal}>{formatInr(data?.totalMoneySavedPaise ?? 0)}</Text>
                 <Text style={styles.statLbl}>Saved by you</Text>
               </View>
               <View style={styles.statBox}>
                 <Text style={styles.statVal}>{data?.collectedOrdersCount ?? 0}</Text>
                 <Text style={styles.statLbl}>Orders collected</Text>
               </View>
-              <View style={styles.statBox}>
-                <Text style={styles.statVal}>
-                  {(data?.estimatedCo2AvoidedKg ?? 0).toFixed(1)} kg
-                </Text>
-                <Text style={styles.statLbl}>CO2 avoided</Text>
-              </View>
             </View>
           </View>
         </View>
 
         <View style={[styles.container, containerStyle]}>
-          {loading && !data ? (
-            <ActivityIndicator color="#0B5D3B" style={{ marginTop: 24 }} />
-          ) : null}
-
+          {failed && (
+            <Pressable onPress={() => void loadImpact()}>
+              <Text style={styles.muted}>Unable to refresh impact · Retry</Text>
+            </Pressable>
+          )}
+          {data && (
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>{hi ? 'भोजन की कीमत' : 'Food value'}</Text>
+              <Text style={styles.muted}>
+                {hi ? 'मूल कीमत' : 'Original price'} · {formatInr(data.totalOriginalValuePaise)}
+              </Text>
+              <Text style={styles.rescueSaved}>
+                {hi ? 'भुगतान' : 'Paid for food'} · {formatInr(data.totalPaidFoodPaise)}
+              </Text>
+              <Text style={styles.muted}>
+                {hi ? 'समुदाय में बचाए गए आइटम' : 'Items rescued by the community'} · {data.communityStats.totalItemsRescued}
+              </Text>
+            </View>
+          )}
           <View style={styles.twoCol}>
             <View style={styles.metricCard}>
               <Ionicons name="scale-outline" size={20} color="#0B5D3B" />
@@ -115,17 +135,16 @@ export default function ImpactTab() {
                 {(data?.estimatedFoodSavedKg ?? 0).toFixed(2)} kg
               </Text>
               <Text style={styles.metricLabel}>
-                Estimated surplus rescued ({data?.totalItemsRescued ?? 0} items)
+                Estimated surplus rescued ({data?.totalItemsRescued ?? 0} {data?.totalItemsRescued === 1 ? 'item' : 'items'})
               </Text>
             </View>
 
             <View style={styles.metricCard}>
               <Ionicons name="earth-outline" size={20} color="#0B5D3B" />
-              <Text style={styles.metricBig}>
-                {data?.communityStats.totalOrdersCollected ?? 0}
-              </Text>
+              <Text style={styles.metricBig}>{data?.communityStats.totalOrdersCollected ?? 0}</Text>
               <Text style={styles.metricLabel}>
-                Community pickups ({(data?.communityStats.estimatedFoodSavedKg ?? 0).toFixed(1)} kg food rescued)
+                Community pickups ({(data?.communityStats.estimatedFoodSavedKg ?? 0).toFixed(1)} kg
+                food rescued)
               </Text>
             </View>
           </View>
@@ -150,12 +169,8 @@ export default function ImpactTab() {
                     </Text>
                   </View>
                   <View style={{ alignItems: 'flex-end' }}>
-                    <Text style={styles.rescueSaved}>
-                      Saved {formatInr(rescue.savedPaise)}
-                    </Text>
-                    <Text style={styles.rescueSub}>
-                      {rescue.foodSavedKg.toFixed(2)} kg
-                    </Text>
+                    <Text style={styles.rescueSaved}>Saved {formatInr(rescue.savedPaise)}</Text>
+                    <Text style={styles.rescueSub}>{rescue.foodSavedKg.toFixed(2)} kg</Text>
                   </View>
                 </Pressable>
               ))
@@ -170,6 +185,9 @@ export default function ImpactTab() {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#F6F1E7' },
   headerBanner: {
+    marginHorizontal: 16,
+    marginTop: 12,
+    borderRadius: 24,
     backgroundColor: '#0B5D3B',
     paddingHorizontal: 18,
     paddingTop: 14,

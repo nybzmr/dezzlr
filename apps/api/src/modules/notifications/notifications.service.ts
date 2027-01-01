@@ -299,8 +299,8 @@ export class NotificationsService {
     const rows = await this.db.query<RowDataPacket[]>(
       `SELECT id, type, title, body, metadata_json, is_read, created_at
        FROM notifications
-       WHERE user_id = ?
-       ORDER BY created_at DESC
+       WHERE user_id = ? AND type <> 'REFERRAL_ACCEPTED'
+       ORDER BY created_at DESC, id DESC
        LIMIT 50`,
       [userId],
     );

@@ -1,32 +1,13 @@
-import crypto from 'node:crypto';
-import { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
+import { RowDataPacket } from 'mysql2/promise';
 import { PRIVACY_NOTICE_VERSION, SupportedLocale, UpdateProfileInput, UserDietPreference } from '@dezzlr/shared';
 import { Errors } from '../../common/errors';
-import { retryUnique } from '../../database/identifiers';
-import { DatabaseService, SqlExecutor } from '../../database/database.service';
+import { DatabaseService } from '../../database/database.service';
 import { AuditService } from '../audit/audit.service';
-import { NotificationsService } from '../notifications/notifications.service';
-
-export async function assignReferral(conn: SqlExecutor, userId: string): Promise<string> {
-  return retryUnique(['users.uq_users_referral_code'], async () => {
-    const code = `DZ${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
-    const [result] = await conn.execute<ResultSetHeader>(
-      'UPDATE users SET referral_code = ? WHERE id = ? AND referral_code IS NULL',
-      [code, userId],
-    );
-    if (result.affectedRows) return code;
-    // A concurrent profile read may have won the conditional update.
-    const [rows] = await conn.query<RowDataPacket[]>('SELECT referral_code FROM users WHERE id = ?', [userId]);
-    if (!rows[0]?.referral_code) throw Errors.notFound('USER_NOT_FOUND', 'User not found');
-    return String(rows[0].referral_code);
-  });
-}
 
 export class AccountService {
   constructor(
     private readonly db: DatabaseService,
     private readonly audit: AuditService,
-    private readonly notifications: NotificationsService | undefined,
     private readonly sendSecurityNoticeBestEffort: (email: string, fullName: string, title: string, body: string) => void,
   ) {}
 
@@ -334,116 +315,16 @@ export class AccountService {
     return this.getProfile(userId);
   }
 
-  async redeemReferralCode(
-    userId: string,
-    code: string,
-    meta?: { ip?: string; requestId?: string },
-  ) {
-    const cleanCode = code.trim().toUpperCase();
-    return this.db.withTransaction(async (conn) => {
-      const [userRows] = await conn.query<RowDataPacket[]>(
-        'SELECT id, full_name, referred_by_user_id FROM users WHERE id = ? LIMIT 1 FOR UPDATE',
-        [userId],
-      );
-      const user = userRows[0];
-      if (!user) {
-        throw Errors.notFound('USER_NOT_FOUND', 'User not found');
-      }
-      if (user.referred_by_user_id) {
-        throw Errors.conflict(
-          'REFERRAL_ALREADY_APPLIED',
-          'You have already applied an invite code to your account',
-        );
-      }
-
-      const [orderRows] = await conn.query<RowDataPacket[]>(
-        `SELECT COUNT(*) AS cnt
-         FROM orders
-         WHERE customer_id = ?
-           AND status IN ('CONFIRMED', 'COLLECTED', 'NO_SHOW_FORFEITED')`,
-        [userId],
-      );
-      if (Number(orderRows[0]?.cnt ?? 0) > 0) {
-        throw Errors.conflict(
-          'REFERRAL_BEFORE_FIRST_ORDER_ONLY',
-          'Invite codes can only be added before your first confirmed order',
-        );
-      }
-
-      const [referrerRows] = await conn.query<RowDataPacket[]>(
-        `SELECT id, full_name, status
-         FROM users
-         WHERE UPPER(referral_code) = ?
-         LIMIT 1`,
-        [cleanCode],
-      );
-      const referrer = referrerRows[0];
-      if (!referrer || referrer.status !== 'ACTIVE') {
-        throw Errors.notFound('REFERRAL_NOT_FOUND', 'Invite code not found');
-      }
-      if (String(referrer.id) === userId) {
-        throw Errors.badRequest(
-          'SELF_REFERRAL_FORBIDDEN',
-          'You cannot redeem your own invite code',
-        );
-      }
-
-      const now = new Date();
-      await conn.execute(
-        'UPDATE users SET referred_by_user_id = ?, referred_at = ? WHERE id = ?',
-        [referrer.id, now, userId],
-      );
-
-      const userFirstName = String(user.full_name).trim().split(/\s+/)[0] || 'A friend';
-      const referrerFirstName =
-        String(referrer.full_name).trim().split(/\s+/)[0] || 'Friend';
-
-      await this.notifications?.create(
-        {
-          userId: String(referrer.id),
-          type: 'REFERRAL_ACCEPTED',
-          title: `${userFirstName} accepted your Dezzlr invite`,
-          body: `${userFirstName} joined Dezzlr using your invite code ${cleanCode}.`,
-          metadata: { referredUserId: userId },
-        },
-        conn,
-      );
-
-      await this.audit.record(
-        {
-          actorUserId: userId,
-          actorRole: 'CUSTOMER',
-          action: 'REFERRAL_REDEEMED',
-          entityType: 'user',
-          entityId: userId,
-          after: { code: cleanCode, referrerUserId: referrer.id },
-          ipAddress: meta?.ip,
-          requestId: meta?.requestId,
-        },
-        conn,
-      );
-
-      return {
-        redeemed: true as const,
-        code: cleanCode,
-        referrerFirstName,
-        referredAt: now.toISOString(),
-      };
-    });
-  }
-
   async getProfile(userId: string) {
     const rows = await this.db.query<RowDataPacket[]>(
       `SELECT u.id, u.email, u.email_verified_at, u.google_sub, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale,
               u.diet_preference, u.preferred_city, u.preferred_locality_id, u.preferred_address, u.preferred_lat, u.preferred_lng, u.notifications_enabled,
-              u.referral_code, u.referred_by_user_id, u.referred_at, u.has_password_set,
+              u.has_password_set,
               u.full_name, u.role, u.status, u.created_at,
-              ref_u.full_name AS referred_by_name,
               COALESCE(m.id, ms.merchant_id) AS merchant_id,
               COALESCE(m.business_name, m2.business_name) AS business_name,
               COALESCE(m.verification_status, m2.verification_status) AS merchant_verification_status
        FROM users u
-       LEFT JOIN users ref_u ON ref_u.id = u.referred_by_user_id
        LEFT JOIN merchants m ON m.owner_user_id = u.id
        LEFT JOIN merchant_staff ms ON ms.user_id = u.id AND ms.is_active = 1
        LEFT JOIN merchants m2 ON m2.id = ms.merchant_id
@@ -454,17 +335,10 @@ export class AccountService {
     const r = rows[0];
     if (!r) throw Errors.notFound('USER_NOT_FOUND', 'User not found');
 
-    const referralCode = r.referral_code
-      ? String(r.referral_code)
-      : await assignReferral(this.db.getPool(), userId);
-
-    const [referralCountRows, orderStatRows, itemStatRows] = await Promise.all([
-      this.db.query<RowDataPacket[]>(
-        'SELECT COUNT(*) AS cnt FROM users WHERE referred_by_user_id = ?',
-        [userId],
-      ),
+    const [orderStatRows, itemStatRows] = await Promise.all([
       this.db.query<RowDataPacket[]>(
         `SELECT COUNT(*) AS total_orders,
+                SUM(reservation_fee_payment_status = 'PAID') AS paid_orders,
                 SUM(CASE WHEN status = 'COLLECTED' THEN 1 ELSE 0 END) AS collected_orders
          FROM orders
          WHERE customer_id = ?`,
@@ -508,24 +382,18 @@ export class AccountService {
         r.notifications_enabled === undefined
           ? true
           : Boolean(Number(r.notifications_enabled)),
-      referralCode,
       hasPasswordSet:
         r.has_password_set === undefined
           ? true
           : Boolean(Number(r.has_password_set)),
       hasGoogleLinked: Boolean(r.google_sub),
-      hasRedeemedReferral: Boolean(r.referred_by_user_id),
-      referredByFirstName: r.referred_by_name
-        ? String(r.referred_by_name).trim().split(/\s+/)[0] || null
-        : null,
-      referralCount: Number(referralCountRows[0]?.cnt ?? 0),
       stats: {
         totalOrders: Number(orderStatRows[0]?.total_orders ?? 0),
+        paidOrders: Number(orderStatRows[0]?.paid_orders ?? 0),
         collectedOrders: Number(orderStatRows[0]?.collected_orders ?? 0),
         rescuedUnits,
         moneySavedPaise: Number(itemStatRows[0]?.saved_paise ?? 0),
         foodSavedKg: Number((rescuedUnits * 0.65).toFixed(1)),
-        co2AvoidedKg: Number((rescuedUnits * 1.6).toFixed(1)),
       },
       fullName: String(r.full_name),
       role: String(r.role),

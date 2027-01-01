@@ -1,4 +1,4 @@
-import { Platform } from 'react-native';
+import { DeviceEventEmitter, Platform } from 'react-native';
 import { DisputeKind, ReservationFeeConfig } from '@dezzlr/shared';
 import {
   loadSecureSession,
@@ -15,6 +15,17 @@ const API_BASE_URL =
   process.env.EXPO_PUBLIC_API_URL?.replace(/\/$/, '') || DEFAULT_DEV_API;
 
 export const ASSET_BASE_URL = API_BASE_URL.replace(/\/api\/v1$/, '');
+export const isGatedPreview = API_BASE_URL === 'https://staging-api.dezzlr.com/api/v1';
+
+// The edge rejects an expired tester cookie before the API sees the request.
+// Do not treat this response as a revoked customer session or retry a write.
+function checkGate(response: Response) {
+  if (isGatedPreview && response.headers.get('x-dezzlr-gate') === 'required') {
+    DeviceEventEmitter.emit('dezzlr.staging.lock');
+    throw new Error('Reopen staging access to continue.');
+  }
+  return response;
+}
 
 export interface PublicPolicies {
   payoutHoldHours: number;
@@ -24,6 +35,7 @@ export interface PublicPolicies {
 }
 
 export interface PublicConfigResponse {
+  smsOtpEnabled?: boolean;
   emailOtpEnabled?: boolean;
   businessModel: string;
   feeRule: ReservationFeeConfig;
@@ -103,12 +115,10 @@ export interface CustomerImpactSummary {
   totalPaidFoodPaise: number;
   totalMoneySavedPaise: number;
   estimatedFoodSavedKg: number;
-  estimatedCo2AvoidedKg: number;
   communityStats: {
     totalOrdersCollected: number;
     totalItemsRescued: number;
     estimatedFoodSavedKg: number;
-    estimatedCo2AvoidedKg: number;
   };
   recentRescues: Array<{
     orderId: string;
@@ -137,6 +147,7 @@ export interface MobileOrderDetail {
   locationLng: number;
   pickupInstructions: string;
   status: string;
+  authorizationNotCaptured?: boolean;
   reservationFeePaymentStatus: string;
   merchantPaymentStatus: string;
   merchantConfirmedAmountPaise: number | null;
@@ -227,6 +238,7 @@ async function refreshSession(
           },
           body: JSON.stringify({ refreshToken }),
         });
+        checkGate(res);
         if (res.status === 401 || res.status === 403) {
           await saveSecureSession(null);
           onSessionChanged?.(null);
@@ -266,7 +278,7 @@ export async function mobileFetch<T>(
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...headers,
       },
-    });
+    }).then(checkGate);
 
   let res = await exec(usedToken);
 

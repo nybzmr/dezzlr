@@ -3892,7 +3892,10 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(200);
     expect(pageRes.headers['content-type']).toContain('text/html');
     expect(pageRes.text).toContain('https://checkout.razorpay.com/v1/checkout.js');
-    expect(pageRes.text).toContain('No cancellation after payment');
+    expect(pageRes.text).toContain('Pay before');
+    expect(pageRes.text).toContain('refunded in full');
+    expect(pageRes.text).toContain(`href="dezzlr://payment-result?orderId=${orderId}"`);
+    expect(pageRes.text).not.toContain('&status=');
     const checkoutCsp = String(pageRes.headers['content-security-policy'] ?? '');
     expect(checkoutCsp).toContain('https://checkout.razorpay.com');
     expect(checkoutCsp).toContain('https://api.razorpay.com');
@@ -3943,6 +3946,12 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       })
       .expect(401);
 
+    const expiredBrowser = await request(app.getHttpServer())
+      .get(`${prefix}/checkout/${attemptId}`).set('Accept', 'text/html')
+      .query({ t: expiredToken }).expect(401);
+    expect(expiredBrowser.text).toContain('href="dezzlr://payment-result"');
+    expect(expiredBrowser.text).not.toContain(orderId);
+
     // Wrong-customer token is rejected (403) on GET & POST complete
     const wrongCustToken = signCheckoutToken(
       { attemptId, customerId: custB.userId },
@@ -3990,7 +3999,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       `${gatewayOrderId}|${gatewayPaymentId}`,
     );
 
-    // Invalid Razorpay signature with valid token redirects with status=failed
+    // Invalid Razorpay signature with valid token cannot determine the order outcome
     const badSigComplete = await request(app.getHttpServer())
       .post(`${prefix}/checkout/${attemptId}/complete`)
       .query({ t: validToken })
@@ -4001,10 +4010,10 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       })
       .expect(302);
     expect(badSigComplete.headers.location).toBe(
-      `dezzlr://payment-result?orderId=${orderId}&status=failed`,
+      `dezzlr://payment-result?orderId=${orderId}`,
     );
 
-    // Valid token + valid Razorpay payload confirms order and redirects with status=success
+    // Valid token + valid Razorpay payload confirms order and returns to its authenticated detail
     const completeRes = await request(app.getHttpServer())
       .post(`${prefix}/checkout/${attemptId}/complete`)
       .query({ t: validToken })
@@ -4015,13 +4024,22 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       })
       .expect(302);
     expect(completeRes.headers.location).toBe(
-      `dezzlr://payment-result?orderId=${orderId}&status=success`,
+      `dezzlr://payment-result?orderId=${orderId}`,
     );
+
+    const replay = await request(app.getHttpServer())
+      .post(`${prefix}/checkout/${attemptId}/complete`).set('Accept', 'text/html')
+      .query({ t: validToken }).type('form').send({}).expect(200);
+    expect(replay.text).toContain(`href="dezzlr://payment-result?orderId=${orderId}"`);
+    expect(replay.text).not.toContain('status=failed');
 
     const orderAfter = await request(app.getHttpServer())
       .get(`${prefix}/orders/${orderId}`)
       .set('Authorization', `Bearer ${custA.token}`)
       .expect(200);
+    const profile = await request(app.getHttpServer()).get(`${prefix}/auth/me`)
+      .set('Authorization', `Bearer ${custA.token}`).expect(200);
+    expect(profile.body.stats).toMatchObject({ paidOrders: 1, collectedOrders: 0 });
     expect(orderAfter.body.status).toBe('CONFIRMED');
     expect(orderAfter.body.qrToken).toBeTruthy();
     expect(orderAfter.body.pickupCode).toBeTruthy();
@@ -4189,7 +4207,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(403);
   });
 
-  it('17. Phase 9: Profile updation, referral invite redemption, favorites/usuals alerts, VEG/EGG/NON_VEG bakery filtering & customer impact', async () => {
+  it('17. Phase 9: Profile updation, retired referrals, favorites/usuals alerts, VEG/EGG/NON_VEG bakery filtering & customer impact', async () => {
     const m = await registerVerifiedMerchant('p9-bakery');
     const c1 = await registerCustomer('p9-c1');
     const c2 = await registerCustomer('p9-c2');
@@ -4199,7 +4217,9 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .get(`${prefix}/auth/me`)
       .set('Authorization', `Bearer ${c1.token}`)
       .expect(200);
-    expect(me1.body.referralCode).toMatch(/^DZ[A-Z0-9]+$/);
+    expect(me1.body).not.toHaveProperty('referralCode');
+    expect(me1.body.stats).toMatchObject({ paidOrders: 0, collectedOrders: 0 });
+    expect(me1.body.stats).not.toHaveProperty('co2AvoidedKg');
     expect(me1.body.dietPreference).toBe('ALL');
 
     const upd1 = await request(app.getHttpServer())
@@ -4226,27 +4246,10 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .send({ email: 'sample-updated@test.local' })
       .expect(409);
 
-    // 2. Referral invite redemption inside profile
     await request(app.getHttpServer())
       .post(`${prefix}/auth/referral/redeem`)
       .set('Authorization', `Bearer ${c1.token}`)
-      .send({ code: me1.body.referralCode })
-      .expect(400);
-
-    const redeemRes = await request(app.getHttpServer())
-      .post(`${prefix}/auth/referral/redeem`)
-      .set('Authorization', `Bearer ${c2.token}`)
-      .send({ code: me1.body.referralCode })
-      .expect(200);
-    expect(redeemRes.body.redeemed).toBe(true);
-    expect(redeemRes.body.referrerFirstName).toBe('Sample');
-
-    // Cannot redeem twice
-    await request(app.getHttpServer())
-      .post(`${prefix}/auth/referral/redeem`)
-      .set('Authorization', `Bearer ${c2.token}`)
-      .send({ code: me1.body.referralCode })
-      .expect(409);
+      .send({ code: 'RETIRED' }).expect(404);
 
     // 3. Favorites / Your usuals bell alerts
     await request(app.getHttpServer())
@@ -5418,6 +5421,16 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(storeBefore.body.store.businessName).not.toBe(renamedStore);
     expect(storeBefore.body.listings.some((l: any) => l.id === listingRes.body.id)).toBe(true);
 
+    const found = await request(app.getHttpServer())
+      .get(`${prefix}/discovery/stores`).query({ q: `truffle pastry ${suffix}`, radiusKm: 10 }).expect(200);
+    expect(found.body.items[0].matchingItems).toEqual([{
+      id: listingRes.body.id, title: `Truffle Pastry ${suffix}`,
+      totalPaise: storeBefore.body.listings[0].estimatedTotalPayablePaise,
+    }]);
+    const shopOnly = await request(app.getHttpServer())
+      .get(`${prefix}/discovery/stores`).query({ q: storeBefore.body.store.businessName, radiusKm: 10 }).expect(200);
+    expect(shopOnly.body.items.find((i: any) => i.locationId === merchant.locationId).matchingItems).toEqual([]);
+
     const filtered = await request(app.getHttpServer())
       .get(`${prefix}/discovery/stores/${merchant.locationId}?maxTotalPaise=19900`)
       .expect(200);
@@ -6094,8 +6107,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
         }
       }
     }
-    expect({ routes, allowed }).toEqual({ routes: 133, allowed: 224 });
-    expect(pairings).toBe(371);
+    expect({ routes, allowed }).toEqual({ routes: 132, allowed: 223 });
+    expect(pairings).toBe(369); // Two customer actors no longer have the redemption route.
   });
 
   it('keeps two shop teams and their customer orders independent through pickup', async () => {
@@ -6476,6 +6489,57 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     }
   });
 
+  it('rejects last-minute reservations and clamps a valid hold to the pickup payment deadline', async () => {
+    const shop = await registerVerifiedMerchant('bookedge');
+    const listing = await publishListing(shop.token, shop.locationId);
+    const customer = await registerCustomer('bookedge');
+    const auth = 'Bearer ' + customer.token;
+    const reserve = () => request(app.getHttpServer()).post(prefix + '/reservations')
+      .set('Authorization', auth).send({locationId: shop.locationId, items: [{listingId: listing.id, quantity: 1}]});
+    await db.execute('UPDATE food_listings SET pickup_start=NOW(3)-INTERVAL 10 MINUTE, pickup_end=NOW(3)+INTERVAL 10 MINUTE WHERE id=?', [listing.id]);
+    expect((await reserve().expect(409)).body.code).toBe('BOOKING_CLOSED');
+    await db.execute('UPDATE food_listings SET pickup_end=NOW(3)+INTERVAL 11 MINUTE WHERE id=?', [listing.id]);
+    const { body: order } = await reserve().expect(201);
+    expect(Date.parse(order.reservationExpiresAt)).toBeLessThanOrEqual(Date.parse(order.pickupSlotEnd) - 300_000);
+    await db.execute('UPDATE orders SET pickup_slot_end=NOW(3)+INTERVAL 5 MINUTE WHERE id=?', [order.id]);
+    await request(app.getHttpServer()).post(prefix + '/orders/' + order.id + '/payment/initiate')
+      .set('Authorization', auth).send({}).expect(409);
+    expect(await db.query('SELECT id FROM payment_attempts WHERE order_id=?', [order.id])).toHaveLength(0);
+  });
+
+  it('declines a near-close authorization and refunds a subsequent capture exactly once', async () => {
+    const { order, attempt, auth } = await authorizedAttempt('paymentedge');
+    await db.execute('UPDATE orders SET pickup_slot_end = NOW(3) + INTERVAL 4 MINUTE WHERE id = ?', [order.id]);
+    const settle = app.get(PaymentsService);
+    const payment = {
+      gatewayOrderId: attempt.gatewayOrderId, gatewayPaymentId: 'pay_' + crypto.randomUUID(),
+      capturedAmountPaise: attempt.amountPaise, capturedCurrency: 'INR',
+      actorType: 'WEBHOOK' as const, actorId: null, rawPayload: {},
+    };
+    const capture = jest.spyOn(paymentGateway, 'capturePayment');
+    try {
+      for (let n = 0; n < 2; n++) {
+        await expect(settle.settleGatewayPayment({ ...payment, alreadyCaptured: false }))
+          .resolves.toMatchObject({ uncapturedAutoRelease: true });
+      }
+      expect(capture).not.toHaveBeenCalled();
+      const detail = () => request(app.getHttpServer()).get(prefix + '/orders/' + order.id).set('Authorization', auth).expect(200);
+      expect((await detail()).body).toMatchObject({ status: 'EXPIRED', authorizationNotCaptured: true, qrToken: null });
+      for (const alreadyCaptured of [true, true, false]) {
+        await settle.settleGatewayPayment({ ...payment, alreadyCaptured });
+      }
+      const refunds = await db.query<mysql.RowDataPacket[]>('SELECT id FROM refunds WHERE order_id=?', [order.id]);
+      expect(refunds).toHaveLength(1);
+      expect((await detail()).body).toMatchObject({ status: 'REFUND_REQUIRED', authorizationNotCaptured: false, qrToken: null });
+      await refundsService.processRefund(String(refunds[0]!.id));
+      await settle.settleGatewayPayment({ ...payment, alreadyCaptured: true });
+      expect((await detail()).body).toMatchObject({ status: 'REFUNDED', refundedPaise: attempt.amountPaise, qrToken: null });
+      expect(await db.query('SELECT id FROM refunds WHERE order_id=?', [order.id])).toHaveLength(1);
+    } finally {
+      capture.mockRestore();
+    }
+  });
+
   it('can capture a simulated authorization before a local payment ID is stored', async () => {
     const { attempt } = await authorizedAttempt('simauth');
     await expect(app.get(PaymentsService).settleGatewayPayment({
@@ -6485,13 +6549,15 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     })).resolves.toMatchObject({ status: 'CONFIRMED' });
   });
 
-  it.each(['slot', 'stock'])('rechecks %s after gateway capture before confirming recovered stock', async cause => {
-    const { order, attempt, listing } = await authorizedAttempt(cause === 'slot' ? 'clockmove' : 'foodstop');
+  it.each(['slot', 'stock', 'buffer'])('rechecks %s after gateway capture before confirming recovered stock', async cause => {
+    const { order, attempt, listing } = await authorizedAttempt('settlement-' + cause);
     await db.withTransaction(conn => app.get(ReservationsService)
       .releaseReservationInTx(conn, order.id, 'EXPIRED', 'SYSTEM', null, 'Hold expired'));
     const payment = 'pay_' + crypto.randomUUID();
     const capture = jest.spyOn(paymentGateway, 'capturePayment').mockImplementationOnce(async () => {
-      if (cause === 'slot') {
+      if (cause === 'buffer') {
+        await db.execute('UPDATE orders SET pickup_slot_end=NOW(3)+INTERVAL 4 MINUTE WHERE id=?', [order.id]);
+      } else if (cause === 'slot') {
         await db.execute('UPDATE orders SET pickup_slot_end = NOW(3) WHERE id = ?', [order.id]);
       } else {
         await db.execute("UPDATE food_listings SET status = 'MODERATED_BLOCKED' WHERE id = ?", [listing.id]);

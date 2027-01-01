@@ -62,13 +62,3 @@ it.each(['refunds', 'payout_batches', 'payout_batch_items', 'background_jobs'])(
     expect(conflict).toHaveBeenCalledTimes(1);
   },
 );
-
-it('returns the stored referral after a collision and a concurrent assignment', async () => {
-  const { assignReferral } = await import('../../src/modules/auth/account.service');
-  const execute = jest.fn().mockRejectedValueOnce({
-    code: 'ER_DUP_ENTRY', sqlMessage: "Duplicate entry 'code' for key 'users.uq_users_referral_code'",
-  }).mockResolvedValueOnce([{ affectedRows: 0 }]);
-  const query = jest.fn().mockResolvedValueOnce([[{ referral_code: 'DZWINNER' }]]);
-  expect(await assignReferral({ execute, query } as unknown as SqlExecutor, 'user')).toBe('DZWINNER');
-  expect(execute.mock.calls[0][1][0]).not.toBe(execute.mock.calls[1][1][0]);
-});

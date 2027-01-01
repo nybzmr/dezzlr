@@ -52,13 +52,13 @@ async function verifyGate() {
   });
   const host = 'staging.dezzlr.com';
   const path = probe+'?q=bread&limit=5';
-  async function call(servername, route, cookie, origin) {
+  async function call(servername, route, cookie, origin, extra='', pass=code) {
     const req = request({hostname:'127.0.0.1',servername,agent:false,
       ca:readFileSync('/tmp/data/caddy/pki/authorities/local/root.crt'),
       path:route,method:origin?'POST':'GET',headers:{Host:servername,
         ...(cookie?{Cookie:cookie}:{}),...(origin?{Origin:origin,'Content-Type':'application/x-www-form-urlencoded'}:{})}});
     const response = once(req,'response');
-    req.end(origin?'code='+code:undefined);
+    req.end(origin?'code='+pass+extra:undefined);
     const [res]=await response;
     let body='';
     for await (const chunk of res) body+=chunk;
@@ -81,6 +81,28 @@ async function verifyGate() {
     assert.equal(filtered.status,200);
     assert.equal(filtered.body,path);
     assert.equal((await call('staging-admin.dezzlr.com',path,cookie)).status,401);
+    const api='staging-api.dezzlr.com';
+    const origin='https://'+api;
+    const target='/api/v1/checkout/11111111-1111-4111-8111-111111111111?t=test.'+'a'.repeat(43);
+    const challenge=await call(api,target);
+    assert.equal(challenge.status,401);
+    assert.ok(!challenge.body.includes(target));
+    const handle=challenge.body.match(/name="resume" value="([a-f0-9]{48})"/)?.[1];
+    assert.ok(handle,'checkout context missing');
+    const field='&resume='+handle;
+    const wrong=await call(api,'/__access',null,origin,field,'wrong');
+    assert.equal(wrong.status,401);
+    assert.ok(wrong.body.includes(handle));
+    const unlocked=await call(api,'/__access',null,origin,field);
+    assert.equal(unlocked.status,303);
+    assert.equal(unlocked.headers.location,target);
+    assert.equal((await call(api,target,unlocked.headers['set-cookie'][0].split(';')[0])).body,target);
+    assert.equal((await call(api,'/__access',null,origin,field)).headers.location,undefined);
+    assert.equal((await call(api,'/__access',null,origin)).headers.location,'/health');
+    for(const url of [target+'&next=https://example.invalid','//example.invalid',probe]){
+      assert.ok(!(await call(api,url)).body.includes('name="resume"'));
+    }
+    console.log('Hosted checkout resume, retry, replay, native login and destination restrictions passed');
     console.log('Browser gate policy, authenticated query and host isolation passed');
   } finally {
     gate.kill();

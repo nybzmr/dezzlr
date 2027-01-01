@@ -42,7 +42,7 @@
   },
   "overrides": {
     "@expo/fingerprint@0.22.0": {
-      "minimatch": "11.0.13"
+      "minimatch": "11.0.33"
     },
     "react-native-svg@15.16.0": {
       "css-select": "7.0.0"

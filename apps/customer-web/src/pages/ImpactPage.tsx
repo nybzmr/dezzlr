@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Award, CloudRainWind, IndianRupee, Leaf, RefreshCw, ShoppingBag, Sparkles } from 'lucide-react';
+import { Award, IndianRupee, Leaf, RefreshCw, ShoppingBag, Sparkles } from 'lucide-react';
 import { formatInr, formatIstDate } from '@dezzlr/shared';
 import { AsyncButton, CollapsibleSection } from '@dezzlr/shared-ui';
 import { Link } from 'react-router-dom';
@@ -88,7 +88,7 @@ export function ImpactPage() {
             </h2>
             <p className="mx-auto mt-1 max-w-md text-xs text-[#5E6B63]">
               {locale === 'hi'
-                ? 'पूर्ण हुए ऑर्डर से आपकी बचत और बचाए गए CO₂e की गणना देखने के लिए साइन इन करें।'
+                ? 'पूर्ण हुए ऑर्डर से आपकी बचत और बचाए गए भोजन का अनुमान देखने के लिए साइन इन करें।'
                 : 'Sign in to see how much money you have saved and how many kilograms of bakery & food items you have kept from going to waste.'}
             </p>
             <Link
@@ -99,8 +99,8 @@ export function ImpactPage() {
             </Link>
           </div>
         ) : loading && !impact ? (
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            {[1, 2, 3, 4].map((n) => (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {[1, 2, 3].map((n) => (
               <div
                 key={n}
                 className="h-28 animate-pulse rounded-2xl border border-[#E6DFD1] bg-white"
@@ -140,7 +140,7 @@ export function ImpactPage() {
                 </button>
               </div>
             )}
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="rounded-2xl border border-[#E6DFD1] bg-white p-4 shadow-xs">
                 <div className="flex items-center justify-between text-xs font-bold text-[#5E6B63]">
                   <span>{locale === 'hi' ? 'कुल बचत' : 'Money saved'}</span>
@@ -164,7 +164,7 @@ export function ImpactPage() {
                 </div>
                 <div className="mt-1 text-[11px] text-[#5E6B63]">
                   {impact?.collectedOrdersCount ?? 0}{' '}
-                  {locale === 'hi' ? 'पूर्ण ऑर्डर' : 'collected orders'}
+                  {locale === 'hi' ? 'पूर्ण ऑर्डर' : impact?.collectedOrdersCount === 1 ? 'collected order' : 'collected orders'}
                 </div>
               </div>
 
@@ -181,18 +181,6 @@ export function ImpactPage() {
                 </div>
               </div>
 
-              <div className="rounded-2xl border border-[#0B5D3B]/15 bg-[#E3F2EA] p-4 shadow-xs">
-                <div className="flex items-center justify-between text-xs font-bold text-[#0B5D3B]">
-                  <span>{locale === 'hi' ? 'CO₂e उत्सर्जन रोका' : 'CO₂e avoided'}</span>
-                  <CloudRainWind className="h-4 w-4 text-[#0B5D3B]" />
-                </div>
-                <div className="mt-2 text-2xl font-extrabold text-[#0B5D3B] tabular-nums">
-                  {impact?.estimatedCo2AvoidedKg ?? 0} kg
-                </div>
-                <div className="mt-1 text-[11px] text-[#245940]">
-                  {locale === 'hi' ? 'अनुमानित कार्बन बचत' : 'Estimated climate impact'}
-                </div>
-              </div>
             </div>
 
             {impact?.communityStats && (
@@ -208,12 +196,11 @@ export function ImpactPage() {
                     <span className="text-xs text-emerald-100">
                       {locale === 'hi'
                         ? 'आइटम पूरे शहर में बचाए गए'
-                        : 'items rescued across local bakeries & kitchens'}
+                        : impact.communityStats.totalItemsRescued === 1 ? 'item rescued locally' : 'items rescued locally'}
                     </span>
                   </div>
                   <div className="text-xs font-semibold text-emerald-100">
-                    {impact.communityStats.estimatedFoodSavedKg} kg food ·{' '}
-                    {impact.communityStats.estimatedCo2AvoidedKg} kg CO₂e avoided
+                    {impact.communityStats.estimatedFoodSavedKg} kg food
                   </div>
                 </div>
               </div>

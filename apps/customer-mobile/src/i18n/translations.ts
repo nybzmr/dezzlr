@@ -45,9 +45,9 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     retryPaymentButton: 'Retry Payment',
     processingPayment: 'Opening Checkout...',
     checkingPaymentStatus: 'Checking payment status...',
-    paymentNotCompletedUntil: 'Payment not completed, you can retry until',
+    paymentUnconfirmed: 'Payment is unconfirmed. If debited, do not pay again. Check Orders or contact Help.',
     paymentConfirmedMessage: 'Payment confirmed! Your pickup QR ticket is ready.',
-    holdExpiredMessage: 'Reservation hold expired before payment was completed.',
+    holdExpiredMessage: 'Reservation expired. If debited, check Orders for refund updates.',
     cancelHold: 'Release unpaid hold',
 
     // Confirmed QR Ticket
@@ -59,7 +59,7 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     // Status Badges
     status_RESERVED: 'Reserved',
     status_FEE_PENDING: 'Payment pending',
-    status_PAYMENT_PENDING: 'Awaiting payment',
+    status_PAYMENT_PENDING: 'Payment pending',
     status_CONFIRMED: 'Confirmed',
     status_COLLECTED: 'Collected',
     status_EXPIRED: 'Hold expired',
@@ -194,12 +194,6 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     step3Body:
       'Present your QR or pickup code at the store counter. Nothing extra to pay there.',
 
-    // Profile & Invite (Inside You)
-    inviteCardTitle: 'Invite a friend',
-    inviteCardSubtitle: 'Share your invite code so friends can join Dezzlr.',
-    redeemInviteTitle: 'Did a friend invite you?',
-    redeemInviteSubtitle: 'Add their invite code before your first order',
-    applyInviteCode: 'Apply code',
     nameAndEmailTitle: 'Name and email',
     nameAndEmailSubtitle: 'Used on your pickup ticket and invoices',
     emailVerificationTitle: 'Email Verification',
@@ -252,9 +246,6 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     step2Body: 'ऑर्डर में अपना QR टिकट और 6 अक्षरों या अंकों वाला कोड देखें। इसे सिर्फ़ एक बार इस्तेमाल कर सकते हैं।',
     step3Title: 'कोड दिखाएं और आइटम लें',
     step3Body: 'काउंटर पर QR या कोड दिखाएं। दुकान पर कोई अतिरिक्त भुगतान नहीं।',
-    inviteCardSubtitle: 'अपना आमंत्रण कोड साझा करें ताकि दोस्त भी जुड़ सकें।',
-    redeemInviteSubtitle: 'पहले ऑर्डर से पहले उनका कोड जोड़ें',
-    applyInviteCode: 'कोड लागू करें',
     nameAndEmailSubtitle: 'आपके पिकअप कोड और रसीद के लिए',
     passwordSecuritySubtitleSet: 'पासवर्ड बदलें या रीसेट करें',
     passwordSecuritySubtitleUnset: 'ईमेल लॉगिन के लिए पासवर्ड सेट करें',
@@ -288,8 +279,6 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     activeTab: 'सक्रिय',
     pastTab: 'पिछले',
     seeTonightsItems: 'आज के आइटम देखें',
-    inviteCardTitle: 'मित्र को आमंत्रित करें',
-    redeemInviteTitle: 'क्या किसी मित्र ने आमंत्रित किया?',
     nameAndEmailTitle: 'नाम और ईमेल',
     emailVerificationTitle: 'ईमेल सत्यापन',
     verifyEmailPromptTitle: 'खाता सुरक्षित करने के लिए ईमेल सत्यापित करें',
@@ -348,9 +337,9 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     retryPaymentButton: 'भुगतान फिर से करें',
     processingPayment: 'चेकआउट खुल रहा है...',
     checkingPaymentStatus: 'भुगतान स्थिति की जांच हो रही है...',
-    paymentNotCompletedUntil: 'भुगतान पूरा नहीं हुआ, आप इस समय तक फिर प्रयास कर सकते हैं:',
+    paymentUnconfirmed: 'भुगतान की पुष्टि बाकी है। पैसे कटे हैं तो दोबारा भुगतान न करें। ऑर्डर देखें या मदद लें।',
     paymentConfirmedMessage: 'भुगतान की पुष्टि हो गई! आपका पिकअप QR टिकट तैयार है।',
-    holdExpiredMessage: 'भुगतान पूरा होने से पहले आरक्षण होल्ड समाप्त हो गया।',
+    holdExpiredMessage: 'आरक्षण समाप्त हुआ। पैसे कटे हैं तो रिफंड के लिए ऑर्डर देखें।',
     cancelHold: 'बिना भुगतान वाला होल्ड छोड़ें',
 
     // Confirmed QR Ticket

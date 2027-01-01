@@ -1,3 +1,5 @@
+import { bookingLabel } from '@dezzlr/shared';
+import { useBookingWindow } from '../lib/useBookingWindow';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
@@ -17,6 +19,7 @@ import {
   formatInr,
   includedFees,
   formatIstDate,
+  matchesItem,
   formatListingCategoryLabel,
 } from '@dezzlr/shared';
 import { ButtonSpinner, useToast } from '@dezzlr/shared-ui';
@@ -25,6 +28,13 @@ import { DietaryBadge } from '../components/DietaryBadge';
 import { PickupSlotBanner } from '../components/PickupSlotBanner';
 import { useAuthCart } from '../context/AuthCartContext';
 import { ApiError, apiFetch, StorefrontDetailResponse } from '../lib/api';
+
+function BookingDeadline({ end, locale }: { end: string; locale: string }) {
+  const timestamp = Date.parse(end);
+  const open = useBookingWindow(timestamp);
+  const text = bookingLabel(timestamp, locale, open);
+  return <p className="text-xs font-semibold text-stone-700">{text}</p>;
+}
 
 export function StoreDetailPage() {
   const { locationId } = useParams<{ locationId: string }>();
@@ -36,6 +46,12 @@ export function StoreDetailPage() {
   const [storefront, setStorefront] = useState<StorefrontDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [search, setSearch] = useState(filters.get('q') ?? '');
+  useEffect(() => {
+    setSearch(filters.get('q') ?? '');
+    setCategoryFilter('');
+    setDietFilter('');
+  }, [filters, locationId]);
   const [categoryFilter, setCategoryFilter] = useState('');
   const [dietFilter, setDietFilter] = useState('');
   const [togglingFollow, setTogglingFollow] = useState(false);
@@ -78,11 +94,12 @@ export function StoreDetailPage() {
   const visibleListings = useMemo(() => {
     if (!storefront) return [];
     return storefront.listings.filter((l) => {
+      if (!matchesItem(l, search)) return false;
       if (categoryFilter && l.category !== categoryFilter) return false;
       if (dietFilter && l.dietaryType !== dietFilter) return false;
       return true;
     });
-  }, [storefront, categoryFilter, dietFilter]);
+  }, [storefront, categoryFilter, dietFilter, search]);
 
   const handleToggleFollow = async () => {
     if (!locationId || togglingFollow) return;
@@ -359,13 +376,18 @@ export function StoreDetailPage() {
           </div>
         </div>
 
+        <input type="search" value={search} maxLength={100} onChange={e => setSearch(e.target.value)}
+          placeholder={locale === 'hi' ? 'इस दुकान में खोजें' : 'Search this shop'}
+          aria-label={locale === 'hi' ? 'इस दुकान में खोजें' : 'Search this shop'}
+          className="w-full rounded-xl border border-stone-300 bg-white p-3 text-stone-900" />
         {visibleListings.length === 0 ? (
           <div className="rounded-3xl border border-dashed border-[#D8D0C2] bg-white p-8 text-center text-xs text-stone-600">
             <p>No available items match this filter at {location.name} right now.</p>
-            {(categoryFilter || dietFilter) && (
+            {(search || categoryFilter || dietFilter) && (
               <button
                 type="button"
                 onClick={() => {
+                  setSearch('');
                   setCategoryFilter('');
                   setDietFilter('');
                 }}
@@ -426,6 +448,7 @@ export function StoreDetailPage() {
                       )}
                     </div>
 
+                    <BookingDeadline end={item.pickupEnd} locale={locale} />
                     <PickupSlotBanner
                       pickupStart={item.pickupStart}
                       pickupEnd={item.pickupEnd}

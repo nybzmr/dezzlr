@@ -1,3 +1,4 @@
+import { canBook, PAYMENT_BUFFER_MS } from '@dezzlr/shared';
 import { lockPilot, countReservation, checkShopLimit } from '../platform/pilot';
 import { insertId, retryUnique } from '../../database/identifiers';
 import { parseDateRange } from '../../common/date-range';
@@ -226,6 +227,9 @@ export class ReservationsService {
               `Pickup window or freshness validity for "${listing.title}" has ended`,
             );
           }
+          if (!canBook(pickupEndMs, nowMs)) {
+            throw Errors.conflict('BOOKING_CLOSED', 'Booking closes 10 minutes before pickup ends. Choose a later window.');
+          }
           slotStartMs = Math.max(slotStartMs, pickupStartMs);
           slotEndMs = Math.min(slotEndMs, pickupEndMs);
 
@@ -329,7 +333,7 @@ export class ReservationsService {
           totals.platformFeePaise + totals.platformFeeTaxPaise;
 
         const expiresAt = new Date(
-          nowMs + this.config.RESERVATION_TTL_SECONDS * 1000,
+          Math.min(nowMs + this.config.RESERVATION_TTL_SECONDS * 1000, slotEndMs - PAYMENT_BUFFER_MS),
         );
         const expiryJobRunAt = new Date(
           expiresAt.getTime() + this.config.RESERVATION_EXPIRY_GRACE_SECONDS * 1000,
@@ -867,6 +871,8 @@ export class ReservationsService {
 
     const orders = await this.db.query<RowDataPacket[]>(
       `SELECT o.*, m.business_name, m.contact_phone, m.fssai_license_no,
+              EXISTS (SELECT 1 FROM payment_attempts pa WHERE pa.order_id = o.id
+                      AND pa.status = 'FAILED' AND pa.failure_code = 'UNCAPTURED_HOLD_CLOSED') AS uncaptured_auth,
               ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.city, ml.phone AS location_phone, ml.pickup_instructions,
               od.id AS dispute_id, od.status AS dispute_row_status, od.kind AS dispute_kind,
               od.resolution AS dispute_resolution, od.description AS dispute_description,
@@ -918,6 +924,8 @@ export class ReservationsService {
 
     const rows = await this.db.query<RowDataPacket[]>(
       `SELECT o.*, m.business_name, m.contact_phone, m.fssai_license_no,
+              EXISTS (SELECT 1 FROM payment_attempts pa WHERE pa.order_id = o.id
+                      AND pa.status = 'FAILED' AND pa.failure_code = 'UNCAPTURED_HOLD_CLOSED') AS uncaptured_auth,
               ml.name AS location_name, ml.address_line1, ml.neighborhood, ml.city, ml.phone AS location_phone, ml.pickup_instructions,
               CAST(ml.lat AS DOUBLE) AS lat, CAST(ml.lng AS DOUBLE) AS lng,
               od.id AS dispute_id, od.status AS dispute_row_status, od.kind AS dispute_kind,
@@ -1109,7 +1117,7 @@ export class ReservationsService {
         : Date.now() + 3600_000;
 
     let qrToken: string | null = null;
-    if (includeQrForCustomer && status === 'CONFIRMED' && o.qr_nonce) {
+    if (includeQrForCustomer && status === 'CONFIRMED' && maxPickupEndMs > Date.now() && o.qr_nonce) {
       qrToken = signQrToken(
         {
           v: 1,
@@ -1220,6 +1228,9 @@ export class ReservationsService {
       displayStatusLabel: displayMeta.label,
       refundBadge: displayMeta.refundBadge,
       statusSummaryNote: displayMeta.summaryNote,
+      ...(includeQrForCustomer ? {
+        authorizationNotCaptured: Boolean(Number(o.uncaptured_auth)) && ['EXPIRED', 'CANCELLED'].includes(status),
+      } : {}),
       reservationFeePaymentStatus: String(o.reservation_fee_payment_status ?? 'UNPAID'),
       merchantPaymentStatus: String(o.merchant_payment_status ?? 'UNPAID'),
       merchantConfirmedAmountPaise:
@@ -1275,7 +1286,7 @@ export class ReservationsService {
       canDispute: disputeEligibility.canDispute,
       disputeDeadlineAt: disputeEligibility.disputeDeadlineAt,
       disputeAllowedKinds: disputeEligibility.allowedKinds,
-      ...(includeQrForCustomer ? {pickupCode:status === 'CONFIRMED' ? o.pickup_code : null, qrToken} : {}),
+      ...(includeQrForCustomer ? {pickupCode:qrToken ? o.pickup_code : null, qrToken} : {}),
       hasReview: Boolean(Number(o.has_review ?? 0)),
       createdAt: o.created_at,
       items: items.map((i) => {
@@ -1361,12 +1372,10 @@ export class ReservationsService {
       totalPaidFoodPaise,
       totalMoneySavedPaise,
       estimatedFoodSavedKg: Number((totalItemsRescued * 0.65).toFixed(1)),
-      estimatedCo2AvoidedKg: Number((totalItemsRescued * 1.6).toFixed(1)),
       communityStats: {
         totalOrdersCollected: Number(communityRows[0]?.community_orders ?? 0),
         totalItemsRescued: communityUnits,
         estimatedFoodSavedKg: Number((communityUnits * 0.65).toFixed(1)),
-        estimatedCo2AvoidedKg: Number((communityUnits * 1.6).toFixed(1)),
       },
       recentRescues: recentRows.map((r) => {
         const itemsCount = Number(r.items_count ?? 0);

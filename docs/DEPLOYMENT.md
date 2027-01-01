@@ -57,6 +57,8 @@ Inside the API container, use `/health` for liveness and `/ready` for database r
 
 ## SMS and push delivery
 
+The customer apps read `smsOtpEnabled` and `emailOtpEnabled` from public configuration. With both disabled and Google unavailable, recovery directs testers to the person who invited them. Use a preverified disposable customer for checkout. Registration does not bypass phone verification. Keep local OAuth clients and secrets out of public staging.
+
 The `sms_daily_usage` table stores durable counters. Phone verification, password reset and password change share **200 paid MSG91 requests per IST calendar day**. The API reserves each request in MySQL before sending. Provider errors and timeouts consume a slot. After 200, legitimate requests also receive HTTP 429 until midnight IST (18:30 UTC). Console messages are excluded. Keep the host clock synchronized. The limit covers this installation's requests, with no guarantee about message segments, external sends or rupee charges.
 
 The operator reconciles daily usage against provider records after a restore and before enabling sends. Process counters reset on restart.
@@ -232,7 +234,7 @@ Mobile engineers use this guide to configure the Expo customer app, export bundl
 
 ### Configuration
 
-The [app configuration](../apps/customer-mobile/app.json) uses `com.dezzlr.customer` on both platforms. Expo Router handles the payment return at `dezzlr://payment-result`. The app fetches the order from the API before displaying a ticket. SecureStore holds credentials. Location denial leaves locality search available.
+The [app configuration](../apps/customer-mobile/app.json) uses `com.dezzlr.customer` on both platforms. Expo Router handles the payment return at `dezzlr://payment-result`. The link selects an order only. Ignore legacy status parameters. Invalid or expired checkout links offer a return to Orders. On return the app fetches the authenticated order before showing a new ticket. Web and mobile check unresolved payments for up to 90 seconds at elevated frequency. A timeout or browser dismissal does not establish failure. If debited, avoid retrying and check Orders and the test dashboard for capture or refund. Test warm and cold returns, dismissal, expired links and delayed webhooks. SecureStore holds credentials. Location denial leaves locality search available.
 
 The [build profiles](../apps/customer-mobile/eas.json) select the public API address. A rebuild applies URL changes. Public variables must contain no secrets.
 
@@ -258,6 +260,31 @@ EXPO_OFFLINE=1 npm run export:android -w @dezzlr/customer-mobile
 EXPO_OFFLINE=1 npm run export:ios -w @dezzlr/customer-mobile
 npm run dev:customer-mobile
 ```
+
+### Android staging test
+
+Use the locally signed **Dezzlr Staging** APK on an invited ARM64 Android phone. This is a separate test package, `com.dezzlr.customer.staging`. Keep the tester code and disposable account credentials separate from the APK. The staging build uses the [temporary browser gate](#temporary-browser-staging) and verifies the API cookie before loading account data. Enter the code again after expiry. A failed write must be checked in Orders before retrying.
+
+1. Transfer the verified APK privately by USB. Open it in Files, allow installation from that source only if needed, install and revoke that permission. Do not disable device protection. Install 1.0.8 (build 9) over an earlier signed staging build using **Update**. If the signature conflicts, stop and check the package and signing key. Check the leaf on the launcher, splash and tab header.
+2. Switch to mobile data. Enter the tester code, deny optional permissions and choose a Lakhimpur locality. In **You**, sign in with the invited test customer. Check **Orders**, reopen the app, switch languages and test sign-out and sign-in. Use synthetic details only.
+3. Chrome and the app have separate cookie stores. Open checkout from the app. If Chrome asks for the staging code, enter it there. The gate should return to the same hosted payment attempt. A one-use handle keeps the signed URL server-side for at most ten minutes, subject to the earlier hold, token and staging deadlines. There are at most 256 pending handles. Restarting the gate clears these and the login sessions. If interrupted, return to **Orders → Active** and check payment status before retrying on that order. The [customer portal](https://staging.dezzlr.com/) needs its own gate session for policies. Never share checkout URLs or put a code in a URL.
+4. On **Tonight**, find Marigold in Civil Lines or Moonrise on Station Road. Switch list and map views. Apply a diet or allergen filter, open the store and confirm the results still match. Clear filters and check pickup date, price and food details. A sold-out item must show its stock status and prevent adding it. Test a legacy inbox link with the app closed and again with it running. Both should open Help. In Settings, check that account removal needs acknowledgment and typing DELETE before the final confirmation. Cancel and close Settings to clear both fields. Follow and unfollow a test shop.
+5. Add two items with different windows at one counter. Checkout should block the incompatible pair. Try adding from another store and choose **Keep basket**. Remove the mismatched item, add a matching one, adjust quantities and check the food subtotal plus fees. These checks use no reservations.
+6. Use a pair from one cell below. Choose **Reserve & review** once and check the held order, exact time, expiry and total. A committed hold counts toward the shared 15 per IST day even after cancellation. Keep the total within ₹300. Choose **Pay Now** only on staging. Continue only if Razorpay shows **Test Mode** and use a test instrument. Never enter real payment details or request paid messages. If the browser closes or the connection drops, check **Orders → Active** before retrying. Expect exactly one paid order and a pickup ticket.
+7. On a second device pass the separate [merchant portal](https://staging-merchant.dezzlr.com/) gate and use the matching disposable counter login. During the listed window open **Orders & Pickup Handover**, scan the QR or enter the manual code, check the basket and confirm one simulated handover. A repeat verification must refuse another collection. Refresh **Orders → Past** and **Impact** on the phone. Check **Help** for updates and the related-order selector. Do not travel to these fictional shops.
+8. Record pass/fail and IST time privately without codes, tickets or payment details. Follow the [physical device and counter matrix](LAUNCH_PLAN.md#physical-devices-and-shop-counter) for remaining checks. At the end of testing, sign out, clear staging browser site data and uninstall the app. The operator should pause reservations and reconcile all attempts before [authorized cleanup](LAUNCH_PLAN.md#staging-teardown).
+
+On Android and web, check labels and contrast with the system in dark mode, then return from sign-in to the basket. For a pickup ending at 21:30 IST, verify booking closes at 21:20 and settlement closes at 21:25. An authorization after that boundary should show no capture. A late capture must have one full refund and no ticket, even on replay. Check the daily reservation allowance before testing. Cancelled and expired holds use capacity too.
+
+Check that a search for an item shows direct links and carries the query into the shop. Shop-only matches should keep the full catalogue. Choose GPS, open **You** and change language. Confirm the selected point stays in place during the session. Only explicitly saved locations persist. Older guessed street labels appear as saved GPS pins. Check profile payment and collection counts separately. Savings use collected items only. Help shows three updates and three tickets per page within the API history window (latest 50 updates). Check individual read actions, the unread filter and recovery after a failed refresh.
+
+The 1–2 January 2027 staging stock is disposable. Times are IST. Pick the same date on both items. Prices below exclude the order fee. Expired listings drop out automatically.
+
+| Window | Marigold Bakehouse · Test | Moonrise Oven · Test |
+|---|---|---|
+| 1 January 01:15–02:15 | Butter bun duo ₹45 and Cocoa brownie ₹65 | Masala cheese rolls ₹69 and Vanilla pastry ₹85 |
+| 1 January 19:00–20:00 | Garlic knots ₹59 and Cardamom cake ₹79 | Sesame loaf ₹55 and Honey tea loaf ₹99 |
+| 2 January 19:00–20:00 | Butter bun duo ₹45 and Cocoa brownie ₹65 | Masala cheese rolls ₹69 and Vanilla pastry ₹85 |
 
 ### Signed distribution
 

@@ -96,3 +96,18 @@ it('keeps the Hindi quantity controls and clear-basket confirmation in Hindi', (
     expect(screen.getByRole('button', { name: 'Lunch box की मात्रा बढ़ाएँ' })).toBeTruthy();
   } finally { basket.locale = 'en'; }
 });
+
+it('blocks booking near closing time even with an overlapping basket', () => {
+  basket.cart.items.push({ ...item, listingId: 'soon', pickupStart: new Date(Date.now() - 60000).toISOString(),
+    pickupEnd: new Date(Date.now() + 540000).toISOString() });
+  basket.cart.items[0]!.pickupStart = new Date(Date.now() - 60000).toISOString();
+  try {
+    render(<MemoryRouter><CheckoutPage /></MemoryRouter>);
+    expect(screen.getByText(/Booking closed/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: /Confirm & Pay/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect(apiFetch).not.toHaveBeenCalled();
+  } finally {
+    basket.cart.items.pop();
+    item.pickupStart = pickupStart;
+  }
+});

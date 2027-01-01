@@ -39,6 +39,7 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
           customer_id: customerId,
           order_number: 'DZ-20261215-ABC123',
           order_status: 'PAYMENT_PENDING',
+          pickup_slot_end: new Date(Date.now() + 3600_000),
           reservation_expires_at: soonExpires,
           verified_phone: '+919800000002',
         },
@@ -53,6 +54,7 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
           customer_id: customerId,
           order_number: 'DZ-20261215-ABC123',
           order_status: 'PAYMENT_PENDING',
+          pickup_slot_end: new Date(Date.now() + 3600_000),
           reservation_expires_at: almostExpired,
           verified_phone: '+919800000002',
         },
@@ -75,7 +77,7 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
     expect(page.html).toMatch(/"timeout":16[0-9]|"timeout":17[0-9]/);
 
     const expiring = await svc.getHostedCheckoutPage(attemptId, token, 'test-nonce');
-    expect(expiring.redirectUrl).toContain('status=failed');
+    expect(expiring.redirectUrl).toBe('dezzlr://payment-result?orderId=ord-1');
   });
 
   test('settleGatewayPayment skips capture on sold-out EXPIRED order when authorized only (zero commission)', async () => {

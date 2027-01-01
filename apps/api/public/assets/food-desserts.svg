@@ -9,5 +9,5 @@
   <rect x="260" y="210" width="280" height="125" rx="20" fill="#be185d"/>
   <path d="M260 220 Q330 250 400 220 Q470 250 540 220 L540 210 Q400 160 260 210 Z" fill="#fef3c7"/>
   <circle cx="400" cy="160" r="24" fill="#e11d48"/>
-  <text x="40" y="64" font-family="system-ui, sans-serif" font-size="26" font-weight="800" fill="#831843">PASTRIES &amp; DESSERTS BOX</text>
+  <text x="40" y="64" font-family="system-ui, sans-serif" font-size="26" font-weight="800" fill="#831843">PASTRIES AND DESSERTS BOX</text>
 </svg>
