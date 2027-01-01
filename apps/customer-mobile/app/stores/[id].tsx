@@ -253,7 +253,7 @@ export default function StoreScreen() {
               {item.description}
             </Text>
             {item.portionLabel && <Text>{item.portionLabel}</Text>}
-            <BookingDeadline end={item.pickupEnd} locale={locale} />
+            {item.availableQty > 0 && <BookingDeadline end={item.pickupEnd} locale={locale} />}
             <PickupSlotBanner
               pickupStart={item.pickupStart}
               pickupEnd={item.pickupEnd}
@@ -266,7 +266,9 @@ export default function StoreScreen() {
                 {formatInr(item.originalPricePaise)}
               </Text>
               <Text style={styles.note}>
-                {item.availableQty} {t(locale, 'leftLabel')}
+                {item.availableQty > 0
+                  ? `${item.availableQty} ${t(locale, 'leftLabel')}`
+                  : (hi ? 'बिक गया' : 'Sold out')}
               </Text>
               <Text style={[styles.action, { marginLeft: 'auto' }]}>{hi ? 'देखें' : 'View'} ›</Text>
             </View>

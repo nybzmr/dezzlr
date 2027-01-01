@@ -92,11 +92,12 @@ export default function ListingDetailScreen() {
   const feeRule = item.feeRule;
   const foodSubtotalPaise = item.discountedPricePaise * qty;
   const totals = calculateOrderTotals(foodSubtotalPaise, feeRule);
-  const available =
-    item.status === 'ACTIVE' &&
-    item.availableQty > 0 &&
-    bookingOpen &&
-    Date.parse(item.bestBefore) > Date.now();
+  const soldOut = item.availableQty <= 0;
+  const inStock = !soldOut && item.status === 'ACTIVE' && Date.parse(item.bestBefore) > Date.now();
+  const available = inStock && bookingOpen;
+  const unavailableLabel = soldOut
+    ? (hi ? 'बिक गया' : 'Sold out')
+    : (hi ? 'अभी उपलब्ध नहीं' : 'Unavailable');
   const maxSelectable = Math.max(1, Math.min(item.maxPerOrder, item.availableQty));
   const bellActive = isFavorited(item.locationId);
 
@@ -205,7 +206,7 @@ export default function ListingDetailScreen() {
           variant="detail"
         />
 
-        <Text style={styles.bodyText}>{bookingNote(end, locale)}</Text>
+        {inStock && <Text style={styles.bodyText}>{bookingNote(end, locale)}</Text>}
 
         {/* Location & Directions */}
         <View style={styles.cardRow}>
@@ -267,7 +268,7 @@ export default function ListingDetailScreen() {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={hi ? 'मात्रा घटाएँ' : 'Decrease quantity'}
-                disabled={qty <= 1}
+                disabled={!available || qty <= 1}
                 onPress={() => setQty((q) => Math.max(1, q - 1))}
                 style={styles.stepBtn}
               >
@@ -277,7 +278,7 @@ export default function ListingDetailScreen() {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={hi ? 'मात्रा बढ़ाएँ' : 'Increase quantity'}
-                disabled={qty >= maxSelectable}
+                disabled={!available || qty >= maxSelectable}
                 onPress={() => setQty((q) => Math.min(maxSelectable, q + 1))}
                 style={styles.stepBtn}
               >
@@ -310,9 +311,7 @@ export default function ListingDetailScreen() {
           >
             <Text style={styles.ctaBtnText}>
               {!available
-                ? hi
-                  ? 'अभी उपलब्ध नहीं'
-                  : 'Unavailable'
+                ? unavailableLabel
                 : qty > maxSelectable
                   ? hi
                     ? 'मात्रा घटाएँ'

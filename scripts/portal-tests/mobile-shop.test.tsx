@@ -215,6 +215,16 @@ it('does not advertise remaining stock for paused listings on mobile', async () 
   show(<Listing />);
   await screen.findByText('Cake');
   expect(screen.queryByText('3 left')).toBeNull();
+  expect(screen.queryByText(/Book before/)).toBeNull();
+  expect((screen.getByRole('button', {name: '+'}) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('explains sold-out stock without advertising a booking deadline', async () => {
+  vi.mocked(mobileFetch).mockResolvedValue({ ...item, availableQty: 0 });
+  show(<Listing />);
+  const button = await screen.findByRole('button', {name: 'Sold out'});
+  expect((button as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByText(/Book before/)).toBeNull();
 });
 
 it('links directly to a matching item and keeps the search when opening its shop', async () => {
