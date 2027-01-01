@@ -99,6 +99,9 @@ Batch CSV export and mark-paid return HTTP 409 with `PAYOUT_LEDGER_MISMATCH` if 
 
 ## Payment and dispute policy
 
+- The earliest pickup end in the basket controls all deadlines. New reservations close 10 minutes before that end (`409 BOOKING_CLOSED`). The payment deadline is the earlier of hold expiry and five minutes before pickup ends. The server checks the pickup buffer before initiating payment, before capture and under the order and stock locks after capture. An expired hold can still recover stock for a delayed confirmation only while more than five minutes remain.
+- A late authorization is left uncaptured. The customer's order reports `authorizationNotCaptured` when recorded. A subsequent capture supersedes this notice and queues a full refund including fees. Replays do not issue another ticket or refund. A separate captured payment uses duplicate-payment recovery. A QR cannot be used after pickup ends. Ordinary no-shows on valid confirmed tickets retain the existing dispute policy.
+
 - The customer sees **No cancellation after payment** before paying and in the terms.
 - Dispute kinds include `STORE_CLOSED`, `I_WAS_THERE`, `WRONG_FOOD`, `UNSAFE_FOOD` and `OTHER`. Collected orders allow only wrong or unsafe food. Admin resolution accepts `REFUND_FULL` or `UPHELD`. Manual refunds cannot bypass these rules.
 - Settings expose fixed policy descriptions. Admins can still set payout hold hours and open hold limits. Unsupported cancellation and merchant decision keys are rejected.

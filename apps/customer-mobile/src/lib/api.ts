@@ -146,6 +146,7 @@ export interface MobileOrderDetail {
   locationLng: number;
   pickupInstructions: string;
   status: string;
+  authorizationNotCaptured?: boolean;
   reservationFeePaymentStatus: string;
   merchantPaymentStatus: string;
   merchantConfirmedAmountPaise: number | null;

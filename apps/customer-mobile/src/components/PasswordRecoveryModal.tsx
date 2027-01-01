@@ -239,7 +239,10 @@ export function PasswordRecoveryModal({
           <Text style={styles.verifiedTag}>
             Verified for {resetSession.email ?? resetSession.maskedEmail}
           </Text>
+          <Text style={{ fontSize: 13, fontWeight: '700', color: '#40534A' }}>New password</Text>
           <TextInput
+            accessibilityLabel="New password"
+            placeholderTextColor="#52635C"
             value={newPassword}
             onChangeText={setNewPassword}
             placeholder="New password (min 8 chars)"
@@ -253,7 +256,10 @@ export function PasswordRecoveryModal({
               {strength.label}
             </Text>
           ) : null}
+          <Text style={{ fontSize: 13, fontWeight: '700', color: '#40534A' }}>Confirm new password</Text>
           <TextInput
+            accessibilityLabel="Confirm new password"
+            placeholderTextColor="#52635C"
             value={confirmPassword}
             onChangeText={setConfirmPassword}
             placeholder="Confirm new password"
@@ -322,7 +328,10 @@ export function PasswordRecoveryModal({
             </View>
           ) : !otpSent ? (
             <>
+              <Text style={{ fontSize: 13, fontWeight: '700', color: '#40534A' }}>{tab === 'EMAIL' ? 'Registered email' : 'Verified phone'}</Text>
               <TextInput
+                accessibilityLabel={tab === 'EMAIL' ? 'Registered email' : 'Verified phone'}
+                placeholderTextColor="#52635C"
                 value={identifier}
                 onChangeText={setIdentifier}
                 placeholder={
@@ -346,7 +355,10 @@ export function PasswordRecoveryModal({
             </>
           ) : (
             <>
+              <Text style={{ fontSize: 13, fontWeight: '700', color: '#40534A' }}>Verification code</Text>
               <TextInput
+                accessibilityLabel="Verification code"
+                placeholderTextColor="#52635C"
                 value={otp}
                 onChangeText={(txt) => setOtp(txt.replace(/\D/g, '').slice(0, 6))}
                 placeholder="Enter 6-digit OTP"
@@ -631,15 +643,20 @@ export function PasswordSecurityModal({
       ) : (
         <>
           {tab === 'PASSWORD' && hasPasswordSet ? (
-            <TextInput
-              value={currentPassword}
-              onChangeText={setCurrentPassword}
-              placeholder="Current password"
-              secureTextEntry
-              autoComplete="off"
-              textContentType="none"
-              style={styles.input}
-            />
+            <>
+              <Text style={{ fontSize: 13, fontWeight: '700', color: '#40534A' }}>Current password</Text>
+              <TextInput
+                accessibilityLabel="Current password"
+                placeholderTextColor="#52635C"
+                value={currentPassword}
+                onChangeText={setCurrentPassword}
+                placeholder="Current password"
+                secureTextEntry
+                autoComplete="off"
+                textContentType="none"
+                style={styles.input}
+              />
+            </>
           ) : null}
 
           {activeOtpChannel ? (
@@ -667,7 +684,10 @@ export function PasswordSecurityModal({
                   <Text style={{ fontSize: 11, color: '#4F5B54' }}>
                     Code sent to {maskedTarget}
                   </Text>
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: '#40534A' }}>Verification code</Text>
                   <TextInput
+                    accessibilityLabel="Verification code"
+                    placeholderTextColor="#52635C"
                     value={otp}
                     onChangeText={(txt) => setOtp(txt.replace(/\D/g, '').slice(0, 6))}
                     placeholder="Enter 6-digit OTP"
@@ -680,7 +700,10 @@ export function PasswordSecurityModal({
             </View>
           ) : null}
 
+          <Text style={{ fontSize: 13, fontWeight: '700', color: '#40534A' }}>New password</Text>
           <TextInput
+            accessibilityLabel="New password"
+            placeholderTextColor="#52635C"
             value={newPassword}
             onChangeText={setNewPassword}
             placeholder="New password (min 8 chars)"
@@ -694,7 +717,10 @@ export function PasswordSecurityModal({
               {strength.label}
             </Text>
           ) : null}
+          <Text style={{ fontSize: 13, fontWeight: '700', color: '#40534A' }}>Confirm new password</Text>
           <TextInput
+            accessibilityLabel="Confirm new password"
+            placeholderTextColor="#52635C"
             value={confirmPassword}
             onChangeText={setConfirmPassword}
             placeholder="Confirm new password"

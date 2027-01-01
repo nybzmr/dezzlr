@@ -93,6 +93,7 @@ export function PhoneVerificationGate({
       {!sentPhone ? (
         <>
           <TextInput
+            placeholderTextColor="#52635C"
             value={phone}
             onChangeText={setPhone}
             accessibilityLabel={t(locale, 'phonePlaceholder')}
@@ -136,6 +137,7 @@ export function PhoneVerificationGate({
             </Pressable>
           </View>
           <TextInput
+            placeholderTextColor="#52635C"
             value={otp}
             onChangeText={(txt) => setOtp(txt.replace(/\D/g, '').slice(0, 6))}
             accessibilityLabel={t(locale, 'otpPlaceholder')}

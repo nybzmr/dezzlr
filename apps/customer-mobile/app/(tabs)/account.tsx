@@ -15,7 +15,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { router, useFocusEffect } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import {
   formatInr,
   orderSummary,
@@ -74,6 +74,13 @@ export default function YouAccountScreen() {
     const origin = ASSET_BASE_URL.replace('://staging-api.', '://staging.').replace('://api.', '://').replace(':3001',':5173');
     void Linking.openURL(origin+'/legal/'+page).catch(()=>Alert.alert('Unable to open policy.'));
   };
+  const { returnTo } = useLocalSearchParams<{ returnTo?: string }>();
+  useEffect(() => {
+    if (session && returnTo === 'checkout') {
+      router.setParams({ returnTo: undefined });
+      router.replace('/checkout');
+    }
+  }, [session, returnTo]);
   const [acknowledged, setAcknowledged] = useState(false);
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
@@ -146,6 +153,15 @@ export default function YouAccountScreen() {
   }, [session?.user]);
 
   const handleAuth = async () => {
+    if (submitting) return;
+    if (mode === 'register' && fullName.trim().length < 2) {
+      Alert.alert(locale === 'hi' ? 'पूरा नाम दर्ज करें।' : 'Enter your full name.');
+      return;
+    }
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim()) || password.length < 8) {
+      Alert.alert(locale === 'hi' ? 'सही ईमेल और कम से कम 8 अक्षरों का पासवर्ड डालें।' : 'Enter a valid email and a password of at least 8 characters.');
+      return;
+    }
     setSubmitting(true);
     try {
       if (mode === 'login') {
@@ -286,6 +302,8 @@ export default function YouAccountScreen() {
     return (
       <SafeAreaView style={styles.safe} edges={[]}>
         <ScrollView
+          keyboardShouldPersistTaps="handled"
+          automaticallyAdjustKeyboardInsets
           contentContainerStyle={{
             padding: 18,
             maxWidth: Math.min(maxWidth, 560),
@@ -294,17 +312,10 @@ export default function YouAccountScreen() {
             gap: 16,
           }}
         >
-          <View style={styles.signedOutBanner}>
-            <Text style={styles.bannerKicker}>DEZZLR ACCOUNT</Text>
-            <Text style={styles.bannerTitle}>{locale==='hi'?'आपका Dezzlr खाता':'Your Dezzlr account'}</Text>
-            <Text style={styles.bannerSub}>
-              {locale==='hi'?'अपने ऑर्डर और पसंदीदा दुकानें देखें।':'Sign in to see pickups, orders and the shops you follow.'}
-            </Text>
-          </View>
-
           <View style={styles.card}>
             <View style={styles.segRow}>
               <Pressable
+                disabled={submitting}
                 onPress={() => setMode('login')}
                 style={[styles.segBtn, mode === 'login' && styles.segBtnActive]}
               >
@@ -315,6 +326,7 @@ export default function YouAccountScreen() {
                 </Text>
               </Pressable>
               <Pressable
+                disabled={submitting}
                 onPress={() => setMode('register')}
                 style={[styles.segBtn, mode === 'register' && styles.segBtnActive]}
               >
@@ -326,55 +338,62 @@ export default function YouAccountScreen() {
               </Pressable>
             </View>
 
-            {mode === 'register' ? (
+            {(mode === 'register' || publicConfig?.googleAuth?.enabled) && (
+              <View style={styles.noticeRow}>
+                <Switch accessibilityLabel="Acknowledge privacy notice" value={acknowledged} onValueChange={setAcknowledged} />
+                <View style={{ flex: 1 }}>
+                  <Text accessibilityRole="link" style={styles.rowTitle} onPress={() => policies('privacy')}>
+                    {locale === 'hi' ? 'गोपनीयता सूचना पढ़ें' : 'Read privacy notice'}
+                  </Text>
+                  <Text style={styles.rowSub}>{locale === 'hi'
+                    ? 'मैंने खाता और ऑर्डर की सूचना पढ़ ली है। वैकल्पिक अलर्ट बंद हैं।'
+                    : 'I have read the notice for account creation and ordering. Optional alerts start off.'}</Text>
+                </View>
+              </View>
+            )}
+            {mode === 'register' && (
               <>
+                <Text style={styles.fieldLabel}>{locale === 'hi' ? 'पूरा नाम' : 'Full name'}</Text>
                 <TextInput
-                  value={fullName}
-                  onChangeText={setFullName}
-                  placeholder="Full name"
-                  style={styles.input}
+                  placeholderTextColor="#52635C"
+                  accessibilityLabel={locale === 'hi' ? 'पूरा नाम' : 'Full name'}
+                  value={fullName} onChangeText={setFullName} autoComplete="name" autoCapitalize="words"
+                  placeholder="e.g. Aarav Sharma" editable={!submitting} style={styles.input}
                 />
+                <Text style={styles.fieldLabel}>{locale === 'hi' ? 'मोबाइल नंबर (वैकल्पिक)' : 'Mobile number (optional for sign-up)'}</Text>
                 <TextInput
-                  value={phone}
-                  onChangeText={setPhone}
-                  placeholder="Mobile number (+91...)"
-                  keyboardType="phone-pad"
-                  style={styles.input}
+                  placeholderTextColor="#52635C"
+                  accessibilityLabel={locale === 'hi' ? 'मोबाइल नंबर' : 'Mobile number'}
+                  value={phone} onChangeText={setPhone} autoComplete="tel"
+                  placeholder="+91 98765 43210" keyboardType="phone-pad" editable={!submitting} style={styles.input}
                 />
               </>
-            ) : null}
-
+            )}
+            <Text style={styles.fieldLabel}>{locale === 'hi' ? 'ईमेल' : 'Email address'}</Text>
             <TextInput
-              value={email}
-              onChangeText={setEmail}
-              placeholder="Email"
-              autoCapitalize="none"
-              keyboardType="email-address"
+              placeholderTextColor="#52635C"
+              accessibilityLabel={locale === 'hi' ? 'ईमेल' : 'Email address'}
+              value={email} onChangeText={setEmail} autoComplete="email" autoCorrect={false}
+              placeholder="you@example.com" autoCapitalize="none" keyboardType="email-address"
+              editable={!submitting} style={styles.input}
+            />
+            <View style={styles.labelRow}>
+              <Text style={styles.fieldLabel}>{locale === 'hi' ? 'पासवर्ड' : 'Password'}</Text>
+              {mode === 'login' && (
+                <Pressable accessibilityRole="button" onPress={() => setForgotModalOpen(true)} hitSlop={6}>
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#0B5D3B' }}>{t(locale, 'forgotPasswordLink')}</Text>
+                </Pressable>
+              )}
+            </View>
+            <TextInput
+              placeholderTextColor="#52635C"
+              accessibilityLabel={locale === 'hi' ? 'पासवर्ड' : 'Password'}
+              value={password} onChangeText={setPassword}
+              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+              placeholder={locale === 'hi' ? 'कम से कम 8 अक्षर' : 'At least 8 characters'}
+              secureTextEntry autoCapitalize="none" editable={!submitting} onSubmitEditing={() => void handleAuth()}
               style={styles.input}
             />
-            <TextInput
-              value={password}
-              onChangeText={setPassword}
-              placeholder="Password (min 8 chars)"
-              secureTextEntry
-              style={styles.input}
-            />
-            {mode === 'login' ? (
-              <Pressable
-                onPress={() => setForgotModalOpen(true)}
-                style={{ alignSelf: 'flex-end', paddingVertical: 2 }}
-              >
-                <Text style={{ fontSize: 12, fontWeight: '800', color: '#0B5D3B' }}>
-                  {t(locale, 'forgotPasswordLink')}
-                </Text>
-              </Pressable>
-            ) : null}
-
-            {(mode==='register' || publicConfig?.googleAuth?.enabled) && <View>
-              <Text accessibilityRole="link" style={styles.rowTitle} onPress={()=>policies('privacy')}>Read privacy notice</Text>
-              <Text style={styles.rowSub}>I have read the notice for account creation and ordering. Optional alerts start off.</Text>
-              <Switch accessibilityLabel="Acknowledge privacy notice" value={acknowledged} onValueChange={setAcknowledged}/>
-            </View>}
             <Pressable
               onPress={() => void handleAuth()}
               disabled={submitting}
@@ -408,6 +427,13 @@ export default function YouAccountScreen() {
                 </Pressable>
               </>
             ) : null}
+          </View>
+          <View style={styles.signedOutBanner}>
+            <Text style={styles.bannerKicker}>DEZZLR ACCOUNT</Text>
+            <Text style={styles.bannerTitle}>{locale==='hi'?'आपका Dezzlr खाता':'Your Dezzlr account'}</Text>
+            <Text style={styles.bannerSub}>
+              {locale==='hi'?'अपने ऑर्डर और पसंदीदा दुकानें देखें।':'Sign in to see pickups, orders and the shops you follow.'}
+            </Text>
           </View>
         </ScrollView>
 
@@ -790,6 +816,7 @@ export default function YouAccountScreen() {
           Full Name
         </Text>
         <TextInput
+          placeholderTextColor="#52635C"
           value={editName}
           onChangeText={setEditName}
           placeholder="Full name"
@@ -864,11 +891,12 @@ export default function YouAccountScreen() {
             }
           />
           <TextInput
+            placeholderTextColor="#52635C"
             value={editEmail}
             onChangeText={setEditEmail}
             placeholder="Email"
             autoCapitalize="none"
-            style={{ flex: 1, paddingVertical: 10, fontSize: 14 }}
+            style={{ flex: 1, paddingVertical: 10, fontSize: 16, color: '#18221D' }}
           />
         </View>
         {editEmail.trim().toLowerCase() !== user.email.toLowerCase() ? (
@@ -1201,14 +1229,18 @@ const styles = StyleSheet.create({
   segBtnActive: { backgroundColor: '#0B5D3B' },
   segText: { fontSize: 12, fontWeight: '800', color: '#5E6B63' },
   segTextActive: { color: '#FFFFFF' },
+  noticeRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  labelRow: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 },
+  fieldLabel: { color: '#40534A', fontSize: 13, fontWeight: '800', letterSpacing: 0.3 },
   input: {
+    minHeight: 48,
     borderWidth: 1,
     borderColor: '#DDD4C4',
     backgroundColor: '#FBF9F4',
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    fontSize: 13,
+    fontSize: 16,
     color: '#18221D',
   },
   primaryBtn: {

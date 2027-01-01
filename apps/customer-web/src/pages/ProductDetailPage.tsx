@@ -1,3 +1,5 @@
+import { bookingNote } from '@dezzlr/shared';
+import { useBookingWindow } from '../lib/useBookingWindow';
 import { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
@@ -41,6 +43,8 @@ export function ProductDetailPage() {
 
   const hi = locale === 'hi';
   const [detail, setDetail] = useState<ProductDetailPayload | null>(null);
+  const end = Date.parse(detail?.pickupEnd ?? '');
+  const bookingOpen = useBookingWindow(end);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [qty, setQty] = useState(1);
@@ -123,7 +127,7 @@ export function ProductDetailPage() {
   const isOrderable =
     detail.status === 'ACTIVE' &&
     detail.availableQty > 0 &&
-    new Date(detail.pickupEnd).getTime() > Date.now() &&
+    bookingOpen &&
     new Date(detail.bestBefore).getTime() > Date.now();
 
   const availability = isOrderable
@@ -338,6 +342,7 @@ export function ProductDetailPage() {
               variant="detail"
             />
 
+            <p className="text-sm font-semibold text-stone-700">{bookingNote(end, locale)}</p>
             <p className="text-sm leading-relaxed text-[#38443E]">
               {detail.description}
             </p>

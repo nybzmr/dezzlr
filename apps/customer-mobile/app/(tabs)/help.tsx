@@ -258,13 +258,19 @@ export default function HelpTab() {
                         </Pressable>
                       ))}
                     </View>
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: '#40534A' }}>Subject</Text>
                     <TextInput
+                      accessibilityLabel="Subject"
+                      placeholderTextColor="#52635C"
                       value={subject}
                       onChangeText={setSubject}
                       placeholder="Subject (min 4 chars)"
                       style={styles.input}
                     />
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: '#40534A' }}>Describe your issue</Text>
                     <TextInput
+                      accessibilityLabel="Describe your issue"
+                      placeholderTextColor="#52635C"
                       value={description}
                       onChangeText={setDescription}
                       placeholder="Describe your issue (min 10 chars)"

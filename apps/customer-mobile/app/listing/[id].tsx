@@ -1,3 +1,5 @@
+import { bookingNote } from '@dezzlr/shared';
+import { useBookingWindow } from '../../src/lib/useBookingWindow';
 import { useBasket } from '../../src/context/Basket';
 import { Reviews } from '../../src/components/Reviews';
 import { useState } from 'react';
@@ -57,6 +59,8 @@ export default function ListingDetailScreen() {
     enabled: Boolean(id),
   });
 
+  const end = Date.parse(item?.pickupEnd ?? '');
+  const bookingOpen = useBookingWindow(end);
   const hi = locale === 'hi';
   if (!item) {
     return (
@@ -91,7 +95,7 @@ export default function ListingDetailScreen() {
   const available =
     item.status === 'ACTIVE' &&
     item.availableQty > 0 &&
-    Date.parse(item.pickupEnd) > Date.now() &&
+    bookingOpen &&
     Date.parse(item.bestBefore) > Date.now();
   const maxSelectable = Math.max(1, Math.min(item.maxPerOrder, item.availableQty));
   const bellActive = isFavorited(item.locationId);
@@ -200,6 +204,8 @@ export default function ListingDetailScreen() {
           locale={locale}
           variant="detail"
         />
+
+        <Text style={styles.bodyText}>{bookingNote(end, locale)}</Text>
 
         {/* Location & Directions */}
         <View style={styles.cardRow}>

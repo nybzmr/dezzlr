@@ -1,3 +1,4 @@
+import { closedPaymentNote } from '@dezzlr/shared';
 import { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -184,6 +185,9 @@ export default function OrdersTab() {
                   <OrderStatusBadge status={item.status} locale={locale} />
                 </View>
 
+                {!!closedPaymentNote(item, locale) && (
+                  <Text style={styles.metaText}>{closedPaymentNote(item, locale)}</Text>
+                )}
                 {tab === 'ACTIVE' ? (
                   <PickupSlotBanner
                     pickupStart={slotStart}

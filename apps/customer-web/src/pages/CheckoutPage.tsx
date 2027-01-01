@@ -1,3 +1,5 @@
+import { bookingNote } from '@dezzlr/shared';
+import { useBookingWindow } from '../lib/useBookingWindow';
 import { TaskPage } from '@dezzlr/shared-ui';
 import { useEffect, useState } from 'react';
 import {
@@ -68,7 +70,8 @@ export function CheckoutPage() {
 
   const start = Math.max(...(cart?.items.map(i => Date.parse(i.pickupStart)) ?? []));
   const end = Math.min(...(cart?.items.map(i => Date.parse(i.pickupEnd)) ?? []));
-  const incompatible = !(start < end);
+  const bookingOpen = useBookingWindow(end);
+  const incompatible = !(start < end) || !bookingOpen;
 
   const handleConfirmCheckout = async () => {
     if (!cart || cart.items.length === 0 || incompatible || reserving) return;
@@ -184,7 +187,9 @@ export function CheckoutPage() {
         </p>
       </div>
 
-      {incompatible && (
+      {start < end ? (
+        <p role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">{bookingNote(end, locale)}</p>
+      ) : (
         <p role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
           {hi ? 'पिकअप का समय अलग है। एक ही समय पर मिलने वाले आइटम रखें।'
             : 'Pickup times do not overlap. Remove an item or choose another batch from this shop.'}

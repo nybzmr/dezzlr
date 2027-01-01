@@ -1,3 +1,4 @@
+import { canConfirm, PAYMENT_BUFFER_MS, formatIstTime } from '@dezzlr/shared';
 import { insertId, insertOnce, retryUnique } from '../../database/identifiers';
 import { PaymentReconciliation } from './payment-reconciliation';
 import { ensureSettlementStock } from './settlement-stock';
@@ -95,6 +96,9 @@ export class PaymentsService {
           'ORDER_NOT_PAYABLE',
           `Order cannot be paid in status ${order.status}`,
         );
+      }
+      if (!canConfirm(new Date(order.pickup_slot_end).getTime())) {
+        throw Errors.conflict('PAYMENT_CLOSED', 'Payment closes 5 minutes before pickup ends. Check Orders before booking again.');
       }
       if (new Date(order.reservation_expires_at).getTime() <= Date.now()) {
         await this.reservations.releaseReservationInTx(
@@ -275,7 +279,7 @@ export class PaymentsService {
 
     const rows = await this.db.query<RowDataPacket[]>(
       `SELECT pa.id AS attempt_id, pa.order_id, pa.gateway_order_id, pa.amount_paise, pa.currency,
-              o.customer_id, o.order_number, o.status AS order_status, o.reservation_expires_at,
+              o.customer_id, o.order_number, o.status AS order_status, o.reservation_expires_at, o.pickup_slot_end,
               u.verified_phone, u.phone
        FROM payment_attempts pa
        JOIN orders o ON o.id = pa.order_id
@@ -298,11 +302,14 @@ export class PaymentsService {
     const orderId = String(row.order_id);
     const returnUrl = `dezzlr://payment-result?orderId=${encodeURIComponent(orderId)}`;
     const orderStatus = String(row.order_status);
-    const expiresAtMs = new Date(row.reservation_expires_at).getTime();
+    const expiresAtMs = Math.min(
+      new Date(row.reservation_expires_at).getTime(),
+      new Date(row.pickup_slot_end).getTime() - PAYMENT_BUFFER_MS,
+    );
     const remainingSeconds = Math.floor((expiresAtMs - Date.now()) / 1000);
     if (
       !['FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING'].includes(orderStatus) ||
-      remainingSeconds < 15
+      !Number.isFinite(remainingSeconds) || remainingSeconds < 15
     ) {
       return { redirectUrl: returnUrl };
     }
@@ -321,6 +328,7 @@ export class PaymentsService {
       orderNumber: String(row.order_number),
       contact: String(row.verified_phone ?? row.phone ?? ''),
       timeout: checkoutTimeoutSeconds,
+      expiresAtMs,
       completeActionUrl,
       returnUrl,
     };
@@ -345,7 +353,8 @@ export class PaymentsService {
 <body>
   <div class="card">
     <h1>Dezzlr Checkout</h1>
-    <p><strong>No cancellation after payment</strong></p>
+    <p><strong>Pay before ${formatIstTime(expiresAtMs)}</strong></p>
+    <p>Orders cannot be cancelled after confirmation. If pickup closes in 5 minutes or less when payment is confirmed, any captured payment will be refunded in full.</p>
     <p id="statusText">Opening secure Razorpay checkout...</p>
     <button id="retryBtn" type="button" class="primary" style="display:none;">Open Payment</button>
     <a id="cancelLink" class="btn secondary" href="${returnUrl}">Return to Dezzlr</a>
@@ -362,6 +371,13 @@ export class PaymentsService {
       var statusEl = document.getElementById('statusText');
       var retryBtn = document.getElementById('retryBtn');
       function launch() {
+        var remaining = Math.floor((cfg.expiresAtMs - Date.now()) / 1000);
+        if (remaining < 15) {
+          statusEl.textContent = 'Payment time ended. Return to Orders to check the outcome. If debited, do not pay again.';
+          retryBtn.style.display = 'none';
+          return;
+        }
+        cfg.timeout = Math.min(cfg.timeout, Math.max(15, remaining - 10));
         if (typeof window.Razorpay !== 'function') {
           statusEl.textContent = 'Unable to load Razorpay Checkout. Check your connection and retry.';
           retryBtn.style.display = 'inline-block';
@@ -1124,6 +1140,10 @@ export class PaymentsService {
       throw Errors.notFound('PAYMENT_ATTEMPT_NOT_FOUND', 'Payment attempt not found');
     }
 
+    // A capture webhook can win between authorization preparation and this transaction.
+    if (!['CREATED', 'FAILED'].includes(attempt.status)) {
+      return { orderId: input.orderId, orderNumber: String(order.order_number), status: String(order.status) as OrderStatus };
+    }
     if (
       attempt.status === 'FAILED' &&
       attempt.gateway_payment_id === input.gatewayPaymentId
@@ -1144,7 +1164,7 @@ export class PaymentsService {
            failure_code = 'UNCAPTURED_HOLD_CLOSED',
            failure_reason = ?,
            raw_response_json = ?
-       WHERE id = ? AND status = 'CREATED'`,
+       WHERE id = ? AND status IN ('CREATED', 'FAILED')`,
       [
         input.gatewayPaymentId,
         input.reason.slice(0, 300),

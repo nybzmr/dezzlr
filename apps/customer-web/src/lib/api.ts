@@ -162,6 +162,7 @@ export interface CustomerOrder {
   displayStatusLabel?: string;
   refundBadge?: 'Refunded' | 'Refunding' | null;
   statusSummaryNote?: string | null;
+  authorizationNotCaptured?: boolean;
   reservationFeePaymentStatus: string;
   merchantPaymentStatus: string;
   merchantConfirmedPaymentMethod: string | null;

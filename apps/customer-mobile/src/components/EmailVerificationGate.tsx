@@ -92,6 +92,7 @@ export function EmailVerificationGate({
       {!sentEmail ? (
         <>
           <TextInput
+            placeholderTextColor="#52635C"
             value={email}
             onChangeText={setEmail}
             editable={allowEmailEdit}
@@ -135,7 +136,10 @@ export function EmailVerificationGate({
               </Pressable>
             ) : null}
           </View>
+          <Text style={{ fontSize: 13, fontWeight: '700', color: '#40534A' }}>Verification code</Text>
           <TextInput
+            accessibilityLabel="Verification code"
+            placeholderTextColor="#52635C"
             value={otp}
             onChangeText={(txt) => setOtp(txt.replace(/\D/g, '').slice(0, 6))}
             placeholder={t(locale, 'otpPlaceholder')}

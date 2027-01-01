@@ -256,3 +256,11 @@ it.each([['VEG', 'Veg'], ['EGG', 'Egg'], ['NON_VEG', 'Non-Veg']])(
     expect(badge.textContent).toBe(label);
   },
 );
+
+it('disables adding items in the last ten minutes of pickup', async () => {
+  vi.mocked(mobileFetch).mockResolvedValue({ ...item, pickupStart: new Date(Date.now() - 60000).toISOString(),
+    pickupEnd: new Date(Date.now() + 540000).toISOString() });
+  show(<Listing />);
+  expect(await screen.findByText(/Booking closed/)).toBeTruthy();
+  expect((screen.getByRole('button', {name: 'Unavailable'}) as HTMLButtonElement).disabled).toBe(true);
+});

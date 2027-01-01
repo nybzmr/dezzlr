@@ -328,10 +328,10 @@ export function AuthPage() {
             {mode === 'register' && (
               <>
                 <div>
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
+                  <label htmlFor="account-fullName" className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
                     Full Name
                   </label>
-                  <input
+                  <input id="account-fullName"
                     type="text"
                     required
                     minLength={2}
@@ -343,10 +343,10 @@ export function AuthPage() {
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
+                  <label htmlFor="account-phone" className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
                     Mobile Number (optional for sign-up)
                   </label>
-                  <input
+                  <input id="account-phone"
                     type="tel"
                     disabled={authSubmitting}
                     value={phone}
@@ -359,10 +359,10 @@ export function AuthPage() {
             )}
 
             <div>
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
+              <label htmlFor="account-email" className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
                 Email
               </label>
-              <input
+              <input id="account-email"
                 type="email"
                 autoComplete={mode === 'login' ? 'username' : 'email'}
                 required
@@ -376,7 +376,7 @@ export function AuthPage() {
 
             <div>
               <div className="flex items-center justify-between">
-                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
+                <label htmlFor="account-password" className="block text-[11px] font-bold uppercase tracking-wider text-[#5E6B63]">
                   Password
                 </label>
                 {mode === 'login' && (
@@ -394,7 +394,7 @@ export function AuthPage() {
                   </button>
                 )}
               </div>
-              <input
+              <input id="account-password"
                 type="password"
                 autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                 required

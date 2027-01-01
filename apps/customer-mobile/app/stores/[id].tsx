@@ -1,3 +1,5 @@
+import { bookingLabel } from '@dezzlr/shared';
+import { useBookingWindow } from '../../src/lib/useBookingWindow';
 import { useState } from 'react';
 import { Reviews } from '../../src/components/Reviews';
 import { BasketBar } from '../../src/context/Basket';
@@ -29,6 +31,13 @@ import { PickupSlotBanner } from '../../src/components/PickupSlotBanner';
 import { useMobile } from '../../src/context/MobileContext';
 import { t } from '../../src/i18n/translations';
 import { mobileFetch } from '../../src/lib/api';
+
+function BookingDeadline({ end, locale }: { end: string; locale: string }) {
+  const timestamp = Date.parse(end);
+  const open = useBookingWindow(timestamp);
+  const text = bookingLabel(timestamp, locale, open);
+  return <Text style={styles.note}>{text}</Text>;
+}
 
 export default function StoreScreen() {
   const params = useLocalSearchParams<{
@@ -244,6 +253,7 @@ export default function StoreScreen() {
               {item.description}
             </Text>
             {item.portionLabel && <Text>{item.portionLabel}</Text>}
+            <BookingDeadline end={item.pickupEnd} locale={locale} />
             <PickupSlotBanner
               pickupStart={item.pickupStart}
               pickupEnd={item.pickupEnd}

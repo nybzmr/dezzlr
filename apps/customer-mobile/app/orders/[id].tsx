@@ -1,3 +1,4 @@
+import { closedPaymentNote, checkoutNote } from '@dezzlr/shared';
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -119,7 +120,7 @@ export default function OrderDetailScreen() {
     refetchOnMount: 'always',
     refetchInterval: (q) =>
       q.state.data &&
-      ['FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING', 'CONFIRMED'].includes(
+      ['FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING', 'CONFIRMED', 'REFUND_REQUIRED'].includes(
         q.state.data.status,
       )
         ? pollingPayment ? 3000 : 10_000
@@ -448,9 +449,21 @@ export default function OrderDetailScreen() {
         </Text>
       </View>
 
+      {['EXPIRED', 'CANCELLED'].includes(order.status) && (
+        <View style={styles.noticeBox}>
+          <Text style={styles.noticeText}>{closedPaymentNote(order, locale)}</Text>
+          <Pressable accessibilityRole="button" onPress={() => router.push('/(tabs)/help')}>
+            <Text style={styles.noticeText}>{t(locale, 'navHelp')} ›</Text>
+          </Pressable>
+        </View>
+      )}
+
       {/* Unpaid Hold -> Hosted Checkout */}
       {isUnpaidHold ? (
         <View style={styles.holdBox}>
+          <Text style={styles.noticeText}>
+            {secondsLeft < 15 ? t(locale, 'paymentUnconfirmed') : checkoutNote(order.reservationExpiresAt, locale)}
+          </Text>
           <Text style={styles.holdTimer}>
             Hold: {formatCountdown(secondsLeft)}
           </Text>
@@ -479,15 +492,15 @@ export default function OrderDetailScreen() {
           ) : null}
 
           <Pressable
-            disabled={payMutation.isPending || pollingPayment || isError}
+            disabled={secondsLeft < 15 || payMutation.isPending || pollingPayment || isError}
             onPress={() => payMutation.mutate()}
             style={[
               styles.payBtn,
-              (payMutation.isPending || pollingPayment || isError) && { opacity: 0.6 },
+              (secondsLeft < 15 || payMutation.isPending || pollingPayment || isError) && { opacity: 0.6 },
             ]}
           >
             <Text style={styles.payBtnText}>
-              {payMutation.isPending || pollingPayment || isError
+              {secondsLeft < 15 ? t(locale, 'holdExpiredMessage') : payMutation.isPending || pollingPayment || isError
                 ? t(locale, 'processingPayment')
                 : `${
                     paymentNotice
@@ -507,7 +520,10 @@ export default function OrderDetailScreen() {
       ) : null}
 
       {/* Confirmed -> Sunlight-Readable High-Contrast QR Ticket */}
-      {order.status === 'CONFIRMED' && order.qrToken ? (
+      {order.status === 'CONFIRMED' && windowEndIso && Date.parse(windowEndIso) <= Date.now() && (
+        <Text style={styles.noticeText}>{t(locale, 'pickupWindowEnded')} · {t(locale, 'navHelp')}</Text>
+      )}
+      {order.status === 'CONFIRMED' && order.qrToken && (!windowEndIso || Date.parse(windowEndIso) > Date.now()) ? (
         <View style={styles.qrCard}>
           <Text style={styles.qrTitle}>{t(locale, 'pickupTicket')}</Text>
           <Text style={styles.orderNum}>
@@ -562,7 +578,7 @@ export default function OrderDetailScreen() {
       {order.status === 'REFUND_REQUIRED' ? (
         <View style={styles.refundCard}>
           <Text style={styles.refundTitle}>
-            {t(locale, 'refundProcessingMessage')}
+            {closedPaymentNote(order, locale)}
           </Text>
           {money.retainedFeePaise > 0 ? (
             <Text style={styles.refundSub}>
@@ -639,6 +655,7 @@ export default function OrderDetailScreen() {
             ))}
           </View>
           <TextInput
+            placeholderTextColor="#52635C"
             value={comment}
             onChangeText={setComment}
             placeholder="Share feedback on food quality and counter pickup..."
@@ -659,6 +676,7 @@ export default function OrderDetailScreen() {
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>Report Food Safety Concern</Text>
           <TextInput
+            placeholderTextColor="#52635C"
             value={incidentSummary}
             onChangeText={setIncidentSummary}
             placeholder="Describe any spoilage, temperature, or allergen mismatch..."
@@ -871,6 +889,8 @@ const styles = StyleSheet.create({
   starBtnActive: { backgroundColor: '#fbbf24' },
   starText: { fontWeight: '800', color: '#1c1917' },
   input: {
+    color: '#18221D',
+    backgroundColor: '#FBF9F4',
     borderWidth: 1,
     borderColor: '#d6d3d1',
     borderRadius: 10,

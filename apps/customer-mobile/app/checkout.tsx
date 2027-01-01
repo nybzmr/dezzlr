@@ -1,3 +1,5 @@
+import { bookingNote } from '@dezzlr/shared';
+import { useBookingWindow } from '../src/lib/useBookingWindow';
 import { useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -25,6 +27,7 @@ export default function Checkout() {
   const hi = locale === 'hi';
   const first = lines[0]?.item;
   const summary = basketSummary(lines);
+  const bookingOpen = useBookingWindow(summary?.end ?? NaN);
   if (!summary || !first)
     return (
       <SafeAreaView style={s.page}>
@@ -36,12 +39,12 @@ export default function Checkout() {
   const { start, end, totals } = summary;
   const compatible =
     start < end &&
-    end > Date.now() &&
+    bookingOpen &&
     lines.every((l) => Date.parse(l.item.bestBefore) > Date.now());
   const submit = async () => {
     if (lock.current || !compatible) return;
     if (!session) {
-      router.replace('/(tabs)/account');
+      router.replace({ pathname: '/(tabs)/account', params: { returnTo: 'checkout' } });
       return;
     }
     lock.current = true;
@@ -136,6 +139,7 @@ export default function Checkout() {
             <Text style={s.name}>
               {first.merchant.businessName} · {first.location.name}
             </Text>
+            {start < end && <Text style={bookingOpen ? s.name : s.error}>{bookingNote(end, locale)}</Text>}
             {compatible ? (
               <PickupSlotBanner
                 locale={locale}
@@ -143,13 +147,13 @@ export default function Checkout() {
                 pickupEnd={new Date(end).toISOString()}
                 variant="detail"
               />
-            ) : (
+            ) : bookingOpen ? (
               <Text accessibilityRole="alert" style={s.error}>
                 {hi
                   ? 'एक ही पिकअप समय वाले उपलब्ध आइटम चुनें।'
                   : 'Choose available items with an overlapping pickup window.'}
               </Text>
-            )}
+            ) : null}
             {lines.map(({ item, quantity }) => (
               <View style={s.card} key={item.id}>
                 <View style={s.row}>

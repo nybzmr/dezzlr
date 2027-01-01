@@ -1,3 +1,4 @@
+import { closedPaymentNote, checkoutNote } from '@dezzlr/shared';
 import { TaskPage } from '@dezzlr/shared-ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -275,7 +276,8 @@ export function OrdersPage() {
           prev.map((o) => (o.id === updated.id ? updated : o)),
         );
         if (!['RESERVED', 'FEE_PENDING', 'PAYMENT_PENDING'].includes(updated.status)) {
-          setActionMessage(paymentResultMessage(locale, updated.status));
+          if (!ACTIVE_ORDER_STATUSES.has(updated.status)) setTab('PAST');
+          setActionMessage(closedPaymentNote(updated, locale) || paymentResultMessage(locale, updated.status));
           setError('');
           setPollingOrderId(null);
         }
@@ -311,6 +313,15 @@ export function OrdersPage() {
     () => orders.filter((o) => !ACTIVE_ORDER_STATUSES.has(o.status)),
     [orders],
   );
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const deadlines = activeOrders.map(order => order.status === 'CONFIRMED'
+      ? Date.parse(order.pickupSlotEnd ?? '') : Date.parse(order.reservationExpiresAt) - 15_000);
+    const next = Math.min(...deadlines.filter(t => t > now));
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, next - Date.now()) + 1);
+    return () => clearTimeout(timer);
+  }, [activeOrders, now]);
   const visibleOrders = tab === 'ACTIVE' ? activeOrders : pastOrders;
 
   useEffect(() => {
@@ -980,9 +991,9 @@ export function OrdersPage() {
                         </div>
                       )}
 
-                      {order.status === 'EXPIRED' && (
+                      {['EXPIRED', 'CANCELLED'].includes(order.status) && (
                         <div className="rounded-xl border border-stone-200 bg-stone-50 p-2.5 text-xs text-stone-700">
-                          {locale === 'hi' ? 'होल्ड की समय सीमा समाप्त हो गई है।' : 'Your unpaid hold expired.'}
+                          {closedPaymentNote(order, locale)}
                         </div>
                       )}
 
@@ -1102,8 +1113,10 @@ export function OrdersPage() {
                 order.status === 'RESERVED' ||
                 order.status === 'FEE_PENDING' ||
                 order.status === 'PAYMENT_PENDING';
+              const windowClosed = Boolean(slotEnd && Date.parse(slotEnd) <= now);
+              const checkoutClosed = Date.parse(order.reservationExpiresAt) - now <= 15_000;
               const isConfirmedTicket =
-                order.status === 'CONFIRMED' && Boolean(order.qrToken);
+                order.status === 'CONFIRMED' && !windowClosed && Boolean(order.qrToken);
               const isSingleDesktopSplit =
                 visibleOrders.length === 1 && (isConfirmedTicket || needsPayment);
               const showBreakdown = Boolean(expandedBreakdownIds[order.id]);
@@ -1250,7 +1263,7 @@ export function OrdersPage() {
 
                   {order.status === 'REFUND_REQUIRED' && (
                     <div className="rounded-2xl border border-sky-200 bg-sky-50 p-3 text-xs font-semibold text-sky-900">
-                      {t(locale, 'refundProcessingMessage')}
+                      {closedPaymentNote(order, locale)}
                     </div>
                   )}
 
@@ -1340,6 +1353,9 @@ export function OrdersPage() {
 
               const ticketOrPayColumn = (
                 <div className="space-y-3">
+                  {order.status === 'CONFIRMED' && windowClosed && (
+                    <p className="text-sm font-bold text-amber-950">{t(locale, 'pickupWindowEnded')} · <Link to="/help">{t(locale, 'navHelp')}</Link></p>
+                  )}
                   {/* Confirmed QR Ticket */}
                   {isConfirmedTicket && order.qrToken && (
                     <div className="rounded-2xl border border-[#CBE2D2] bg-[#EFF7F1] p-4">
@@ -1412,6 +1428,9 @@ export function OrdersPage() {
                         mode="due"
                       />
 
+                      <p className="text-sm font-semibold text-amber-950">
+                        {checkoutClosed ? t(locale, 'paymentUnconfirmed') : checkoutNote(order.reservationExpiresAt, locale)}
+                      </p>
                       {pollingOrderId === order.id && (
                         <div className="rounded-xl bg-[#FEF3D6] px-3 py-2 text-xs font-semibold text-[#8A5A00]">
                           {t(locale, 'checkingPaymentStatus')}
@@ -1421,6 +1440,7 @@ export function OrdersPage() {
                       <div className="flex flex-wrap gap-2">
                         <AsyncButton
                           type="button"
+                          disabled={checkoutClosed}
                           onClick={() => void startPayment(order)}
                           busy={busyOrderId === order.id || pollingOrderId === order.id}
                           busyLabel={t(locale, pollingOrderId === order.id ? 'checkingPaymentStatus' : 'initiatingPayment')}
@@ -1481,7 +1501,7 @@ export function OrdersPage() {
                   ) : (
                     <>
                       {detailsColumn}
-                      {(isConfirmedTicket || needsPayment) && ticketOrPayColumn}
+                      {(isConfirmedTicket || needsPayment || windowClosed) && ticketOrPayColumn}
                     </>
                   )}
                 </article>

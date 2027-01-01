@@ -87,6 +87,7 @@ export function DisputeModal({
             {t(locale, 'disputeDescriptionLabel')}
           </Text>
           <TextInput
+            placeholderTextColor="#52635C"
             accessibilityLabel={t(locale, 'disputeDescriptionLabel')}
             value={description}
             onChangeText={setDescription}

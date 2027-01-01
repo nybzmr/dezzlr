@@ -10,3 +10,4 @@ export * from './session-coordinator';
 export * from './state-machine';
 export * from './schemas';
 export * from './web-api';
+export * from './pickup';

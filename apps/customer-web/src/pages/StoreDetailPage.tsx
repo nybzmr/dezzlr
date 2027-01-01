@@ -1,3 +1,5 @@
+import { bookingLabel } from '@dezzlr/shared';
+import { useBookingWindow } from '../lib/useBookingWindow';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
@@ -26,6 +28,13 @@ import { DietaryBadge } from '../components/DietaryBadge';
 import { PickupSlotBanner } from '../components/PickupSlotBanner';
 import { useAuthCart } from '../context/AuthCartContext';
 import { ApiError, apiFetch, StorefrontDetailResponse } from '../lib/api';
+
+function BookingDeadline({ end, locale }: { end: string; locale: string }) {
+  const timestamp = Date.parse(end);
+  const open = useBookingWindow(timestamp);
+  const text = bookingLabel(timestamp, locale, open);
+  return <p className="text-xs font-semibold text-stone-700">{text}</p>;
+}
 
 export function StoreDetailPage() {
   const { locationId } = useParams<{ locationId: string }>();
@@ -439,6 +448,7 @@ export function StoreDetailPage() {
                       )}
                     </div>
 
+                    <BookingDeadline end={item.pickupEnd} locale={locale} />
                     <PickupSlotBanner
                       pickupStart={item.pickupStart}
                       pickupEnd={item.pickupEnd}
