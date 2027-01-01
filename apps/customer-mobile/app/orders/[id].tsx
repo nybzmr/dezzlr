@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -13,7 +13,7 @@ import {
   View,
 } from 'react-native';
 import * as WebBrowser from 'expo-web-browser';
-import { useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import QRCode from 'react-native-qrcode-svg';
@@ -86,14 +86,14 @@ function getOrderMoney(order: MobileOrderDetail) {
 }
 
 export default function OrderDetailScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, checkoutReturn } = useLocalSearchParams<{ id: string; checkoutReturn?: string }>();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
   const { session, locale, publicConfig, isSimulatedCheckoutAllowed } = useMobile();
 
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [windowSecondsLeft, setWindowSecondsLeft] = useState<number | null>(null);
-  const [pollingPayment, setPollingPayment] = useState(false);
+  const [pollingPayment, setPollingPayment] = useState(checkoutReturn === '1');
   const [paymentNotice, setPaymentNotice] = useState<string | null>(null);
   const [disputeOpen, setDisputeOpen] = useState(false);
 
@@ -101,43 +101,28 @@ export default function OrderDetailScreen() {
   const [comment, setComment] = useState('');
   const [incidentSummary, setIncidentSummary] = useState('');
 
-  const mountedRef = useRef(true);
-  const cancelPollRef = useRef(false);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      cancelPollRef.current = true;
-    };
-  }, []);
-
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (disputeOpen) {
         setDisputeOpen(false);
         return true;
       }
-      if (pollingPayment) {
-        cancelPollRef.current = true;
-        setPollingPayment(false);
-        void queryClient.invalidateQueries({ queryKey: ['my-orders'] });
-      }
       return false;
     });
     return () => sub.remove();
-  }, [disputeOpen, pollingPayment, queryClient]);
+  }, [disputeOpen]);
 
-  const { data: order, isLoading, refetch } = useQuery({
+  const { data: order, isLoading, isError, refetch } = useQuery({
     queryKey: ['order-detail', id, session?.user.id],
     queryFn: () => mobileFetch<MobileOrderDetail>(`/orders/${id}`),
-    enabled: Boolean(id),
+    enabled: Boolean(id && session),
+    refetchOnMount: 'always',
     refetchInterval: (q) =>
       q.state.data &&
       ['FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING', 'CONFIRMED'].includes(
         q.state.data.status,
       )
-        ? 10_000
+        ? pollingPayment ? 3000 : 10_000
         : false,
   });
 
@@ -177,58 +162,18 @@ export default function OrderDetailScreen() {
     return () => clearInterval(iv);
   }, [windowEndIso, order?.status]);
 
-  const pollOrderAfterCheckout = async (expiresAtIso: string) => {
-    if (!id) return;
-    cancelPollRef.current = false;
-    setPollingPayment(true);
-    const deadlineMs = Date.now() + 90_000;
-
-    try {
-      while (
-        mountedRef.current &&
-        !cancelPollRef.current &&
-        Date.now() <= deadlineMs
-      ) {
-        try {
-          const latest = await mobileFetch<MobileOrderDetail>(`/orders/${id}`);
-          if (!mountedRef.current || cancelPollRef.current) return;
-
-          queryClient.setQueryData(['order-detail', id, session?.user.id], latest);
-          void queryClient.invalidateQueries({ queryKey: ['my-orders'] });
-
-          if (latest.status === 'CONFIRMED') {
-            setPaymentNotice(null);
-            return;
-          }
-          if (
-            latest.status === 'EXPIRED' ||
-            !['FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING'].includes(
-              latest.status,
-            )
-          ) {
-            if (latest.status === 'EXPIRED') {
-              setPaymentNotice(t(locale, 'holdExpiredMessage'));
-            }
-            return;
-          }
-        } catch {
-          // Keep polling until 90s timeout
-        }
-
-        await new Promise((resolve) => setTimeout(resolve, 3000));
-      }
-
-      if (mountedRef.current && !cancelPollRef.current) {
-        setPaymentNotice(
-          `${t(locale, 'paymentNotCompletedUntil')} ${formatTimeOnly(expiresAtIso)}`,
-        );
-      }
-    } finally {
-      if (mountedRef.current) {
-        setPollingPayment(false);
-      }
+  useEffect(() => {
+    if (!pollingPayment) return;
+    if (order && !['RESERVED', 'FEE_PENDING', 'PAYMENT_PENDING'].includes(order.status)) {
+      setPollingPayment(false);
+      return;
     }
-  };
+    const timer = setTimeout(() => {
+      setPollingPayment(false);
+      setPaymentNotice(t(locale, 'paymentUnconfirmed'));
+    }, 90_000);
+    return () => clearTimeout(timer);
+  }, [pollingPayment, order?.status, locale]);
 
   const payMutation = useMutation({
     mutationFn: async () => {
@@ -267,18 +212,7 @@ export default function OrderDetailScreen() {
         checkoutUrl,
         'dezzlr://payment-result',
       );
-      const expiresAtIso =
-        init.reservationExpiresAt || order?.reservationExpiresAt || '';
-
-      if (result.type === 'cancel' || result.type === 'dismiss') {
-        if (expiresAtIso) {
-          setPaymentNotice(
-            `${t(locale, 'paymentNotCompletedUntil')} ${formatTimeOnly(expiresAtIso)}`,
-          );
-        }
-      }
-
-      await pollOrderAfterCheckout(expiresAtIso);
+      setPollingPayment(true);
       return result;
     },
     onSuccess: () => {
@@ -302,7 +236,6 @@ export default function OrderDetailScreen() {
         method: 'POST',
       }),
     onSuccess: () => {
-      cancelPollRef.current = true;
       setPollingPayment(false);
       setPaymentNotice(null);
       setCancelConfirmOpen(false);
@@ -354,6 +287,12 @@ export default function OrderDetailScreen() {
     },
   });
 
+  const ordersLink = (
+    <Pressable accessibilityRole="button" onPress={() => router.replace('/(tabs)/orders')} style={{ padding: 12 }}>
+      <Text style={{ color: '#0B5D3B', fontWeight: '800' }}>{t(locale, 'navOrders')}</Text>
+    </Pressable>
+  );
+
   if (!order && !isLoading) {
     return (
       <View style={styles.center}>
@@ -364,6 +303,7 @@ export default function OrderDetailScreen() {
         <Pressable accessibilityRole="button" onPress={() => void refetch()} style={{ padding: 16 }}>
           <Text style={{ color: '#0B5D3B', fontWeight: '800' }}>{t(locale, 'retry')}</Text>
         </Pressable>
+        {ordersLink}
       </View>
     );
   }
@@ -412,6 +352,10 @@ export default function OrderDetailScreen() {
         { paddingBottom: Math.max(40, insets.bottom + 24) },
       ]}
     >
+      {checkoutReturn || !router.canGoBack() ? ordersLink : null}
+      {isError ? <Pressable onPress={() => void refetch()} style={styles.noticeBox}>
+        <Text accessibilityRole="alert" style={styles.noticeText}>{t(locale, 'paymentUnconfirmed')} · {t(locale, 'retry')}</Text>
+      </Pressable> : null}
       <View style={styles.headerCard}>
         <View style={styles.rowBetween}>
           <Text style={styles.orderNum}>
@@ -535,15 +479,15 @@ export default function OrderDetailScreen() {
           ) : null}
 
           <Pressable
-            disabled={payMutation.isPending || pollingPayment}
+            disabled={payMutation.isPending || pollingPayment || isError}
             onPress={() => payMutation.mutate()}
             style={[
               styles.payBtn,
-              (payMutation.isPending || pollingPayment) && { opacity: 0.6 },
+              (payMutation.isPending || pollingPayment || isError) && { opacity: 0.6 },
             ]}
           >
             <Text style={styles.payBtnText}>
-              {payMutation.isPending || pollingPayment
+              {payMutation.isPending || pollingPayment || isError
                 ? t(locale, 'processingPayment')
                 : `${
                     paymentNotice
@@ -553,7 +497,7 @@ export default function OrderDetailScreen() {
             </Text>
           </Pressable>
           <Pressable
-            disabled={cancelMutation.isPending}
+            disabled={cancelMutation.isPending || pollingPayment || payMutation.isPending || isError}
             onPress={() => setCancelConfirmOpen(true)}
             style={styles.cancelLink}
           >

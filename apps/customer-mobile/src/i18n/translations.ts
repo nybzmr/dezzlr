@@ -45,9 +45,9 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     retryPaymentButton: 'Retry Payment',
     processingPayment: 'Opening Checkout...',
     checkingPaymentStatus: 'Checking payment status...',
-    paymentNotCompletedUntil: 'Payment not completed, you can retry until',
+    paymentUnconfirmed: 'Payment is unconfirmed. If debited, do not pay again. Check Orders or contact Help.',
     paymentConfirmedMessage: 'Payment confirmed! Your pickup QR ticket is ready.',
-    holdExpiredMessage: 'Reservation hold expired before payment was completed.',
+    holdExpiredMessage: 'Reservation expired. If debited, check Orders for refund updates.',
     cancelHold: 'Release unpaid hold',
 
     // Confirmed QR Ticket
@@ -59,7 +59,7 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     // Status Badges
     status_RESERVED: 'Reserved',
     status_FEE_PENDING: 'Payment pending',
-    status_PAYMENT_PENDING: 'Awaiting payment',
+    status_PAYMENT_PENDING: 'Payment pending',
     status_CONFIRMED: 'Confirmed',
     status_COLLECTED: 'Collected',
     status_EXPIRED: 'Hold expired',
@@ -348,9 +348,9 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     retryPaymentButton: 'भुगतान फिर से करें',
     processingPayment: 'चेकआउट खुल रहा है...',
     checkingPaymentStatus: 'भुगतान स्थिति की जांच हो रही है...',
-    paymentNotCompletedUntil: 'भुगतान पूरा नहीं हुआ, आप इस समय तक फिर प्रयास कर सकते हैं:',
+    paymentUnconfirmed: 'भुगतान की पुष्टि बाकी है। पैसे कटे हैं तो दोबारा भुगतान न करें। ऑर्डर देखें या मदद लें।',
     paymentConfirmedMessage: 'भुगतान की पुष्टि हो गई! आपका पिकअप QR टिकट तैयार है।',
-    holdExpiredMessage: 'भुगतान पूरा होने से पहले आरक्षण होल्ड समाप्त हो गया।',
+    holdExpiredMessage: 'आरक्षण समाप्त हुआ। पैसे कटे हैं तो रिफंड के लिए ऑर्डर देखें।',
     cancelHold: 'बिना भुगतान वाला होल्ड छोड़ें',
 
     // Confirmed QR Ticket

@@ -75,7 +75,7 @@ describe('Hold-window Razorpay alignment, late authorization handling, and 1-ord
     expect(page.html).toMatch(/"timeout":16[0-9]|"timeout":17[0-9]/);
 
     const expiring = await svc.getHostedCheckoutPage(attemptId, token, 'test-nonce');
-    expect(expiring.redirectUrl).toContain('status=failed');
+    expect(expiring.redirectUrl).toBe('dezzlr://payment-result?orderId=ord-1');
   });
 
   test('settleGatewayPayment skips capture on sold-out EXPIRED order when authorized only (zero commission)', async () => {

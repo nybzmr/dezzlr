@@ -166,8 +166,8 @@ export const TRANSLATIONS = {
     initiatingPayment: 'Opening Checkout...',
     checkingPaymentStatus: 'Checking payment status...',
     paymentConfirmedMessage: 'Payment confirmed! Show your QR ticket at pickup.',
-    paymentModalClosed: 'Payment not completed, you can retry until',
-    holdExpiredMessage: 'Reservation hold expired before payment was completed.',
+    paymentUnconfirmed: 'Payment is unconfirmed. If debited, do not pay again. Check Orders or contact Help.',
+    holdExpiredMessage: 'Reservation expired. If debited, check Orders for refund updates.',
     paymentVerifyFailed: 'Could not verify payment automatically. Please wait or retry.',
     cancelledHoldReleased: 'Unpaid hold released.',
 
@@ -181,7 +181,7 @@ export const TRANSLATIONS = {
     // Status Badges
     status_RESERVED: 'Payment pending',
     status_FEE_PENDING: 'Payment pending',
-    status_PAYMENT_PENDING: 'Payment retry pending',
+    status_PAYMENT_PENDING: 'Payment pending',
     status_CONFIRMED: 'Confirmed',
     status_COLLECTED: 'Collected',
     status_EXPIRED: 'Expired',
@@ -407,8 +407,8 @@ export const TRANSLATIONS = {
     initiatingPayment: 'चेकआउट खुल रहा है...',
     checkingPaymentStatus: 'भुगतान स्थिति की जांच हो रही है...',
     paymentConfirmedMessage: 'भुगतान की पुष्टि हो गई! पिकअप पर अपना QR टिकट दिखाएं।',
-    paymentModalClosed: 'भुगतान पूरा नहीं हुआ, आप इस समय तक फिर प्रयास कर सकते हैं:',
-    holdExpiredMessage: 'भुगतान पूरा होने से पहले आरक्षण होल्ड समाप्त हो गया।',
+    paymentUnconfirmed: 'भुगतान की पुष्टि बाकी है। पैसे कटे हैं तो दोबारा भुगतान न करें। ऑर्डर देखें या मदद लें।',
+    holdExpiredMessage: 'आरक्षण समाप्त हुआ। पैसे कटे हैं तो रिफंड के लिए ऑर्डर देखें।',
     paymentVerifyFailed: 'भुगतान स्वतः सत्यापित नहीं हो सका। कृपया प्रतीक्षा करें या पुनः प्रयास करें।',
     cancelledHoldReleased: 'होल्ड छोड़ दिया गया है।',
 
@@ -422,7 +422,7 @@ export const TRANSLATIONS = {
     // Status Badges
     status_RESERVED: 'भुगतान लंबित',
     status_FEE_PENDING: 'भुगतान लंबित',
-    status_PAYMENT_PENDING: 'पुनः भुगतान प्रतीक्षारत',
+    status_PAYMENT_PENDING: 'भुगतान प्रतीक्षारत',
     status_CONFIRMED: 'पुष्ट',
     status_COLLECTED: 'पिकअप पूर्ण',
     status_EXPIRED: 'समय समाप्त',

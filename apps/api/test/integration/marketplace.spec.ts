@@ -3893,6 +3893,8 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(pageRes.headers['content-type']).toContain('text/html');
     expect(pageRes.text).toContain('https://checkout.razorpay.com/v1/checkout.js');
     expect(pageRes.text).toContain('No cancellation after payment');
+    expect(pageRes.text).toContain(`href="dezzlr://payment-result?orderId=${orderId}"`);
+    expect(pageRes.text).not.toContain('&status=');
     const checkoutCsp = String(pageRes.headers['content-security-policy'] ?? '');
     expect(checkoutCsp).toContain('https://checkout.razorpay.com');
     expect(checkoutCsp).toContain('https://api.razorpay.com');
@@ -3943,6 +3945,12 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       })
       .expect(401);
 
+    const expiredBrowser = await request(app.getHttpServer())
+      .get(`${prefix}/checkout/${attemptId}`).set('Accept', 'text/html')
+      .query({ t: expiredToken }).expect(401);
+    expect(expiredBrowser.text).toContain('href="dezzlr://payment-result"');
+    expect(expiredBrowser.text).not.toContain(orderId);
+
     // Wrong-customer token is rejected (403) on GET & POST complete
     const wrongCustToken = signCheckoutToken(
       { attemptId, customerId: custB.userId },
@@ -3990,7 +3998,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       `${gatewayOrderId}|${gatewayPaymentId}`,
     );
 
-    // Invalid Razorpay signature with valid token redirects with status=failed
+    // Invalid Razorpay signature with valid token cannot determine the order outcome
     const badSigComplete = await request(app.getHttpServer())
       .post(`${prefix}/checkout/${attemptId}/complete`)
       .query({ t: validToken })
@@ -4001,10 +4009,10 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       })
       .expect(302);
     expect(badSigComplete.headers.location).toBe(
-      `dezzlr://payment-result?orderId=${orderId}&status=failed`,
+      `dezzlr://payment-result?orderId=${orderId}`,
     );
 
-    // Valid token + valid Razorpay payload confirms order and redirects with status=success
+    // Valid token + valid Razorpay payload confirms order and returns to its authenticated detail
     const completeRes = await request(app.getHttpServer())
       .post(`${prefix}/checkout/${attemptId}/complete`)
       .query({ t: validToken })
@@ -4015,8 +4023,14 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       })
       .expect(302);
     expect(completeRes.headers.location).toBe(
-      `dezzlr://payment-result?orderId=${orderId}&status=success`,
+      `dezzlr://payment-result?orderId=${orderId}`,
     );
+
+    const replay = await request(app.getHttpServer())
+      .post(`${prefix}/checkout/${attemptId}/complete`).set('Accept', 'text/html')
+      .query({ t: validToken }).type('form').send({}).expect(200);
+    expect(replay.text).toContain(`href="dezzlr://payment-result?orderId=${orderId}"`);
+    expect(replay.text).not.toContain('status=failed');
 
     const orderAfter = await request(app.getHttpServer())
       .get(`${prefix}/orders/${orderId}`)

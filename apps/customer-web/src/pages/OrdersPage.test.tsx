@@ -302,3 +302,22 @@ it('does not report an empty order history when the connection fails', async () 
   expect(await screen.findByRole('alert')).toBeTruthy();
   expect(screen.queryByText(/No active orders|No orders yet/)).toBeNull();
 });
+
+it('rechecks the order after checkout closes even if the webhook confirmed first', async () => {
+  mockUseAuthCart.mockReturnValue({ session: { user: { id: 'buyer' } }, locale: 'en' });
+  mockApiFetch.mockResolvedValueOnce([baseOrder({ status: 'PAYMENT_PENDING', qrToken: null })])
+    .mockResolvedValueOnce({ provider: 'RAZORPAY', amountPaise: 27500, currency: 'INR' })
+    .mockResolvedValueOnce(baseOrder());
+  window.Razorpay = class {
+    constructor(private options: any) {}
+    open() { this.options.modal.ondismiss(); }
+  };
+  try {
+    render(<MemoryRouter><OrdersPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: /retry payment/i }));
+    expect(await screen.findByText(/Payment confirmed!/)).toBeTruthy();
+    expect(screen.queryByText(/Payment is unconfirmed/)).toBeNull();
+  } finally {
+    delete window.Razorpay;
+  }
+});

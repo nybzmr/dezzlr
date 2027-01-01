@@ -202,7 +202,7 @@ function lookupLabel(map: Record<string, string>, value: string | null | undefin
 const ORDER_STATUS_LABELS: Record<string, string> = {
   RESERVED: 'Checkout hold',
   FEE_PENDING: 'Payment pending',
-  PAYMENT_PENDING: 'Payment retry pending',
+  PAYMENT_PENDING: 'Payment pending',
   CONFIRMED: 'Confirmed',
   COLLECTED: 'Collected',
   CANCELLED: 'Cancelled by customer',

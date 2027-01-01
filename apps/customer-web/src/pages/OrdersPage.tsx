@@ -20,7 +20,6 @@ import {
   formatInr,
   formatIstDate,
   formatIstDateTime,
-  formatIstTime,
   LISTING_TYPE_LABELS,
   ListingType,
   SupportedLocale,
@@ -285,12 +284,18 @@ export function OrdersPage() {
       }
     };
 
+    void pollOnce();
+    const deadline = window.setTimeout(() => {
+      setPollingOrderId(null);
+      setActionMessage(t(locale, 'paymentUnconfirmed'));
+    }, 90_000);
     pollTimerRef.current = window.setInterval(() => {
       void pollOnce();
     }, 5000);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(deadline);
       if (pollTimerRef.current) {
         window.clearInterval(pollTimerRef.current);
         pollTimerRef.current = null;
@@ -365,18 +370,13 @@ export function OrdersPage() {
         },
         onDismiss: () => {
           setPollingOrderId(order.id);
-          setActionMessage(
-            `${t(locale, 'paymentModalClosed')} ${formatIstTime(init.reservationExpiresAt)}`,
-          );
+          setActionMessage(t(locale, 'paymentUnconfirmed'));
         },
-        onError: (err) => {
+        onError: () => {
           setPollingOrderId(order.id);
-          const msg = err instanceof Error ? err.message : t(locale, 'paymentVerifyFailed');
-          setError(msg);
-          toast.error(msg);
+          setActionMessage(t(locale, 'paymentUnconfirmed'));
         },
       });
-      setPollingOrderId(order.id);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'PHONE_VERIFICATION_REQUIRED') {
         setPhoneGateOrder(order);
@@ -1422,8 +1422,8 @@ export function OrdersPage() {
                         <AsyncButton
                           type="button"
                           onClick={() => void startPayment(order)}
-                          busy={busyOrderId === order.id}
-                          busyLabel={t(locale, 'initiatingPayment')}
+                          busy={busyOrderId === order.id || pollingOrderId === order.id}
+                          busyLabel={t(locale, pollingOrderId === order.id ? 'checkingPaymentStatus' : 'initiatingPayment')}
                           className="flex-1 rounded-2xl bg-[#0B5D3B] px-4 py-2.5 text-xs font-extrabold text-white transition hover:bg-[#094C30] disabled:opacity-50"
                         >
                           {order.status === 'PAYMENT_PENDING'
@@ -1440,7 +1440,7 @@ export function OrdersPage() {
                             setCancelError('');
                             setCancelTarget(order);
                           }}
-                          disabled={busyOrderId === order.id || simModal?.order.id === order.id}
+                          disabled={busyOrderId === order.id || pollingOrderId === order.id || simModal?.order.id === order.id}
                           className="rounded-2xl border border-[#E6DFD1] bg-[#FBF9F4] px-4 py-2.5 text-xs font-bold text-[#4F5B54] hover:bg-[#EFE8DA] disabled:opacity-50"
                         >
                           {t(locale, 'cancelHold')}

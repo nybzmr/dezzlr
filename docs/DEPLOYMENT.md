@@ -232,7 +232,7 @@ Mobile engineers use this guide to configure the Expo customer app, export bundl
 
 ### Configuration
 
-The [app configuration](../apps/customer-mobile/app.json) uses `com.dezzlr.customer` on both platforms. Expo Router handles the payment return at `dezzlr://payment-result`. The app fetches the order from the API before displaying a ticket. SecureStore holds credentials. Location denial leaves locality search available.
+The [app configuration](../apps/customer-mobile/app.json) uses `com.dezzlr.customer` on both platforms. Expo Router handles the payment return at `dezzlr://payment-result`. The link selects an order only. Ignore legacy status parameters. Invalid or expired checkout links offer a return to Orders. On return the app fetches the authenticated order before showing a new ticket. Web and mobile check unresolved payments for up to 90 seconds at elevated frequency. A timeout or browser dismissal does not establish failure. If debited, avoid retrying and check Orders and the test dashboard for capture or refund. Test warm and cold returns, dismissal, expired links and delayed webhooks. SecureStore holds credentials. Location denial leaves locality search available.
 
 The [build profiles](../apps/customer-mobile/eas.json) select the public API address. A rebuild applies URL changes. Public variables must contain no secrets.
 

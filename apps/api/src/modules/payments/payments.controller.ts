@@ -4,6 +4,7 @@ import {
   Get,
   Headers,
   HttpCode,
+  HttpException,
   Inject,
   Param,
   Post,
@@ -84,17 +85,42 @@ export class PaymentsController {
     @Query('t') token = '',
     @Res() res: Response,
   ) {
-    const result = await this.payments.getHostedCheckoutPage(
-      attemptId, token, res.locals.cspNonce,
+    return this.renderCheckout(res, () =>
+      this.payments.getHostedCheckoutPage(attemptId, token, res.locals.cspNonce),
     );
-    if (result.redirectUrl) {
-      res.redirect(302, result.redirectUrl);
-      return;
+  }
+
+  private async renderCheckout(
+    res: Response,
+    load: () => Promise<{ redirectUrl?: string; html?: string }>,
+  ) {
+    const browser = res.req.get('accept')?.includes('text/html');
+    let target = 'dezzlr://payment-result';
+    let autoReturn = false;
+    try {
+      const result = await load();
+      if (!result.redirectUrl) return res.type('html').send(result.html);
+      if (!browser) return res.redirect(302, result.redirectUrl);
+      target = result.redirectUrl;
+      autoReturn = true;
+    } catch (error) {
+      if (!browser) throw error;
+      res.status(error instanceof HttpException ? error.getStatus() : 503);
     }
-    res.type('text/html; charset=utf-8').send(result.html ?? '');
+    // Android browsers may block launching an app without a fresh user gesture.
+    return res.type('html').send(`<!doctype html><html lang="en"><head>
+      <meta name="viewport" content="width=device-width,initial-scale=1"><title>Dezzlr Orders</title>
+      </head><body style="font:1.1rem system-ui;margin:10%;color:#064e3b">
+      <h1>${autoReturn ? 'Check your order' : 'Checkout unavailable'}</h1>
+      <p>Open Orders in Dezzlr to check payment and pickup status. If debited, do not pay again.</p>
+      <a style="display:inline-block;padding:1em;background:#064e3b;color:white;border-radius:12px"
+         id="return" href="${target}">Return to Dezzlr</a>
+      ${autoReturn ? `<script nonce="${res.locals.cspNonce}">location.replace(document.getElementById('return').href)</script>` : ''}
+      </body></html>`);
   }
 
   @Public()
+  @HttpCode(200)
   @Post('checkout/:attemptId/complete')
   async completeHostedCheckout(
     @Param('attemptId') attemptId: string,
@@ -110,12 +136,9 @@ export class PaymentsController {
     },
     @Res() res: Response,
   ) {
-    const result = await this.payments.completeHostedCheckout(
-      attemptId,
-      token,
-      body ?? {},
+    return this.renderCheckout(res, () =>
+      this.payments.completeHostedCheckout(attemptId, token, body ?? {}),
     );
-    res.redirect(302, result.redirectUrl);
   }
 
   @ApiBearerAuth()

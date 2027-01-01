@@ -296,29 +296,20 @@ export class PaymentsService {
     }
 
     const orderId = String(row.order_id);
+    const returnUrl = `dezzlr://payment-result?orderId=${encodeURIComponent(orderId)}`;
     const orderStatus = String(row.order_status);
-    if (orderStatus === 'CONFIRMED' || orderStatus === 'COLLECTED') {
-      return {
-        redirectUrl: `dezzlr://payment-result?orderId=${encodeURIComponent(orderId)}&status=success`,
-      };
-    }
-
     const expiresAtMs = new Date(row.reservation_expires_at).getTime();
     const remainingSeconds = Math.floor((expiresAtMs - Date.now()) / 1000);
     if (
       !['FEE_PENDING', 'RESERVED', 'PAYMENT_PENDING'].includes(orderStatus) ||
       remainingSeconds < 15
     ) {
-      return {
-        redirectUrl: `dezzlr://payment-result?orderId=${encodeURIComponent(orderId)}&status=failed`,
-      };
+      return { redirectUrl: returnUrl };
     }
 
     const checkoutTimeoutSeconds = Math.max(15, remainingSeconds - 10);
     const prefix = this.config.API_PREFIX.replace(/^\/+|\/+$/g, '');
     const completeActionUrl = `/${prefix}/checkout/${encodeURIComponent(attemptId)}/complete?t=${encodeURIComponent(token)}`;
-    const cancelRedirectUrl = `dezzlr://payment-result?orderId=${encodeURIComponent(orderId)}&status=failed`;
-
     const safeJson = (val: unknown) =>
       JSON.stringify(val).replace(/</g, '\\u003c');
 
@@ -331,7 +322,7 @@ export class PaymentsService {
       contact: String(row.verified_phone ?? row.phone ?? ''),
       timeout: checkoutTimeoutSeconds,
       completeActionUrl,
-      cancelRedirectUrl,
+      returnUrl,
     };
 
     const html = `<!doctype html>
@@ -357,7 +348,7 @@ export class PaymentsService {
     <p><strong>No cancellation after payment</strong></p>
     <p id="statusText">Opening secure Razorpay checkout...</p>
     <button id="retryBtn" type="button" class="primary" style="display:none;">Open Payment</button>
-    <a id="cancelLink" class="btn secondary" href="${cancelRedirectUrl}">Return to Dezzlr</a>
+    <a id="cancelLink" class="btn secondary" href="${returnUrl}">Return to Dezzlr</a>
   </div>
   <form id="completeForm" method="POST" action="${completeActionUrl}" style="display:none;">
     <input type="hidden" name="razorpay_order_id" id="rzpOrderId" />
@@ -396,15 +387,20 @@ export class PaymentsService {
           modal: {
             ondismiss: function () {
               if (!submitted) {
-                window.location.href = cfg.cancelRedirectUrl;
+                window.location.href = cfg.returnUrl;
               }
             }
           }
         });
         rzp.open();
       }
-      retryBtn.addEventListener('click', launch);
-      launch();
+      retryBtn.addEventListener('click', function () { window.location.reload(); });
+      try {
+        launch();
+      } catch {
+        statusEl.textContent = 'Checkout could not open. Check Orders before trying again.';
+        retryBtn.style.display = 'inline-block';
+      }
     })();
   </script>
 </body>
@@ -467,27 +463,17 @@ export class PaymentsService {
       body.razorpay_signature ?? body.signature ?? '',
     ).trim();
 
-    if (!gatewayOrderId || !gatewayPaymentId || !signature) {
-      return {
-        redirectUrl: `dezzlr://payment-result?orderId=${encodeURIComponent(orderId)}&status=failed`,
-      };
+    if (gatewayOrderId && gatewayPaymentId && signature) {
+      try {
+        await this.verifyCheckoutPayment(payload.customerId, orderId, {
+          gatewayOrderId, gatewayPaymentId, signature,
+        });
+      } catch {
+        // The signed webhook may already have settled this order or still be in flight.
+        this.obs.log('warn', 'hosted_checkout_verify_failed');
+      }
     }
-
-    try {
-      await this.verifyCheckoutPayment(payload.customerId, orderId, {
-        gatewayOrderId,
-        gatewayPaymentId,
-        signature,
-      });
-      return {
-        redirectUrl: `dezzlr://payment-result?orderId=${encodeURIComponent(orderId)}&status=success`,
-      };
-    } catch {
-      this.obs.log('warn', 'hosted_checkout_verify_failed');
-      return {
-        redirectUrl: `dezzlr://payment-result?orderId=${encodeURIComponent(orderId)}&status=failed`,
-      };
-    }
+    return { redirectUrl: `dezzlr://payment-result?orderId=${encodeURIComponent(orderId)}` };
   }
 
   async verifyCheckoutPayment(

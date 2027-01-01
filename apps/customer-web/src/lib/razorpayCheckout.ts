@@ -201,6 +201,7 @@ export async function openRazorpayCheckout({
 
   if (typeof rzp.on === 'function') {
     rzp.on('payment.failed', (err) => {
+      if (handled) return;
       onError?.(normalizeRazorpayError(err));
     });
   }
