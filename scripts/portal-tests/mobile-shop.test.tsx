@@ -264,3 +264,12 @@ it('disables adding items in the last ten minutes of pickup', async () => {
   expect(await screen.findByText(/Booking closed/)).toBeTruthy();
   expect((screen.getByRole('button', {name: 'Unavailable'}) as HTMLButtonElement).disabled).toBe(true);
 });
+
+it('opens the same Help screen for the legacy inbox link without resetting the tab navigator', async () => {
+  const { default: Inbox } = await import('../../apps/customer-mobile/app/(tabs)/inbox');
+  expect(Inbox).toBe(Help);
+  vi.mocked(mobileFetch).mockResolvedValue([]);
+  show(<Inbox />);
+  expect(await screen.findByText(/Open a Support Ticket/i)).toBeTruthy();
+  expect(router.replace).not.toHaveBeenCalled();
+});
