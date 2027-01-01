@@ -28,6 +28,7 @@ export interface DiscoveryStoreSummary {
   reviewCount: number;
   pickupSlots: string[];
   activeListingCount: number;
+  matchingItems?: { id: string; title: string; totalPaise: number }[];
   totalAvailableUnits: number;
   startingFromTotalPaise: number;
   startingPlatformFeePaise: number;
@@ -64,6 +65,12 @@ export interface StorefrontProductItem {
   pickupEnd: string;
   allergens: string[];
   dietaryTags: string[];
+}
+
+export function matchesItem(item: StorefrontProductItem, search: string) {
+  const term = search.trim().toLowerCase();
+  return !term || [item.title, item.description, item.category, item.listingType]
+    .some(value => value?.replaceAll('_', ' ').toLowerCase().includes(term));
 }
 
 export interface StorefrontDetailResponse {

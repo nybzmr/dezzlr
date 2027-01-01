@@ -177,7 +177,7 @@ function Shell() {
             className="flex min-w-0 items-center gap-1 rounded-full bg-[#094C30] px-2.5 py-1 text-[11px] font-semibold text-emerald-100"
           >
             <MapPin className="h-3 w-3 shrink-0 text-[#F3C64F]" />
-            <span className="truncate">
+            <span className="[overflow-wrap:anywhere]">
               {locale === 'hi' ? coords.labelHi : coords.labelEn}
             </span>
           </Link>
@@ -209,7 +209,7 @@ function Shell() {
               className="flex items-center gap-1 rounded-full bg-[#094C30] px-3 py-1.5 text-[11px] font-semibold text-emerald-100 hover:bg-black/25"
             >
               <MapPin className="h-3 w-3 text-[#F3C64F]" />
-              <span className="max-w-[180px] truncate">
+              <span className="max-w-[180px] [overflow-wrap:anywhere]">
                 {locale === 'hi' ? coords.labelHi : coords.labelEn}, {coords.city}
               </span>
             </Link>

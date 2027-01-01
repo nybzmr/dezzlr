@@ -4036,6 +4036,9 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .get(`${prefix}/orders/${orderId}`)
       .set('Authorization', `Bearer ${custA.token}`)
       .expect(200);
+    const profile = await request(app.getHttpServer()).get(`${prefix}/auth/me`)
+      .set('Authorization', `Bearer ${custA.token}`).expect(200);
+    expect(profile.body.stats).toMatchObject({ paidOrders: 1, collectedOrders: 0 });
     expect(orderAfter.body.status).toBe('CONFIRMED');
     expect(orderAfter.body.qrToken).toBeTruthy();
     expect(orderAfter.body.pickupCode).toBeTruthy();
@@ -4203,7 +4206,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .expect(403);
   });
 
-  it('17. Phase 9: Profile updation, referral invite redemption, favorites/usuals alerts, VEG/EGG/NON_VEG bakery filtering & customer impact', async () => {
+  it('17. Phase 9: Profile updation, retired referrals, favorites/usuals alerts, VEG/EGG/NON_VEG bakery filtering & customer impact', async () => {
     const m = await registerVerifiedMerchant('p9-bakery');
     const c1 = await registerCustomer('p9-c1');
     const c2 = await registerCustomer('p9-c2');
@@ -4213,7 +4216,9 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .get(`${prefix}/auth/me`)
       .set('Authorization', `Bearer ${c1.token}`)
       .expect(200);
-    expect(me1.body.referralCode).toMatch(/^DZ[A-Z0-9]+$/);
+    expect(me1.body).not.toHaveProperty('referralCode');
+    expect(me1.body.stats).toMatchObject({ paidOrders: 0, collectedOrders: 0 });
+    expect(me1.body.stats).not.toHaveProperty('co2AvoidedKg');
     expect(me1.body.dietPreference).toBe('ALL');
 
     const upd1 = await request(app.getHttpServer())
@@ -4240,27 +4245,10 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       .send({ email: 'sample-updated@test.local' })
       .expect(409);
 
-    // 2. Referral invite redemption inside profile
     await request(app.getHttpServer())
       .post(`${prefix}/auth/referral/redeem`)
       .set('Authorization', `Bearer ${c1.token}`)
-      .send({ code: me1.body.referralCode })
-      .expect(400);
-
-    const redeemRes = await request(app.getHttpServer())
-      .post(`${prefix}/auth/referral/redeem`)
-      .set('Authorization', `Bearer ${c2.token}`)
-      .send({ code: me1.body.referralCode })
-      .expect(200);
-    expect(redeemRes.body.redeemed).toBe(true);
-    expect(redeemRes.body.referrerFirstName).toBe('Sample');
-
-    // Cannot redeem twice
-    await request(app.getHttpServer())
-      .post(`${prefix}/auth/referral/redeem`)
-      .set('Authorization', `Bearer ${c2.token}`)
-      .send({ code: me1.body.referralCode })
-      .expect(409);
+      .send({ code: 'RETIRED' }).expect(404);
 
     // 3. Favorites / Your usuals bell alerts
     await request(app.getHttpServer())
@@ -5432,6 +5420,16 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
     expect(storeBefore.body.store.businessName).not.toBe(renamedStore);
     expect(storeBefore.body.listings.some((l: any) => l.id === listingRes.body.id)).toBe(true);
 
+    const found = await request(app.getHttpServer())
+      .get(`${prefix}/discovery/stores`).query({ q: `truffle pastry ${suffix}`, radiusKm: 10 }).expect(200);
+    expect(found.body.items[0].matchingItems).toEqual([{
+      id: listingRes.body.id, title: `Truffle Pastry ${suffix}`,
+      totalPaise: storeBefore.body.listings[0].estimatedTotalPayablePaise,
+    }]);
+    const shopOnly = await request(app.getHttpServer())
+      .get(`${prefix}/discovery/stores`).query({ q: storeBefore.body.store.businessName, radiusKm: 10 }).expect(200);
+    expect(shopOnly.body.items.find((i: any) => i.locationId === merchant.locationId).matchingItems).toEqual([]);
+
     const filtered = await request(app.getHttpServer())
       .get(`${prefix}/discovery/stores/${merchant.locationId}?maxTotalPaise=19900`)
       .expect(200);
@@ -6108,7 +6106,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
         }
       }
     }
-    expect({ routes, allowed }).toEqual({ routes: 133, allowed: 224 });
+    expect({ routes, allowed }).toEqual({ routes: 132, allowed: 223 });
     expect(pairings).toBe(371);
   });
 

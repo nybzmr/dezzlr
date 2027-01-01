@@ -103,7 +103,9 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
   const accountSectionRef = useRef<HTMLDivElement | null>(null);
   const accountInitializedRef = useRef(false);
 
+  const requestNumber = useRef(0);
   const loadData = useCallback(async () => {
+    const request = ++requestNumber.current;
     setLoading(true);
     setError('');
     try {
@@ -120,6 +122,7 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
           ? apiFetch<PayoutAccountResponse>('/merchant/payout-account')
           : Promise.resolve(null),
       ]);
+      if (request !== requestNumber.current) return;
       setPayouts(payoutRes);
       if (acctRes) {
         setAccountInfo(acctRes);
@@ -137,9 +140,11 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
         }
       }
     } catch (err) {
+      if (request !== requestNumber.current) return;
+      setPayouts(null);
       setError(err instanceof ApiError ? err.message : 'Unable to load payout details.');
     } finally {
-      setLoading(false);
+      if (request === requestNumber.current) setLoading(false);
     }
   }, [isOwner, statusFilter, searchQuery, fromDate, toDate]);
 
@@ -340,7 +345,7 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
         </div>
       )}
       {error && (
-        <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-800">
+        <div role="alert" className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-800">
           <XCircle className="h-4 w-4 shrink-0" />
           <span>{error}</span>
         </div>
@@ -536,6 +541,10 @@ export function PayoutsPage({ isOwner }: { isOwner: boolean }) {
 
         {loading && !payouts ? (
           <div className="mt-4 h-36 animate-pulse rounded-xl bg-[#FAF7F2]" />
+        ) : error && !payouts ? (
+          <button type="button" className="rounded-xl p-3 font-bold text-emerald-900" onClick={() => void loadData()}>
+            Retry loading payouts
+          </button>
         ) : !payouts || payouts.lines.length === 0 ? (
           <div className="mt-4 rounded-xl border border-dashed border-[#D8D0C2] bg-[#FAF7F2] p-8 text-center text-xs text-stone-600">
             {statusFilter || searchQuery || fromDate || toDate

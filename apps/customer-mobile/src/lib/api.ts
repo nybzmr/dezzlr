@@ -114,12 +114,10 @@ export interface CustomerImpactSummary {
   totalPaidFoodPaise: number;
   totalMoneySavedPaise: number;
   estimatedFoodSavedKg: number;
-  estimatedCo2AvoidedKg: number;
   communityStats: {
     totalOrdersCollected: number;
     totalItemsRescued: number;
     estimatedFoodSavedKg: number;
-    estimatedCo2AvoidedKg: number;
   };
   recentRescues: Array<{
     orderId: string;

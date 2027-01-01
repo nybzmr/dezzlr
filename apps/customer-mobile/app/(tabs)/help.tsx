@@ -78,7 +78,22 @@ export default function HelpTab() {
   const [unread, setUnread] = useState(false);
   const [writing, setWriting] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [alertPage, setAlertPage] = useState(0);
+  const [ticketPage, setTicketPage] = useState(0);
   const visible = unread ? notifications.filter((n) => !n.isRead) : notifications;
+  const page = Math.min(alertPage, Math.max(0, Math.ceil(visible.length / 3) - 1));
+  const ticketIndex = Math.min(ticketPage, Math.max(0, Math.ceil(tickets.length / 3) - 1));
+  const pages = (index: number, count: number, setPage: (n: number) => void) => count > 3 ? (
+    <View style={styles.rowBetween}>
+      <Pressable style={styles.chip} disabled={!index} onPress={() => setPage(index - 1)}>
+        <Text style={[styles.markRead, !index && { opacity: 0.5 }]}>{hi ? 'पिछला' : 'Previous'}</Text>
+      </Pressable>
+      <Text style={styles.muted}>{index + 1} / {Math.ceil(count / 3)}</Text>
+      <Pressable style={styles.chip} disabled={(index + 1) * 3 >= count} onPress={() => setPage(index + 1)}>
+        <Text style={[styles.markRead, (index + 1) * 3 >= count && { opacity: 0.5 }]}>{hi ? 'अगला' : 'Next'}</Text>
+      </Pressable>
+    </View>
+  ) : null;
   const [category, setCategory] = useState<TicketCategory>('ORDER_ISSUE');
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
@@ -192,62 +207,6 @@ export default function HelpTab() {
             </View>
           ) : (
             <>
-              {/* Notifications */}
-              <View style={styles.card}>
-                <View style={styles.rowBetween}>
-                  <Text style={styles.cardTitle}>
-                    Updates & Counter Alerts ({notifications.length})
-                  </Text>
-                  {loading ? <ActivityIndicator size="small" color="#0B5D3B" /> : null}
-                </View>
-                <View style={styles.chipRow}>
-                  {[false, true].map((flag) => (
-                    <Pressable
-                      key={String(flag)}
-                      onPress={() => setUnread(flag)}
-                      style={[styles.chip, flag === unread && styles.chipActive]}
-                    >
-                      <Text style={[styles.chipText, flag === unread && styles.chipTextActive]}>
-                        {flag ? (hi ? 'अपठित' : 'Unread') : hi ? 'सभी' : 'All'}
-                      </Text>
-                    </Pressable>
-                  ))}
-                  {notifications.some((n) => !n.isRead) && (
-                    <Pressable onPress={() => void markRead()}>
-                      <Text style={styles.markRead}>
-                        {hi ? 'सभी पढ़ा हुआ मानें' : 'Mark all read'}
-                      </Text>
-                    </Pressable>
-                  )}
-                </View>
-                {failed ? (
-                  <Pressable onPress={() => void loadHelp()}>
-                    <Text style={styles.markRead}>Unable to load updates · Retry</Text>
-                  </Pressable>
-                ) : visible.length === 0 ? (
-                  <Text style={styles.muted}>
-                    {unread
-                      ? 'All caught up.'
-                      : 'Follow a counter on Tonight to hear when it lists.'}
-                  </Text>
-                ) : (
-                  visible.map((n) => (
-                    <View key={n.id} style={[styles.notifCard, !n.isRead && styles.notifUnread]}>
-                      <Text style={styles.notifTitle}>{n.title}</Text>
-                      <Text style={styles.notifBody}>{n.body}</Text>
-                      <View style={styles.rowBetween}>
-                        <Text style={styles.time}>{formatIstDateTime(n.createdAt)}</Text>
-                        {!n.isRead ? (
-                          <Pressable onPress={() => void markRead(n.id)}>
-                            <Text style={styles.markRead}>Mark read</Text>
-                          </Pressable>
-                        ) : null}
-                      </View>
-                    </View>
-                  ))
-                )}
-              </View>
-
               {/* Support Form */}
               <View style={styles.card}>
                 <Pressable onPress={() => setWriting(!writing)}>
@@ -325,13 +284,72 @@ export default function HelpTab() {
                 )}
               </View>
 
+              {/* Notifications */}
+              <View style={styles.card}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.cardTitle}>
+                    Updates & Counter Alerts ({notifications.length})
+                  </Text>
+                  {loading ? <ActivityIndicator size="small" color="#0B5D3B" /> : null}
+                </View>
+                <View style={styles.chipRow}>
+                  {[false, true].map((flag) => (
+                    <Pressable
+                      key={String(flag)}
+                      onPress={() => { setUnread(flag); setAlertPage(0); }}
+                      style={[styles.chip, flag === unread && styles.chipActive]}
+                    >
+                      <Text style={[styles.chipText, flag === unread && styles.chipTextActive]}>
+                        {flag ? (hi ? 'अपठित' : 'Unread') : hi ? 'सभी' : 'All'}
+                      </Text>
+                    </Pressable>
+                  ))}
+                  {notifications.some((n) => !n.isRead) && (
+                    <Pressable style={styles.chip} onPress={() => void markRead()}>
+                      <Text style={styles.markRead}>
+                        {hi ? 'सभी पढ़ा हुआ मानें' : 'Mark all read'}
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+                {failed ? (
+                  <Pressable onPress={() => void loadHelp()}>
+                    <Text style={styles.markRead}>Unable to load updates · Retry</Text>
+                  </Pressable>
+                ) : loading ? <ActivityIndicator /> : visible.length === 0 ? (
+                  <Text style={styles.muted}>
+                    {unread
+                      ? 'All caught up.'
+                      : 'Follow a counter on Tonight to hear when it lists.'}
+                  </Text>
+                ) : (
+                  visible.slice(page * 3, page * 3 + 3).map((n) => (
+                    <View key={n.id} style={[styles.notifCard, !n.isRead && styles.notifUnread]}>
+                      <Text style={styles.notifTitle}>{n.title}</Text>
+                      <Text style={styles.notifBody}>{n.body}</Text>
+                      <View style={styles.rowBetween}>
+                        <Text style={styles.time}>{formatIstDateTime(n.createdAt)}</Text>
+                        {!n.isRead ? (
+                          <Pressable style={styles.chip} onPress={() => void markRead(n.id)}>
+                            <Text style={styles.markRead}>{hi ? 'पढ़ा हुआ मानें' : 'Mark as read'}</Text>
+                          </Pressable>
+                        ) : null}
+                      </View>
+                    </View>
+                  ))
+                )}
+                {!failed && pages(page, visible.length, setAlertPage)}
+              </View>
+
               {/* Previous Tickets */}
               <View style={styles.card}>
                 <Text style={styles.cardTitle}>Your Tickets ({tickets.length})</Text>
-                {tickets.length === 0 ? (
+                {failed ? (
+                  <Pressable onPress={() => void loadHelp()}><Text style={styles.markRead}>Unable to load tickets · Retry</Text></Pressable>
+                ) : loading ? <ActivityIndicator /> : tickets.length === 0 ? (
                   <Text style={styles.muted}>No support tickets yet.</Text>
                 ) : (
-                  tickets.map((tItem) => (
+                  tickets.slice(ticketIndex * 3, ticketIndex * 3 + 3).map((tItem) => (
                     <View key={tItem.id} style={styles.ticketRow}>
                       <View style={styles.rowBetween}>
                         <Text style={styles.notifTitle}>{tItem.subject}</Text>
@@ -346,6 +364,7 @@ export default function HelpTab() {
                     </View>
                   ))
                 )}
+                {!failed && pages(ticketIndex, tickets.length, setTicketPage)}
               </View>
             </>
           )}
@@ -434,6 +453,7 @@ const styles = StyleSheet.create({
   grievanceInfo: { fontSize: 12, color: '#2F4538' },
   muted: { fontSize: 12, color: '#5E6B63' },
   rowBetween: {
+    flexWrap: 'wrap',
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
@@ -448,7 +468,7 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   notifUnread: { borderColor: '#B9DEC5', backgroundColor: '#EFF7F1' },
-  notifTitle: { fontSize: 13, fontWeight: '800', color: '#18221D', flex: 1 },
+  notifTitle: { fontSize: 13, fontWeight: '800', color: '#18221D', flexShrink: 1 },
   notifBody: { fontSize: 12, color: '#4F5B54', lineHeight: 17 },
   time: { fontSize: 10, color: '#6E7A72' },
   markRead: { fontSize: 11, fontWeight: '800', color: '#0B5D3B' },

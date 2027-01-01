@@ -12,7 +12,7 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
-import { PRIVACY_NOTICE_VERSION, formatInr, formatIstDate } from '@dezzlr/shared';
+import { PRIVACY_NOTICE_VERSION, formatInr, formatIstDate, orderSummary } from '@dezzlr/shared';
 import { AsyncButton, CollapsibleSection, ConfirmDialog, useToast } from '@dezzlr/shared-ui';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { PasswordRecoveryModal } from '../components/PasswordRecoveryModal';
@@ -125,6 +125,10 @@ export function AuthPage() {
     },
     [setSession, refreshProfile, navigate, redirectTo, toast, acknowledged],
   );
+
+  useEffect(() => {
+    if (session?.user.id) void refreshProfile();
+  }, [session?.user.id, refreshProfile]);
 
   useEffect(() => {
     const gAuth = publicConfig?.googleAuth;
@@ -450,7 +454,7 @@ export function AuthPage() {
     <div className="mx-auto max-w-4xl space-y-6 px-4 pt-4 md:px-0 md:pt-0">
       {/* User Summary Header */}
       <section className="flex flex-wrap items-center justify-between gap-4 rounded-3xl bg-[#0B5D3B] p-6 text-white">
-        <div className="flex items-center gap-4">
+        <div className="flex min-w-0 items-center gap-4 [overflow-wrap:anywhere]">
           <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-[#F3C64F] text-xl font-extrabold text-[#18221D]">
             {initials}
           </div>
@@ -461,7 +465,7 @@ export function AuthPage() {
               {user.phone ? ` · ${user.phone}` : ''}
             </p>
             <p className="mt-1 text-[11px] font-semibold text-emerald-200/90">
-              {user.stats?.collectedOrders ?? 0} orders collected · Member since {memberSince}
+              {user.stats ? orderSummary(user.stats, locale) + ' · ' : ''} {locale === 'hi' ? 'सदस्यता' : 'Member since'} {memberSince}
               {user.stats && user.stats.moneySavedPaise > 0
                 ? ` · Saved ${formatInr(user.stats.moneySavedPaise)}`
                 : ''}
@@ -505,7 +509,7 @@ export function AuthPage() {
                 Personal Information
               </div>
               <div className="text-xs text-stone-500">
-                Name, email, diet preference, and invite code
+                Name, email and diet preference
               </div>
             </div>
           </div>

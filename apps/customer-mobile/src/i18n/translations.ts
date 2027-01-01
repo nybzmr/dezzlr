@@ -194,12 +194,6 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     step3Body:
       'Present your QR or pickup code at the store counter. Nothing extra to pay there.',
 
-    // Profile & Invite (Inside You)
-    inviteCardTitle: 'Invite a friend',
-    inviteCardSubtitle: 'Share your invite code so friends can join Dezzlr.',
-    redeemInviteTitle: 'Did a friend invite you?',
-    redeemInviteSubtitle: 'Add their invite code before your first order',
-    applyInviteCode: 'Apply code',
     nameAndEmailTitle: 'Name and email',
     nameAndEmailSubtitle: 'Used on your pickup ticket and invoices',
     emailVerificationTitle: 'Email Verification',
@@ -252,9 +246,6 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     step2Body: 'ऑर्डर में अपना QR टिकट और 6 अक्षरों या अंकों वाला कोड देखें। इसे सिर्फ़ एक बार इस्तेमाल कर सकते हैं।',
     step3Title: 'कोड दिखाएं और आइटम लें',
     step3Body: 'काउंटर पर QR या कोड दिखाएं। दुकान पर कोई अतिरिक्त भुगतान नहीं।',
-    inviteCardSubtitle: 'अपना आमंत्रण कोड साझा करें ताकि दोस्त भी जुड़ सकें।',
-    redeemInviteSubtitle: 'पहले ऑर्डर से पहले उनका कोड जोड़ें',
-    applyInviteCode: 'कोड लागू करें',
     nameAndEmailSubtitle: 'आपके पिकअप कोड और रसीद के लिए',
     passwordSecuritySubtitleSet: 'पासवर्ड बदलें या रीसेट करें',
     passwordSecuritySubtitleUnset: 'ईमेल लॉगिन के लिए पासवर्ड सेट करें',
@@ -288,8 +279,6 @@ export const TRANSLATIONS: Record<SupportedLocale, Record<string, string>> = {
     activeTab: 'सक्रिय',
     pastTab: 'पिछले',
     seeTonightsItems: 'आज के आइटम देखें',
-    inviteCardTitle: 'मित्र को आमंत्रित करें',
-    redeemInviteTitle: 'क्या किसी मित्र ने आमंत्रित किया?',
     nameAndEmailTitle: 'नाम और ईमेल',
     emailVerificationTitle: 'ईमेल सत्यापन',
     verifyEmailPromptTitle: 'खाता सुरक्षित करने के लिए ईमेल सत्यापित करें',

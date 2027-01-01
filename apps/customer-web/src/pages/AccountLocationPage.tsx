@@ -14,13 +14,6 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useAuthCart } from '../context/AuthCartContext';
 import { ApiError } from '../lib/api';
 
-function estimateDistanceKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
-  const rad = Math.PI / 180;
-  const dLat = (lat2 - lat1) * 111.32;
-  const dLng = (lng2 - lng1) * 111.32 * Math.cos(lat1 * rad);
-  return Math.sqrt(dLat * dLat + dLng * dLng);
-}
-
 export function AccountLocationPage() {
   const navigate = useNavigate();
   const toast = useToast();
@@ -61,24 +54,9 @@ export function AccountLocationPage() {
         const lat = Number(pos.coords.latitude.toFixed(5));
         const lng = Number(pos.coords.longitude.toFixed(5));
 
-        const nearest = [...LAKHIMPUR_LOCALITIES].sort(
-          (a, b) =>
-            estimateDistanceKm(lat, lng, a.lat, a.lng) -
-            estimateDistanceKm(lat, lng, b.lat, b.lng),
-        )[0];
-        const nearDistKm = nearest
-          ? estimateDistanceKm(lat, lng, nearest.lat, nearest.lng)
-          : Infinity;
-
         setDetectedGps({
-          lat,
-          lng,
-          suggestedAddress:
-            nearest && nearDistKm <= 15
-              ? `${nearest.labelEn} (GPS detected)`
-              : `GPS Pin (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
-          suggestedCity:
-            nearest && nearDistKm <= 15 ? nearest.city : manualCity || 'Lakhimpur',
+          lat, lng, suggestedAddress: 'Saved GPS pin',
+          suggestedCity: manualCity || 'Lakhimpur',
         });
         setDetectingGps(false);
       },

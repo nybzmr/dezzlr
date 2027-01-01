@@ -95,7 +95,6 @@ const MERCHANT_TRANSLATIONS = {
     heldSubLabel: 'held',
     sustainabilityTitle: 'Sustainability Impact',
     kgSavedLabel: 'kg saved',
-    co2AvoidedLabel: 'kg CO₂e avoided',
     unitsLabel: 'units',
     prepayModelBanner:
       'Prepay & Payouts Model: Customers pay food price + platform fee online when reserving. Your store receives the food portion via scheduled bank/UPI payouts after collection or forfeited no-show hold.',
@@ -242,7 +241,6 @@ const MERCHANT_TRANSLATIONS = {
     heldSubLabel: 'होल्ड पर',
     sustainabilityTitle: 'पर्यावरण प्रभाव',
     kgSavedLabel: 'किग्रा बचाया',
-    co2AvoidedLabel: 'किग्रा CO₂e बचाया',
     unitsLabel: 'यूनिट',
     prepayModelBanner:
       'प्रीपे और पेआउट मॉडल: ग्राहक बुकिंग के समय भोजन मूल्य + प्लेटफ़ॉर्म शुल्क ऑनलाइन देते हैं। पिकअप या ज़ब्त नो-शो के बाद निर्धारित बैंक/UPI पेआउट से भोजन राशि स्टोर को मिलती है।',

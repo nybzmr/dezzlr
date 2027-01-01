@@ -191,7 +191,6 @@ export function InboxSupportPage() {
   };
 
   const [notifFilter, setNotifFilter] = useState<'ALL' | 'UNREAD'>('ALL');
-  const [showAllNotifs, setShowAllNotifs] = useState(false);
 
   const unreadCount = notifications.filter((n) => !n.isRead).length;
 
@@ -212,41 +211,20 @@ export function InboxSupportPage() {
     }
   };
 
-  // Deduplicate legacy redundant/twin notifications per order so the inbox stays calm and clear
-  const cleanNotifications = (() => {
-    const seen = new Set<string>();
-    const result: InboxNotification[] = [];
-    for (const item of notifications) {
-      const meta = item.metadata as { orderId?: string } | null | undefined;
-      const orderId =
-        meta?.orderId
-          ? String(meta.orderId)
-          : (item.title.match(/DZ-\d{8}-[A-Z0-9]+/)?.[0] ?? '');
-      const notifType = String(item.type || item.title.replace(/DZ-\d{8}-[A-Z0-9]+/, '').trim());
-      const groupKey = orderId
-        ? notifType === 'MERCHANT_CANCELLED_REFUND' || notifType === 'ORDER_REFUNDED'
-          ? `${orderId}:CANCEL_REFUND`
-          : `${orderId}:${notifType}`
-        : `single:${item.id}`;
-      if (seen.has(groupKey)) continue;
-      seen.add(groupKey);
-      const normalizedTitle = item.title.replace(/^Reservation\s+/, 'Order ');
-      const normalizedBody = item.body
-        .replace(/Reservation fee was not completed/gi, 'Online payment was not completed')
-        .replace(/Your Dezzlr reservation fee will be refunded automatically\.?/gi, 'Your full online payment is refunded automatically.')
-        .replace(/Refund initiated for your reservation fee/gi, 'Full refund initiated');
-      result.push({
-        ...item,
-        title: normalizedTitle,
-        body: normalizedBody,
-      });
-    }
-    return notifFilter === 'UNREAD' ? result.filter((n) => !n.isRead) : result;
-  })();
-
-  const displayedNotifications = showAllNotifs
-    ? cleanNotifications
-    : cleanNotifications.slice(0, 8);
+  // Each receipt is independently readable. Do not merge cancellation and refund events.
+  const updates = notifFilter === 'UNREAD' ? notifications.filter(n => !n.isRead) : notifications;
+  const [alertPage, setAlertPage] = useState(0);
+  const [ticketPage, setTicketPage] = useState(0);
+  const page = Math.min(alertPage, Math.max(0, Math.ceil(updates.length / 3) - 1));
+  const ticketIndex = Math.min(ticketPage, Math.max(0, Math.ceil(tickets.length / 3) - 1));
+  const displayedNotifications = updates.slice(page * 3, page * 3 + 3);
+  const pages = (index: number, count: number, setPage: (n: number) => void) => count > 3 && (
+    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm font-bold text-emerald-900">
+      <button className="p-2 disabled:opacity-50" disabled={!index} onClick={() => setPage(index - 1)}>Previous</button>
+      {index + 1} / {Math.ceil(count / 3)}
+      <button className="p-2 disabled:opacity-50" disabled={(index + 1) * 3 >= count} onClick={() => setPage(index + 1)}>Next</button>
+    </div>
+  );
 
   return (
     <div className="space-y-6">
@@ -478,7 +456,7 @@ export function InboxSupportPage() {
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setNotifFilter('ALL')}
+                      onClick={() => { setNotifFilter('ALL'); setAlertPage(0); }}
                       className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
                         notifFilter === 'ALL'
                           ? 'bg-[#0B5D3B] text-white'
@@ -489,7 +467,7 @@ export function InboxSupportPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setNotifFilter('UNREAD')}
+                      onClick={() => { setNotifFilter('UNREAD'); setAlertPage(0); }}
                       className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
                         notifFilter === 'UNREAD'
                           ? 'bg-[#0B5D3B] text-white'
@@ -521,7 +499,7 @@ export function InboxSupportPage() {
                   </div>
                 </div>
 
-                {displayedNotifications.length === 0 ? (
+                {loading ? <p>Loading updates…</p> : error && !notifications.length ? <p>Updates unavailable. Use Refresh to retry.</p> : displayedNotifications.length === 0 ? (
                   <p className="rounded-2xl bg-[#FBF9F4] p-4 text-xs text-[#5E6B63]">
                     {notifFilter === 'UNREAD'
                       ? 'All caught up — no unread updates.'
@@ -532,7 +510,7 @@ export function InboxSupportPage() {
                     {displayedNotifications.map((notif) => (
                       <div
                         key={notif.id}
-                        className={`flex items-start justify-between gap-3 rounded-2xl border p-3.5 ${
+                        className={`flex flex-col items-start gap-2 rounded-2xl border p-3.5 [overflow-wrap:anywhere] ${
                           notif.isRead
                             ? 'border-[#EFE8DA] bg-[#FBF9F4]'
                             : 'border-[#B9DEC5] bg-[#EFF7F1]'
@@ -562,22 +540,12 @@ export function InboxSupportPage() {
                             onClick={() => void markNotificationRead(notif.id)}
                             className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[#CBE2D2] bg-white px-2.5 py-1 text-[11px] font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
                           >
-                            <Check className="h-3 w-3" /> Read
+                            <Check className="h-3 w-3" /> Mark as read
                           </AsyncButton>
                         )}
                       </div>
                     ))}
-                    {cleanNotifications.length > 8 && (
-                      <button
-                        type="button"
-                        onClick={() => setShowAllNotifs((prev) => !prev)}
-                        className="w-full rounded-xl border border-[#EFE8DA] bg-[#FAF7F2] py-2 text-xs font-bold text-[#0B5D3B] hover:bg-[#E3F2EA]"
-                      >
-                        {showAllNotifs
-                          ? 'Show fewer updates'
-                          : `Show ${cleanNotifications.length - 8} earlier updates`}
-                      </button>
-                    )}
+                    {pages(page, updates.length, setAlertPage)}
                   </div>
                 )}
               </div>
@@ -587,13 +555,14 @@ export function InboxSupportPage() {
                 <h2 className="mb-3 text-base font-extrabold text-[#18221D]">
                   Your Support Tickets ({tickets.length})
                 </h2>
-                {tickets.length === 0 ? (
+                {loading ? <p>Loading tickets…</p> : error && !tickets.length ? <p>Tickets unavailable. Use Refresh to retry.</p> : tickets.length === 0 ? (
                   <p className="rounded-2xl bg-[#FBF9F4] p-4 text-xs text-[#5E6B63]">
                     No support tickets filed yet.
                   </p>
                 ) : (
                   <div className="space-y-3">
-                    {tickets.map((ticket) => (
+                    {pages(ticketIndex, tickets.length, setTicketPage)}
+                    {tickets.slice(ticketIndex * 3, ticketIndex * 3 + 3).map((ticket) => (
                       <div
                         key={ticket.id}
                         className="space-y-1.5 rounded-2xl border border-[#EFE8DA] bg-[#FBF9F4] p-3.5"

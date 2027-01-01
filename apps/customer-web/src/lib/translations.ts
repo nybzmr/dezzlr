@@ -62,12 +62,6 @@ export const TRANSLATIONS = {
     step3Title: 'Show code & collect',
     step3Body: 'Present your QR or pickup code at the store counter. Nothing extra to pay there.',
 
-    // Profile & Invite (Inside You)
-    inviteCardTitle: 'Invite a friend',
-    inviteCardSubtitle: 'Share your personal invite code so friends can join Dezzlr.',
-    redeemInviteTitle: 'Did a friend invite you?',
-    redeemInviteSubtitle: 'Add their invite code before your first order',
-    applyInviteCode: 'Apply code',
     nameAndEmailTitle: 'Name and email',
     nameAndEmailSubtitle: 'Used on your pickup ticket and invoices',
     emailVerificationTitle: 'Email OTP verification',
@@ -303,12 +297,6 @@ export const TRANSLATIONS = {
     step3Title: 'कोड दिखाएं और आइटम लें',
     step3Body: 'काउंटर पर QR या कोड दिखाएं। दुकान पर कोई अतिरिक्त भुगतान नहीं।',
 
-    // Profile & Invite (Inside You)
-    inviteCardTitle: 'दोस्त को आमंत्रित करें',
-    inviteCardSubtitle: 'अपना आमंत्रण कोड साझा करें ताकि दोस्त भी जुड़ सकें।',
-    redeemInviteTitle: 'क्या किसी दोस्त ने आमंत्रित किया?',
-    redeemInviteSubtitle: 'पहले ऑर्डर से पहले उनका कोड जोड़ें',
-    applyInviteCode: 'कोड लागू करें',
     nameAndEmailTitle: 'नाम और ईमेल',
     nameAndEmailSubtitle: 'आपके पिकअप कोड और रसीद के लिए',
     emailVerificationTitle: 'ईमेल OTP सत्यापन',

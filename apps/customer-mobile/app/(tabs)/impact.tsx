@@ -63,7 +63,7 @@ export default function ImpactTab() {
             </View>
             <Text style={styles.guestTitle}>Your Rescue Impact</Text>
             <Text style={styles.guestSub}>
-              Sign in to see rupees saved, CO2 avoided, and surplus bakery & kitchen meals rescued.
+              Sign in to see rupees saved and surplus bakery & kitchen meals rescued.
             </Text>
             <Pressable onPress={() => router.push('/(tabs)/account')} style={styles.primaryBtn}>
               <Text style={styles.primaryBtnText}>Sign In / Register</Text>
@@ -72,6 +72,14 @@ export default function ImpactTab() {
         </View>
       </SafeAreaView>
     );
+  }
+
+  if (!data) {
+    return <View style={styles.container}>
+      {failed ? <Pressable onPress={() => void loadImpact()}>
+        <Text accessibilityRole="alert" style={styles.muted}>{hi ? 'जानकारी नहीं मिली · पुनः प्रयास करें' : 'Unable to load impact · Retry'}</Text>
+      </Pressable> : <ActivityIndicator color="#0B5D3B" />}
+    </View>;
   }
 
   return (
@@ -96,21 +104,11 @@ export default function ImpactTab() {
                 <Text style={styles.statVal}>{data?.collectedOrdersCount ?? 0}</Text>
                 <Text style={styles.statLbl}>Orders collected</Text>
               </View>
-              <View style={styles.statBox}>
-                <Text style={styles.statVal}>
-                  {(data?.estimatedCo2AvoidedKg ?? 0).toFixed(1)} kg
-                </Text>
-                <Text style={styles.statLbl}>CO2 avoided</Text>
-              </View>
             </View>
           </View>
         </View>
 
         <View style={[styles.container, containerStyle]}>
-          {loading && !data ? (
-            <ActivityIndicator color="#0B5D3B" style={{ marginTop: 24 }} />
-          ) : null}
-
           {failed && (
             <Pressable onPress={() => void loadImpact()}>
               <Text style={styles.muted}>Unable to refresh impact · Retry</Text>
@@ -126,8 +124,7 @@ export default function ImpactTab() {
                 {hi ? 'भुगतान' : 'Paid for food'} · {formatInr(data.totalPaidFoodPaise)}
               </Text>
               <Text style={styles.muted}>
-                Community · {data.communityStats.totalItemsRescued} items ·{' '}
-                {data.communityStats.estimatedCo2AvoidedKg.toFixed(1)} kg CO₂ avoided (estimate)
+                {hi ? 'समुदाय में बचाए गए आइटम' : 'Items rescued by the community'} · {data.communityStats.totalItemsRescued}
               </Text>
             </View>
           )}
@@ -138,7 +135,7 @@ export default function ImpactTab() {
                 {(data?.estimatedFoodSavedKg ?? 0).toFixed(2)} kg
               </Text>
               <Text style={styles.metricLabel}>
-                Estimated surplus rescued ({data?.totalItemsRescued ?? 0} items)
+                Estimated surplus rescued ({data?.totalItemsRescued ?? 0} {data?.totalItemsRescued === 1 ? 'item' : 'items'})
               </Text>
             </View>
 

@@ -19,6 +19,11 @@ import { AppConfig } from '../../config/env';
 import { APP_CONFIG, DatabaseService, pointWkt } from '../../database/database.service';
 import { PlatformSettingsService } from '../platform/platform-settings.service';
 
+// Use a literal substring. A shop name alone should not label every product a match.
+const itemMatch = `(LOCATE(?, fl.title) OR LOCATE(?, fl.description)
+  OR LOCATE(?, REPLACE(fl.category, '_', ' ')) OR LOCATE(?, REPLACE(fl.listing_type, '_', ' ')))`;
+const shopMatch = '(LOCATE(?, m.business_name) OR LOCATE(?, ml.name) OR LOCATE(?, ml.neighborhood))';
+
 export const discoveryQuerySchema = z.object({
   lat: z.coerce.number().min(-90).max(90).optional(),
   lng: z.coerce.number().min(-180).max(180).optional(),
@@ -108,11 +113,8 @@ export class DiscoveryService {
       params.push(query.city);
     }
     if (query.q && query.q.length > 0) {
-      const like = `%${query.q}%`;
-      where.push(
-        '(fl.title LIKE ? OR fl.description LIKE ? OR m.business_name LIKE ? OR ml.name LIKE ? OR ml.neighborhood LIKE ?)',
-      );
-      params.push(like, like, like, like, like);
+      where.push(`(${itemMatch} OR ${shopMatch})`);
+      params.push(...Array(7).fill(query.q));
     }
     if (query.category) {
       where.push('fl.category = ?');
@@ -161,6 +163,7 @@ export class DiscoveryService {
     // before joining the matching listings. Filter on unrounded metres.
     const rows = await this.db.query<RowDataPacket[]>(
       `SELECT /*+ NO_MERGE(ml) */
+         ${query.q ? `fl.title, ${itemMatch} AS item_match,` : ''}
          fl.id AS listing_id, fl.category, fl.dietary_type, fl.discounted_price_paise, fl.original_price_paise,
          fl.available_qty, fl.pickup_start, fl.pickup_end, fl.image_url,
          m.id AS merchant_id, m.business_name, m.business_type, m.public_description,
@@ -181,7 +184,7 @@ export class DiscoveryService {
        ) ml ON ml.id = fl.location_id
        WHERE ${where.join(' AND ')}
        ORDER BY distance_meters ASC, fl.pickup_end ASC`,
-      params,
+      query.q ? [...Array(4).fill(query.q), ...params] : params,
     );
 
     const storeMap = new Map<
@@ -205,6 +208,7 @@ export class DiscoveryService {
         avgRating: number;
         reviewCount: number;
         pickupSlots: string[];
+        matchingItems: { id: string; title: string; totalPaise: number }[];
         activeListingCount: number;
         totalAvailableUnits: number;
         minDiscountedPaise: number;
@@ -249,6 +253,7 @@ export class DiscoveryService {
           avgRating: Number(r.avg_rating ?? 0),
           reviewCount: Number(r.review_count ?? 0),
           pickupSlots: parsePickupSlots(r.pickup_slots_json),
+          matchingItems: [],
           activeListingCount: 1,
           totalAvailableUnits: Number(r.available_qty),
           minDiscountedPaise: discPaise,
@@ -269,6 +274,13 @@ export class DiscoveryService {
         }
         existing.categories.add(String(r.category));
         existing.dietaryTypes.add(String(r.dietary_type || 'VEG'));
+      }
+      const matches = storeMap.get(locId)!.matchingItems;
+      if (r.item_match && matches.length < 3) {
+        matches.push({
+          id: String(r.listing_id), title: String(r.title),
+          totalPaise: calculateOrderTotals(discPaise, feeConfig).totalPayablePaise,
+        });
       }
     }
 
@@ -293,6 +305,7 @@ export class DiscoveryService {
         avgRating: s.avgRating,
         reviewCount: s.reviewCount,
         pickupSlots: s.pickupSlots,
+        ...(query.q ? { matchingItems: s.matchingItems } : {}),
         activeListingCount: s.activeListingCount,
         totalAvailableUnits: s.totalAvailableUnits,
         startingFromTotalPaise: startingTotals.totalPayablePaise,
@@ -383,9 +396,8 @@ export class DiscoveryService {
     const params: unknown[] = [locationId];
 
     if (query.q && query.q.length > 0) {
-      const like = `%${query.q}%`;
-      where.push('(fl.title LIKE ? OR fl.description LIKE ?)');
-      params.push(like, like);
+      where.push(itemMatch);
+      params.push(...Array(4).fill(query.q));
     }
     if (query.category) {
       where.push('fl.category = ?');
@@ -563,11 +575,8 @@ export class DiscoveryService {
       params.push(query.city);
     }
     if (query.q && query.q.length > 0) {
-      const like = `%${query.q}%`;
-      where.push(
-        '(fl.title LIKE ? OR fl.description LIKE ? OR m.business_name LIKE ? OR ml.neighborhood LIKE ?)',
-      );
-      params.push(like, like, like, like);
+      where.push(`(${itemMatch} OR ${shopMatch})`);
+      params.push(...Array(7).fill(query.q));
     }
     if (query.category) {
       where.push('fl.category = ?');

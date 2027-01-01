@@ -1361,12 +1361,10 @@ export class ReservationsService {
       totalPaidFoodPaise,
       totalMoneySavedPaise,
       estimatedFoodSavedKg: Number((totalItemsRescued * 0.65).toFixed(1)),
-      estimatedCo2AvoidedKg: Number((totalItemsRescued * 1.6).toFixed(1)),
       communityStats: {
         totalOrdersCollected: Number(communityRows[0]?.community_orders ?? 0),
         totalItemsRescued: communityUnits,
         estimatedFoodSavedKg: Number((communityUnits * 0.65).toFixed(1)),
-        estimatedCo2AvoidedKg: Number((communityUnits * 1.6).toFixed(1)),
       },
       recentRescues: recentRows.map((r) => {
         const itemsCount = Number(r.items_count ?? 0);

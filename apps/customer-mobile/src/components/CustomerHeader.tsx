@@ -92,7 +92,7 @@ export function CustomerHeader() {
             }}
           >
             <Ionicons name="location-outline" size={15} color="#F3C64F" />
-            <Text numberOfLines={1} style={s.area}>
+            <Text style={s.area}>
               {hi ? locality.labelHi : locality.labelEn}
             </Text>
           </Pressable>
@@ -120,6 +120,7 @@ export function CustomerHeader() {
               {hi ? locality.labelHi : locality.labelEn}
             </Text>
             <TextInput
+              placeholderTextColor="#52635c"
               placeholder={hi ? 'पता या जगह' : 'Address or landmark'}
               style={s.option}
               value={address}
@@ -137,6 +138,7 @@ export function CustomerHeader() {
         )}
         {LAKHIMPUR_LOCALITIES.map((loc) => (
           <Pressable
+            disabled={locating || saving}
             key={loc.id}
             style={[s.option, loc.labelEn === locality.labelEn && { backgroundColor: '#dcfce7' }]}
             onPress={() => {
@@ -181,7 +183,7 @@ const s = StyleSheet.create({
     paddingVertical: 7,
     borderRadius: 25,
     backgroundColor: '#094C30',
-    flexShrink: 1,
+    flex: 1,
   },
   area: { fontSize: 12, color: '#d1fae5', fontWeight: '700', flexShrink: 1 },
   lang: {

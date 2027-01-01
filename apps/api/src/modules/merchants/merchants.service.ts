@@ -893,7 +893,6 @@ export class MerchantsService {
         reservedUnits: Number(inv.reserved_units ?? 0),
         rescuedUnits,
         estimatedFoodSavedKg: Number((rescuedUnits * 0.65).toFixed(1)),
-        estimatedCo2AvoidedKg: Number((rescuedUnits * 1.6).toFixed(1)),
       },
       topListings: topListings.map((l) => ({
         id: l.id,

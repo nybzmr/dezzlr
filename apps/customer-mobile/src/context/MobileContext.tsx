@@ -12,6 +12,7 @@ import {
   DEFAULT_LAUNCH_CITY,
   DEFAULT_RESERVATION_FEE_CONFIG,
   LAKHIMPUR_LOCALITIES,
+  savedLocationLabel,
   SupportedLocale,
   UserDietPreference,
 } from '@dezzlr/shared';
@@ -151,7 +152,7 @@ export function MobileProvider({ children }: { children: React.ReactNode }) {
     }
     if (user.preferredAddress && user.preferredLat != null && user.preferredLng != null) {
       setLocality({
-        labelEn: user.preferredAddress, labelHi: user.preferredAddress,
+        ...savedLocationLabel(user.preferredAddress),
         lat: user.preferredLat, lng: user.preferredLng, city: user.preferredCity ?? 'Lakhimpur',
       });
     } else if (user.preferredLocalityId) {
@@ -168,13 +169,12 @@ export function MobileProvider({ children }: { children: React.ReactNode }) {
     if (!session) return null;
     try {
       const profile = await mobileFetch<MobileAuthUser>('/auth/me');
-      const next: MobileAuthSession = {
-        ...session,
-        user: profile,
-      };
+      const current = await loadSecureSession();
+      if (!current || current.user.id !== profile.id) return null;
+      const next = { ...current, user: profile };
       await saveSecureSession(next);
       setSessionState(next);
-      syncUserPrefsToState(profile);
+      // A background refresh must preserve the local GPS or manual selection.
       return profile;
     } catch {
       return null;
@@ -207,7 +207,9 @@ export function MobileProvider({ children }: { children: React.ReactNode }) {
         await saveSecureSession(next);
         setSessionState(next);
       }
-      syncUserPrefsToState(updated);
+      if ('preferredAddress' in patch || 'preferredLocalityId' in patch) {
+        syncUserPrefsToState(updated);
+      }
       return updated;
     },
     [session, syncUserPrefsToState],

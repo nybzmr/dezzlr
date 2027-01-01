@@ -115,7 +115,9 @@ export default function TonightScreen() {
   const followed = items.filter((i) => isFavorited(i.locationId));
   const selected = items.find((i) => i.locationId === pin) ?? items[0];
   function go(shop: DiscoveryStoreSummary) {
-    router.push(`/stores/${shop.locationId}?${applied}`);
+    const filters = new URLSearchParams(applied.toString());
+    if (q && shop.matchingItems?.length) filters.set('q', q);
+    router.push(`/stores/${shop.locationId}?${filters}`);
   }
   async function follow(id: string) {
     if (!session) return router.push('/(tabs)/account');
@@ -173,10 +175,10 @@ export default function TonightScreen() {
         <TextInput
           style={s.input}
           placeholderTextColor="#647069"
+          maxLength={100}
           value={search}
           onChangeText={setSearch}
-          maxLength={100}
-          placeholder={hi ? 'दुकान या इलाका खोजें' : 'Search stores or neighborhoods'}
+          placeholder={hi ? 'आइटम, दुकान या इलाका खोजें' : 'Search items, shops or areas'}
           accessibilityLabel={t(locale, 'searchPlaceholder')}
         />
         {!!search && (
@@ -329,6 +331,13 @@ export default function TonightScreen() {
                   </View>
                 </View>
               </Pressable>
+              {item.matchingItems?.map(match => (
+                <Pressable key={match.id} accessibilityRole="button"
+                  onPress={() => router.push(`/listing/${match.id}`)}
+                  style={{ padding: 14, borderTopWidth: 1, borderColor: '#E6DFD1' }}>
+                  <Text style={s.link}>{match.title} · {formatInr(match.totalPaise)} ›</Text>
+                </Pressable>
+              ))}
               <Pressable
                 disabled={!!updating}
                 accessibilityRole="button"

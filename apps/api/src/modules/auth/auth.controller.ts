@@ -20,7 +20,6 @@ import {
   googlePasswordRecoverySchema,
   googleSignInSchema,
   loginSchema,
-  redeemReferralSchema,
   registerCustomerSchema,
   registerMerchantSchema,
   requestChangePasswordOtpSchema,
@@ -367,22 +366,6 @@ export class AuthController {
     @Req() req: RequestWithContext,
   ) {
     return this.authService.accounts.updateProfile(user.id, body, {
-      ip: req.ip,
-      requestId: req.requestId,
-    });
-  }
-
-  @ApiBearerAuth()
-  @Roles('CUSTOMER')
-  @HttpCode(200)
-  @Post('referral/redeem')
-  redeemReferral(
-    @CurrentUser() user: AuthUser,
-    @Body(new ZodValidationPipe(redeemReferralSchema))
-    body: z.infer<typeof redeemReferralSchema>,
-    @Req() req: RequestWithContext,
-  ) {
-    return this.authService.accounts.redeemReferralCode(user.id, body.code, {
       ip: req.ip,
       requestId: req.requestId,
     });

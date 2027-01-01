@@ -48,14 +48,14 @@ const PICKUP_TIMING_OPTIONS = [
 
 function StorePinsMap({
   stores,
-  filterSuffix,
+  suffixFor,
   centerLat,
   centerLng,
   locale,
   onClearFilters,
 }: {
   stores: DiscoveryStoreSummary[];
-  filterSuffix: string;
+  suffixFor: (store: DiscoveryStoreSummary) => string;
   centerLat: number;
   centerLng: number;
   locale: 'en' | 'hi';
@@ -238,7 +238,7 @@ function StorePinsMap({
             </div>
 
             <Link
-              to={`/stores/${activeStore.locationId}${filterSuffix}`}
+              to={`/stores/${activeStore.locationId}${suffixFor(activeStore)}`}
               className="flex w-full items-center justify-center gap-1.5 rounded-2xl bg-[#0B5D3B] py-3 text-xs font-extrabold text-white hover:bg-[#08452B]"
             >
               View Storefront <ChevronRight className="h-4 w-4" />
@@ -470,7 +470,11 @@ export function DiscoverPage() {
   if (maxPricePaise) shopFilters.set('maxTotalPaise', String(maxPricePaise - 1));
   if (category) shopFilters.set('category', category);
   if (pickupWithinHours) shopFilters.set('pickupWithinHours', String(pickupWithinHours));
-  const filterSuffix = shopFilters.size ? '?' + shopFilters.toString() : '';
+  function suffixFor(store: DiscoveryStoreSummary) {
+    const params = new URLSearchParams(shopFilters);
+    if (store.matchingItems?.length) params.set('q', debouncedSearch.trim());
+    return params.size ? '?' + params.toString() : '';
+  }
 
   const renderStoreCard = (store: DiscoveryStoreSummary) => {
     const fav = isFavorited(store.locationId);
@@ -549,11 +553,17 @@ export function DiscoverPage() {
             </div>
 
             <h3 className="mt-1 line-clamp-1 text-base font-extrabold text-[#18221D]">
-              <Link to={`/stores/${store.locationId}${filterSuffix}`}
+              <Link to={`/stores/${store.locationId}${suffixFor(store)}`}
                 className="after:absolute after:inset-0 after:rounded-3xl focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-[#0B5D3B]">
                 {store.businessName}
               </Link>
             </h3>
+            {store.matchingItems?.map(match => (
+              <Link key={match.id} to={`/listings/${match.id}`}
+                className="relative z-10 my-1 block rounded-xl bg-emerald-50 p-3 text-sm font-bold text-emerald-900 hover:underline">
+                {match.title} · {formatInr(match.totalPaise)} ›
+              </Link>
+            ))}
 
             <p className="mt-0.5 flex items-center gap-1 text-xs font-medium text-[#5E6B63]">
               <MapPin className="h-3.5 w-3.5 shrink-0 text-[#0B5D3B]" />
@@ -640,6 +650,7 @@ export function DiscoverPage() {
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-4 h-4 w-4 -translate-y-1/2 text-[#647069]" />
           <input
+            maxLength={100}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={
@@ -728,7 +739,7 @@ export function DiscoverPage() {
             {favoriteStores.map((fs) => (
               <Link
                 key={fs.locationId}
-                to={`/stores/${fs.locationId}${filterSuffix}`}
+                to={`/stores/${fs.locationId}${suffixFor(fs)}`}
                 className="flex shrink-0 items-center gap-2.5 rounded-2xl border border-[#E6DFD1] bg-white px-3 py-2 shadow-xs transition hover:border-[#0B5D3B]"
               >
                 <img
@@ -766,7 +777,7 @@ export function DiscoverPage() {
       ) : viewMode === 'map' ? (
         <StorePinsMap
           stores={stores}
-          filterSuffix={filterSuffix}
+          suffixFor={suffixFor}
           centerLat={coords.lat}
           centerLng={coords.lng}
           locale={locale}

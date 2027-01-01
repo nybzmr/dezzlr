@@ -1,5 +1,5 @@
 import { SmsUsage } from './SmsUsage';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertOctagon,
@@ -78,6 +78,8 @@ function AdminShell() {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const [analytics, setAnalytics] = useState<any>(null);
+  const tabRequest = useRef(0);
+  const [failedTab, setFailedTab] = useState<TabKey | null>(null);
   const [loadingTab, setLoadingTab] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [merchants, setMerchants] = useState<AdminMerchantItem[]>([]);
@@ -179,6 +181,7 @@ function AdminShell() {
   const refreshTab = useCallback(
     async (target = tab) => {
       if (!session) return;
+      const request = ++tabRequest.current;
       setErr('');
       setLoadingTab(true);
       try {
@@ -220,12 +223,15 @@ function AdminShell() {
         } else if (target === 'audit') {
           setAuditLogs(await apiFetch<any[]>('/admin/audit-logs'));
         }
+        if (request === tabRequest.current) setFailedTab(null);
       } catch (e) {
+        if (request !== tabRequest.current) return;
+        setFailedTab(target);
         const text = e instanceof ApiError ? e.message : 'Unable to load admin data.';
         setErr(text);
         toast.error(text);
       } finally {
-        setLoadingTab(false);
+        if (request === tabRequest.current) setLoadingTab(false);
       }
     },
     [session, tab, toast],
@@ -292,6 +298,7 @@ function AdminShell() {
   const selectTab = (key: TabKey) => {
     setMsg('');
     setErr('');
+    if (key !== tab) tabRequest.current++;
     setTab(key);
     setDrawerOpen(false);
   };
@@ -605,6 +612,15 @@ function AdminShell() {
             </div>
           )}
 
+          {failedTab === tab ? (
+            <div role="alert" className="rounded-xl bg-white p-4">
+              <p>This section could not be loaded.</p>
+              <button type="button" className="mt-2 rounded-xl bg-emerald-900 px-4 py-2 text-white"
+                disabled={loadingTab} onClick={() => void refreshTab()}>
+                {loadingTab ? 'Loading…' : 'Retry'}
+              </button>
+            </div>
+          ) : <>
           {tab === 'overview' && (
             <div className="space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -725,7 +741,7 @@ function AdminShell() {
                         </div>
                         <div className="mt-1 text-xs text-stone-600">
                           {analytics.orders.confirmedPendingPickup} awaiting pickup ·{' '}
-                          {analytics.orders.total} total orders
+                          {analytics.orders.total} total order{analytics.orders.total === 1 ? '' : 's'}
                         </div>
                       </div>
 
@@ -734,10 +750,10 @@ function AdminShell() {
                           Active Marketplace Inventory
                         </div>
                         <div className="mt-1.5 text-2xl font-extrabold text-[#18221D]">
-                          {analytics.merchants.verified} stores
+                          {analytics.merchants.verified} store{analytics.merchants.verified === 1 ? '' : 's'}
                         </div>
                         <div className="mt-1 text-xs text-stone-600">
-                          {analytics.listings.active} live listings · {analytics.users.customers} customers
+                          {analytics.listings.active} live listing{analytics.listings.active === 1 ? '' : 's'} · {analytics.users.customers} customer{analytics.users.customers === 1 ? '' : 's'}
                         </div>
                       </div>
                     </div>
@@ -906,6 +922,7 @@ function AdminShell() {
               onReload={() => refreshTab('audit')}
             />
           )}
+          </>}
         </main>
       </div>
 

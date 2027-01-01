@@ -15,19 +15,15 @@ export interface MobileAuthUser {
   preferredLat?: number | null;
   preferredLng?: number | null;
   notificationsEnabled?: boolean;
-  referralCode?: string | null;
   hasPasswordSet?: boolean;
   hasGoogleLinked?: boolean;
-  hasRedeemedReferral?: boolean;
-  referredByFirstName?: string | null;
-  referralCount?: number;
   stats?: {
     totalOrders: number;
+    paidOrders?: number;
     collectedOrders: number;
     rescuedUnits: number;
     moneySavedPaise: number;
     foodSavedKg: number;
-    co2AvoidedKg: number;
   };
   role: string;
   createdAt?: string;

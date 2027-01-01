@@ -1,12 +1,11 @@
 import { TaskScreen } from '../../src/components/TaskScreen';
 import { PRIVACY_NOTICE_VERSION, CANCELLATION_POLICY, MISSED_PICKUP_POLICY, PAYMENT_EXCEPTIONS } from '@dezzlr/shared';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator, Linking,
   Alert,
   Pressable,
   ScrollView,
-  Share,
   StyleSheet,
   Switch,
   Text,
@@ -16,9 +15,10 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import {
   formatInr,
+  orderSummary,
   formatIstDate,
   LAKHIMPUR_LOCALITIES,
   USER_DIET_PREFERENCES,
@@ -60,11 +60,13 @@ export default function YouAccountScreen() {
     locale,
     setLocale,
     locality,
-    setLocality,
     favorites,
     toggleFavorite,
     publicConfig,
   } = useMobile();
+  useFocusEffect(useCallback(() => {
+    if (session?.user.id) void refreshProfile();
+  }, [session?.user.id]));
   const { width } = useWindowDimensions();
   const maxWidth = Math.min(width, 900);
 
@@ -85,8 +87,6 @@ export default function YouAccountScreen() {
   const [editEmail, setEditEmail] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
 
-  const [inviteCode, setInviteCode] = useState('');
-  const [redeemingInvite, setRedeemingInvite] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
   const [forgotModalOpen, setForgotModalOpen] = useState(false);
@@ -208,7 +208,6 @@ export default function YouAccountScreen() {
   const handleSelectLocality = async (locId: string) => {
     const chosen = LAKHIMPUR_LOCALITIES.find((l) => l.id === locId);
     if (!chosen) return;
-    setLocality(chosen);
     setSavingProfile(true);
     try {
       await updateProfile({
@@ -241,47 +240,6 @@ export default function YouAccountScreen() {
       Alert.alert('Error', 'Could not update diet preference.');
     } finally {
       setSavingProfile(false);
-    }
-  };
-
-  const handleRedeemInvite = async () => {
-    if (inviteCode.trim().length < 4) return;
-    setRedeemingInvite(true);
-    try {
-      const res = await mobileFetch<{
-        redeemed: boolean;
-        code: string;
-        referrerFirstName?: string;
-      }>('/auth/referral/redeem', {
-        method: 'POST',
-        body: JSON.stringify({ code: inviteCode.trim().toUpperCase() }),
-      });
-      setInviteCode('');
-      await refreshProfile();
-      Alert.alert(
-        'Invite Linked',
-        `Linked invite code ${res.code}${
-          res.referrerFirstName ? ` from ${res.referrerFirstName}` : ''
-        }.`,
-      );
-    } catch (err) {
-      Alert.alert(
-        'Invite Code Issue',
-        err instanceof MobileApiError ? err.message : 'Could not apply invite code.',
-      );
-    } finally {
-      setRedeemingInvite(false);
-    }
-  };
-
-  const handleShareInvite = async () => {
-    if (!session?.user.referralCode) return;
-    try {
-      await Share.share({
-        message: `Save up to 60% on fresh bakery & food batches near you with Dezzlr! Use my invite code ${session.user.referralCode} before your first order.`,
-      });
-    } catch {
-      // Cancelled share sheet
     }
   };
 
@@ -513,21 +471,16 @@ export default function YouAccountScreen() {
                 </Text>
                 <Ionicons name="chevron-forward" size={16} color="#A7F3D0" />
               </View>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2, flexWrap: 'wrap' }}>
-                {user.phone ? (
-                  <Text style={styles.heroMeta}>{user.phone} ·</Text>
-                ) : null}
-                <Ionicons
-                  name={user.emailVerified ? 'checkmark-circle' : 'alert-circle'}
-                  size={13}
-                  color={user.emailVerified ? '#A8D5BA' : '#F3C64F'}
-                />
-                <Text style={styles.heroMeta} numberOfLines={1}>
-                  {user.email}
+              {user.phone ? (
+                <Text style={styles.heroMeta}>
+                  {user.phone} · {user.phoneVerified
+                    ? (locale === 'hi' ? 'सत्यापित' : 'Verified')
+                    : (locale === 'hi' ? 'असत्यापित' : 'Unverified')}
                 </Text>
-              </View>
+              ) : null}
+              <Text style={styles.heroMeta}>{user.email}</Text>
               <Text style={styles.heroStats}>
-                {user.stats?.collectedOrders ?? 0} orders · since {memberSince}
+                {user.stats ? orderSummary(user.stats, locale) + '\n' : ''}{locale === 'hi' ? 'सदस्यता' : 'Member since'} {memberSince}
                 {(user.stats?.moneySavedPaise ?? 0) > 0
                   ? ` · Saved ${formatInr(user.stats?.moneySavedPaise ?? 0)}`
                   : ''}
@@ -573,68 +526,6 @@ export default function YouAccountScreen() {
               </View>
             </Pressable>
           ) : null}
-
-          {/* INVITE / BRING CARD — INSIDE PROFILE ONLY */}
-          <View style={styles.card}>
-            <View style={styles.rowGap}>
-              <View style={[styles.rowIcon, { backgroundColor: '#FEF3D6' }]}>
-                <Ionicons name="gift-outline" size={20} color="#9A6300" />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.rowTitle}>{t(locale, 'inviteCardTitle')}</Text>
-                <Text style={styles.rowSub}>{t(locale, 'inviteCardSubtitle')}</Text>
-              </View>
-            </View>
-
-            {user.referralCode ? (
-              <View style={styles.referralCodeBox}>
-                <View>
-                  <Text style={styles.refTiny}>
-                    YOUR CODE ({user.referralCount ?? 0} JOINED)
-                  </Text>
-                  <Text style={styles.refCode}>{user.referralCode}</Text>
-                </View>
-                <Pressable onPress={() => void handleShareInvite()} style={styles.shareBtn}>
-                  <Ionicons name="share-outline" size={14} color="#FFFFFF" />
-                  <Text style={styles.shareBtnText}>Share</Text>
-                </Pressable>
-              </View>
-            ) : null}
-
-            <View style={styles.divider} />
-
-            {user.hasRedeemedReferral ? (
-              <View style={styles.redeemedBanner}>
-                <Ionicons name="checkmark-circle" size={16} color="#0B5D3B" />
-                <Text style={styles.redeemedText}>
-                  Invited by {user.referredByFirstName ?? 'a friend'}
-                </Text>
-              </View>
-            ) : (
-              <View style={{ gap: 8 }}>
-                <Text style={styles.rowTitle}>{t(locale, 'redeemInviteTitle')}</Text>
-                <Text style={styles.rowSub}>{t(locale, 'redeemInviteSubtitle')}</Text>
-                <View style={{ flexDirection: 'row', gap: 8 }}>
-                  <TextInput
-                    value={inviteCode}
-                    onChangeText={(val) => setInviteCode(val.toUpperCase())}
-                    placeholder="e.g. DZ000003"
-                    autoCapitalize="characters"
-                    style={[styles.input, { flex: 1 }]}
-                  />
-                  <Pressable
-                    onPress={() => void handleRedeemInvite()}
-                    disabled={redeemingInvite || inviteCode.trim().length < 4}
-                    style={styles.applyBtn}
-                  >
-                    <Text style={styles.applyBtnText}>
-                      {t(locale, 'applyInviteCode')}
-                    </Text>
-                  </Pressable>
-                </View>
-              </View>
-            )}
-          </View>
 
           {/* Menu Card 1: Name/Email, Phone OTP, City/Area, Notifications, Usuals, Diet */}
           <View style={styles.menuGroup}>
@@ -1261,46 +1152,6 @@ const styles = StyleSheet.create({
     padding: 16,
     gap: 10,
   },
-  referralCodeBox: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#EFE8DA',
-    backgroundColor: '#FBF9F4',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  refTiny: { fontSize: 10, fontWeight: '800', color: '#5E6B63' },
-  refCode: { fontSize: 17, fontWeight: '900', color: '#0B5D3B', letterSpacing: 2 },
-  shareBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: '#0B5D3B',
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-  },
-  shareBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
-  divider: { height: 1, backgroundColor: '#EFE8DA' },
-  redeemedBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    borderRadius: 12,
-    backgroundColor: '#EFF7F1',
-    padding: 10,
-  },
-  redeemedText: { fontSize: 12, fontWeight: '800', color: '#0B5D3B' },
-  applyBtn: {
-    backgroundColor: '#0B5D3B',
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    justifyContent: 'center',
-  },
-  applyBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
   menuGroup: {
     backgroundColor: '#FFFFFF',
     borderRadius: 22,

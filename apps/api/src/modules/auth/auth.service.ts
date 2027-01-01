@@ -47,7 +47,7 @@ import {
 import { AuditService } from '../audit/audit.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ObservabilityService } from '../observability/observability.service';
-import { AccountService, assignReferral } from './account.service';
+import { AccountService } from './account.service';
 import { GoogleTokenVerifier } from './google-token.verifier';
 import { JwtAccessClaims, JwtRefreshClaims } from './auth.types';
 
@@ -70,7 +70,6 @@ export interface AuthTokenResponse {
     preferredLat?: number | null;
     preferredLng?: number | null;
     notificationsEnabled: boolean;
-    referralCode: string | null;
     hasPasswordSet?: boolean;
     hasGoogleLinked?: boolean;
     role: UserRole;
@@ -94,7 +93,7 @@ export class AuthService {
     @Optional() @Inject(GoogleTokenVerifier) private readonly googleVerifier?: GoogleTokenVerifier,
     @Optional() @Inject(EMAIL_PROVIDER) private readonly emailProvider?: EmailProvider,
   ) {
-    this.accounts = new AccountService(db, audit, notifications, this.sendSecurityNoticeBestEffort.bind(this));
+    this.accounts = new AccountService(db, audit, this.sendSecurityNoticeBestEffort.bind(this));
   }
 
   private resolveEmailProvider(): EmailProvider {
@@ -197,9 +196,6 @@ export class AuthService {
         row.notifications_enabled === undefined
           ? true
           : Boolean(Number(row.notifications_enabled)),
-      referralCode: row.referral_code
-        ? String(row.referral_code)
-        : null,
       hasPasswordSet:
         row.has_password_set === undefined
           ? true
@@ -263,7 +259,6 @@ export class AuthService {
         ],
       ));
       await conn.execute("INSERT INTO consent_events (user_id,purpose,version,granted) VALUES (?,'PRIVACY_NOTICE',?,1)",[userId,input.noticeVersion]);
-      const referralCode = await assignReferral(conn, userId);
 
       await this.audit.record(
         {
@@ -291,7 +286,6 @@ export class AuthService {
         preferredCity: this.config.DEFAULT_CITY,
         preferredLocalityId: 'lakhimpur-sadar',
         notificationsEnabled: false,
-        referralCode,
         hasPasswordSet: true,
         hasGoogleLinked: false,
         role: 'CUSTOMER',
@@ -324,7 +318,6 @@ export class AuthService {
         [userId, email, input.phone, passwordHash, input.fullName],
       ));
 
-      const referralCode = await assignReferral(conn, userId);
       const merchantId = await insertId('merchants', merchantId => conn.execute(
         `INSERT INTO merchants
           (id, owner_user_id, business_name, legal_name, business_type, fssai_license_no, fssai_valid_until, fssai_status, gst_no, contact_phone, verification_status, commission_bps)
@@ -398,7 +391,6 @@ export class AuthService {
         preferredCity: input.location.city,
         preferredLocalityId: null,
         notificationsEnabled: true,
-        referralCode,
         hasPasswordSet: true,
         hasGoogleLinked: false,
         role: 'MERCHANT_OWNER',
@@ -416,7 +408,7 @@ export class AuthService {
     const result = await this.db.withTransaction(async conn => {
       const [rows] = await conn.query<RowDataPacket[]>(
         `SELECT u.id, u.email, u.email_verified_at, u.google_sub, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale,
-                u.diet_preference, u.preferred_city, u.preferred_locality_id, u.preferred_address, u.preferred_lat, u.preferred_lng, u.notifications_enabled, u.referral_code,
+                u.diet_preference, u.preferred_city, u.preferred_locality_id, u.preferred_address, u.preferred_lat, u.preferred_lng, u.notifications_enabled,
                 u.password_hash, u.has_password_set, u.full_name, u.role, u.status, u.created_at,
                 COALESCE(m.id, ms.merchant_id) AS merchant_id,
                 COALESCE(m.verification_status, m2.verification_status) AS verification_status
@@ -506,7 +498,7 @@ export class AuthService {
 
       const [userRows] = await conn.query<RowDataPacket[]>(
         `SELECT u.id, u.email, u.email_verified_at, u.google_sub, u.phone, u.verified_phone, u.phone_verified_at, u.preferred_locale,
-                u.diet_preference, u.preferred_city, u.preferred_locality_id, u.preferred_address, u.preferred_lat, u.preferred_lng, u.notifications_enabled, u.referral_code,
+                u.diet_preference, u.preferred_city, u.preferred_locality_id, u.preferred_address, u.preferred_lat, u.preferred_lng, u.notifications_enabled,
                 u.has_password_set, u.full_name, u.role, u.status, u.created_at,
                 COALESCE(m.id, ms.merchant_id) AS merchant_id,
                 COALESCE(m.verification_status, m2.verification_status) AS verification_status
@@ -907,7 +899,7 @@ export class AuthService {
       const [rows] = await conn.query<RowDataPacket[]>(
         `SELECT u.id, u.email, u.email_verified_at, u.google_sub, u.avatar_url, u.phone, u.verified_phone, u.phone_verified_at,
                 u.preferred_locale, u.diet_preference, u.preferred_city, u.preferred_locality_id, u.preferred_address, u.preferred_lat, u.preferred_lng,
-                u.notifications_enabled, u.referral_code, u.has_password_set, u.full_name, u.role, u.status, u.created_at,
+                u.notifications_enabled, u.has_password_set, u.full_name, u.role, u.status, u.created_at,
                 COALESCE(m.id, ms.merchant_id) AS merchant_id,
                 COALESCE(m.verification_status, m2.verification_status) AS verification_status
          FROM users u
@@ -937,9 +929,6 @@ export class AuthService {
         }
 
         const userId = String(existing.id);
-        const referralCode = existing.referral_code
-          ? String(existing.referral_code)
-          : await assignReferral(conn, userId);
         const emailMatchesGoogle =
           String(existing.email).toLowerCase().trim() === identity.email;
         await conn.execute(
@@ -966,7 +955,6 @@ export class AuthService {
         );
 
         const sessionUser = this.mapSessionUser(existing);
-        sessionUser.referralCode = referralCode;
         sessionUser.hasGoogleLinked = true;
         if (emailMatchesGoogle) {
           sessionUser.emailVerified = true;
@@ -992,7 +980,6 @@ export class AuthService {
         ],
       ));
       await conn.execute("INSERT INTO consent_events (user_id,purpose,version,granted) VALUES (?,'PRIVACY_NOTICE',?,1)",[userId,noticeVersion]);
-      const referralCode = await assignReferral(conn, userId);
 
       await this.audit.record(
         {
@@ -1020,7 +1007,6 @@ export class AuthService {
         preferredCity: this.config.DEFAULT_CITY,
         preferredLocalityId: 'lakhimpur-sadar',
         notificationsEnabled: false,
-        referralCode,
         hasPasswordSet: false,
         hasGoogleLinked: true,
         role: 'CUSTOMER',
@@ -1373,7 +1359,7 @@ export class AuthService {
       const [rows] = await conn.query<RowDataPacket[]>(
         `SELECT u.id, u.email, u.email_verified_at, u.google_sub, u.avatar_url, u.phone, u.verified_phone, u.phone_verified_at,
                 u.preferred_locale, u.diet_preference, u.preferred_city, u.preferred_locality_id, u.preferred_address, u.preferred_lat, u.preferred_lng,
-                u.notifications_enabled, u.referral_code, u.has_password_set,
+                u.notifications_enabled, u.has_password_set,
                 u.full_name, u.role, u.status, u.created_at,
                 COALESCE(m.id, ms.merchant_id) AS merchant_id,
                 COALESCE(m.verification_status, m2.verification_status) AS verification_status
@@ -2071,7 +2057,7 @@ export class AuthService {
       const [rows] = await conn.query<RowDataPacket[]>(
         `SELECT u.id, u.email, u.email_verified_at, u.google_sub, u.avatar_url, u.phone, u.verified_phone, u.phone_verified_at,
                 u.preferred_locale, u.diet_preference, u.preferred_city, u.preferred_locality_id, u.preferred_address, u.preferred_lat, u.preferred_lng,
-                u.notifications_enabled, u.referral_code, u.password_hash, u.has_password_set,
+                u.notifications_enabled, u.password_hash, u.has_password_set,
                 u.full_name, u.role, u.status, u.created_at,
                 COALESCE(m.id, ms.merchant_id) AS merchant_id,
                 COALESCE(m.verification_status, m2.verification_status) AS verification_status

@@ -751,3 +751,13 @@ export const buildGoogleMapsDirectionsUrl = (input: {
   if (!destination) return null;
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destination)}`;
 };
+
+export function orderSummary(stats: { paidOrders?: number; collectedOrders: number } | undefined, locale: 'en' | 'hi') {
+  if (!stats) return '';
+  const { paidOrders, collectedOrders } = stats;
+  const collected = locale === 'hi' ? `${collectedOrders} पिकअप पूरे` : `${collectedOrders} collected`;
+  if (paidOrders == null) return collected;
+  const paid = locale === 'hi' ? `${paidOrders} भुगतान किए गए ऑर्डर`
+    : `${paidOrders} paid ${paidOrders === 1 ? 'order' : 'orders'}`;
+  return `${paid} · ${collected}`;
+}

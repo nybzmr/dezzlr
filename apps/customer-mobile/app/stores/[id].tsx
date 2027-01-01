@@ -9,12 +9,14 @@ import {
   Pressable,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import {
+  matchesItem,
   formatInr,
   includedFees,
   StorefrontDetailResponse,
@@ -31,6 +33,7 @@ import { mobileFetch } from '../../src/lib/api';
 export default function StoreScreen() {
   const params = useLocalSearchParams<{
     id: string;
+    q?: string;
     dietaryType?: string;
     maxTotalPaise?: string;
     category?: string;
@@ -38,6 +41,7 @@ export default function StoreScreen() {
     pickupWithinHours?: string;
   }>();
   const { locale, locality, session, isFavorited, toggleFavorite } = useMobile();
+  const [search, setSearch] = useState(typeof params.q === 'string' ? params.q : '');
   const [category, setCategory] = useState('');
   const [diet, setDiet] = useState('');
   const [saving, setSaving] = useState(false);
@@ -62,7 +66,7 @@ export default function StoreScreen() {
 
   const rows = data?.listings ?? [];
   const matches = rows.filter(
-    (i) => (!category || i.category === category) && (!diet || i.dietaryType === diet),
+    (i) => matchesItem(i, search) && (!category || i.category === category) && (!diet || i.dietaryType === diet),
   );
   const choose = (
     values: string[],
@@ -177,6 +181,16 @@ export default function StoreScreen() {
               <Text style={styles.heading}>
                 {hi ? 'उपलब्ध आइटम' : 'Available items'} · {matches.length}
               </Text>
+              <TextInput value={search} onChangeText={setSearch} maxLength={100}
+                accessibilityLabel={hi ? 'इस दुकान में खोजें' : 'Search this shop'}
+                placeholder={hi ? 'इस दुकान में खोजें' : 'Search this shop'}
+                placeholderTextColor="#52635c"
+                style={{ padding: 12, color: '#18221D', backgroundColor: 'white', borderRadius: 12 }} />
+              {search || category || diet ? (
+                <Pressable onPress={() => { setSearch(''); setCategory(''); setDiet(''); }}>
+                  <Text style={styles.link}>{hi ? 'खोज और फ़िल्टर हटाएँ' : 'Clear shop search and filters'}</Text>
+                </Pressable>
+              ) : null}
               {choose(
                 [...new Set(rows.map((i) => i.category))],
                 category,

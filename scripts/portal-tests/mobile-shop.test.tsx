@@ -5,17 +5,18 @@ import { DEFAULT_RESERVATION_FEE_CONFIG } from '@dezzlr/shared';
 import Store from '../../apps/customer-mobile/app/stores/[id]';
 import OrderDetail from '../../apps/customer-mobile/app/orders/[id]';
 import Orders from '../../apps/customer-mobile/app/(tabs)/orders';
+import Help from '../../apps/customer-mobile/app/(tabs)/help';
 import Tonight from '../../apps/customer-mobile/app/(tabs)/index';
 import Listing from '../../apps/customer-mobile/app/listing/[id]';
 import Checkout from '../../apps/customer-mobile/app/checkout';
 import { BasketProvider, useBasket } from '../../apps/customer-mobile/src/context/Basket';
-import { Alert } from 'react-native';
+const Alert = vi.hoisted(() => ({ alert: vi.fn() }));
 import { mobileFetch, MobileApiError } from '../../apps/customer-mobile/src/lib/api';
 import { router } from 'expo-router';
 
 vi.mock('react-native', () => ({
   BackHandler: { addEventListener: () => ({ remove: vi.fn() }) }, Platform: { OS: 'android' },
-  Alert: { alert: vi.fn() }, ActivityIndicator: () => <div>Loading</div>,
+  Alert, ActivityIndicator: () => <div>Loading</div>,
   StyleSheet: { create: (styles: unknown) => styles }, useWindowDimensions: () => ({ width: 360 }),
   View: ({ children }: any) => <div>{children}</div>, Text: ({ children }: any) => <span>{children}</span>, Image: () => null, Modal: ({ visible, children }: any) => visible && children,
   Pressable: ({ children, onPress, disabled }: any) => <button onClick={onPress} disabled={disabled}>{children}</button>,
@@ -44,7 +45,7 @@ vi.mock('../../apps/customer-mobile/src/components/PhoneVerificationGate', () =>
 }));
 vi.mock('../../apps/customer-mobile/src/context/MobileContext', () => ({
   useMobile: () => ({ session: { user: { id: 'customer' } }, locale: 'en', locality: { lat: 27, lng: 81 },
-    radiusKm: 8, setRadiusKm: vi.fn(), favorites: [], isFavorited: () => false }),
+    refreshUnreadCount: vi.fn(), radiusKm: 8, setRadiusKm: vi.fn(), favorites: [], isFavorited: () => false }),
 }));
 vi.mock('../../apps/customer-mobile/src/lib/api', () => ({
   ASSET_BASE_URL: 'https://fixture.invalid', mobileFetch: vi.fn(), MobileApiError: class extends Error {},
@@ -212,4 +213,34 @@ it('does not advertise remaining stock for paused listings on mobile', async () 
   show(<Listing />);
   await screen.findByText('Cake');
   expect(screen.queryByText('3 left')).toBeNull();
+});
+
+it('links directly to a matching item and keeps the search when opening its shop', async () => {
+  vi.mocked(mobileFetch).mockImplementation(async path => ({ items: [{
+    ...item, businessName: 'Sweet shop', businessType: 'BAKERY', activeListingCount: 1,
+    distanceMeters: 50, startingFromTotalPaise: 16200, startingPlatformFeePaise: 1200,
+    startingPlatformFeeTaxPaise: 0, matchingItems: path.includes('q=cake')
+      ? [{id: 'cake', title: 'Chocolate cake', totalPaise: 16200}] : [],
+  }] }));
+  show(<Tonight />);
+  fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'cake' } });
+  fireEvent.click(await screen.findByText(/Chocolate cake/));
+  expect(router.push).toHaveBeenCalledWith('/listing/cake');
+  fireEvent.click(screen.getByText('Sweet shop'));
+  expect(router.push).toHaveBeenCalledWith('/stores/shop?q=cake');
+});
+
+it('keeps tickets reachable while paging updates and marking individual alerts read', async () => {
+  const alerts = Array.from({length: 12}, (_, i) => ({ id: String(i), title: 'Alert ' + i,
+    body: 'Ready at the counter', isRead: false, createdAt: new Date().toISOString() }));
+  vi.mocked(mobileFetch).mockImplementation(async path => path === '/notifications' ? alerts :
+    path === '/support/tickets/my' ? [{ id: 't', subject: 'Check payment', status: 'OPEN' }] : []);
+  show(<Help />);
+  expect(await screen.findByText('Check payment')).toBeTruthy();
+  expect(screen.getAllByText('Mark as read')).toHaveLength(3);
+  expect(screen.queryByText('Alert 3')).toBeNull();
+  fireEvent.click(screen.getByText('Next'));
+  expect(screen.getByText('Alert 3')).toBeTruthy();
+  fireEvent.click(screen.getAllByText('Mark as read')[0]!);
+  expect(mobileFetch).toHaveBeenCalledWith('/notifications/3/read', expect.objectContaining({ method: 'PATCH' }));
 });
