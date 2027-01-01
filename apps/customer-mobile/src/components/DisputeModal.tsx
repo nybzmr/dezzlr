@@ -147,6 +147,8 @@ const styles = StyleSheet.create({
   kindText: { fontSize: 13, fontWeight: '600', color: '#292524' },
   kindTextActive: { color: '#064e3b', fontWeight: '800' },
   input: {
+    backgroundColor: '#FFFFFF',
+    color: '#18221D',
     borderWidth: 1,
     borderColor: '#d6d3d1',
     borderRadius: 10,

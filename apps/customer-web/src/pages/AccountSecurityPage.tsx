@@ -66,6 +66,7 @@ export function AccountSecurityPage() {
     return (
       <TaskPage>
         <PhoneVerificationGate
+          smsOtpEnabled={publicConfig?.smsOtpEnabled}
           initialPhone={user.phone}
           locale={locale}
           submitLabel={locale === 'hi' ? 'मोबाइल सत्यापित करें' : 'Verify Mobile'}
@@ -86,6 +87,7 @@ export function AccountSecurityPage() {
     return (
       <PasswordSecurityModal
         userEmail={user.email}
+        smsOtpEnabled={publicConfig?.smsOtpEnabled}
         emailOtpEnabled={publicConfig?.emailOtpEnabled}
         emailVerified={emailVerified}
         phoneVerified={phoneVerified}
@@ -165,7 +167,8 @@ export function AccountSecurityPage() {
 
           {!publicConfig?.emailOtpEnabled ? (
             <p className="text-sm text-stone-700">
-              {locale === 'hi' ? 'साइन इन के लिए ईमेल और सत्यापन के लिए मोबाइल का उपयोग करें।'
+              {publicConfig?.smsOtpEnabled === false ? (locale === 'hi' ? 'सत्यापित परीक्षण खाते से साइन इन करें।' : 'Use a verified test account for checkout.')
+                : locale === 'hi' ? 'साइन इन के लिए ईमेल और सत्यापन के लिए मोबाइल का उपयोग करें।'
                 : 'Use email for sign-in and your mobile number for verification.'}
             </p>
           ) : emailVerified ? (

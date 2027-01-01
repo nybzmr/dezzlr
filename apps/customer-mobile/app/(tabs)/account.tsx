@@ -441,6 +441,7 @@ export default function YouAccountScreen() {
           visible={forgotModalOpen}
           initialEmail={email}
           locale={locale}
+          smsOtpEnabled={publicConfig?.smsOtpEnabled}
           emailOtpEnabled={publicConfig?.emailOtpEnabled}
           googleAuth={publicConfig?.googleAuth}
           onClose={() => setForgotModalOpen(false)}
@@ -672,7 +673,7 @@ export default function YouAccountScreen() {
               ) : null}
             </Pressable>)}
 
-            <Pressable onPress={() => setActiveModal('PHONE')} style={styles.menuRow}>
+            <Pressable disabled={user.phoneVerified} onPress={() => setActiveModal('PHONE')} style={styles.menuRow}>
               <View style={[styles.rowIcon, { backgroundColor: '#E3F2EA' }]}>
                 <Ionicons name="call-outline" size={18} color="#0B5D3B" />
               </View>
@@ -695,10 +696,10 @@ export default function YouAccountScreen() {
                     color: user.phoneVerified ? '#0B5D3B' : '#8A5A00',
                   }}
                 >
-                  {user.phoneVerified ? 'Verified' : 'Verify'}
+                  {user.phoneVerified ? 'Verified' : publicConfig?.smsOtpEnabled === false ? 'Unavailable' : 'Verify'}
                 </Text>
               </View>
-              <Ionicons name="chevron-forward" size={16} color="#6E7A72" />
+              {!user.phoneVerified && <Ionicons name="chevron-forward" size={16} color="#6E7A72" />}
             </Pressable>
 
             <Pressable
@@ -926,6 +927,7 @@ export default function YouAccountScreen() {
       <MobilePasswordSecurityModal
         visible={activeModal === 'PASSWORD_SECURITY'}
         userEmail={user.email}
+        smsOtpEnabled={publicConfig?.smsOtpEnabled}
         emailOtpEnabled={publicConfig?.emailOtpEnabled}
         emailVerified={Boolean(user.emailVerified)}
         phoneVerified={Boolean(user.phoneVerified)}
@@ -959,6 +961,7 @@ export default function YouAccountScreen() {
 
       <TaskScreen visible={activeModal === 'PHONE'} onClose={() => setActiveModal(null)}>
         <PhoneVerificationGate
+          smsOtpEnabled={publicConfig?.smsOtpEnabled}
           initialPhone={user.phone}
           locale={locale}
           onCancel={() => setActiveModal(null)}

@@ -122,7 +122,8 @@ export function CustomerHeader() {
             <TextInput
               placeholderTextColor="#52635c"
               placeholder={hi ? 'पता या जगह' : 'Address or landmark'}
-              style={s.option}
+              accessibilityLabel={hi ? 'पता या जगह' : 'Address or landmark'}
+              style={[s.option, { color: '#18221D' }]}
               value={address}
               maxLength={140}
               onChangeText={setAddress}

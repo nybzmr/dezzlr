@@ -39,3 +39,10 @@ it('omits email OTP for signed-in SMS-only users', () => {
   expect(screen.queryByText(/^Email OTP$/i)).toBeNull();
   expect(screen.getByTestId('screen').dataset.presentation).toBe('fullScreen');
 });
+
+it('does not offer an undeliverable reset code on the gated mobile preview', () => {
+  render(<PasswordRecoveryModal visible smsOtpEnabled={false} locale="en"
+    initialEmail="" onClose={vi.fn()} onRecovered={vi.fn()} />);
+  expect(screen.getByText(/Password reset is unavailable/)).toBeTruthy();
+  expect(screen.queryByRole('textbox')).toBeNull();
+});

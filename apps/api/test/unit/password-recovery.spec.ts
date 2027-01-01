@@ -66,6 +66,14 @@ describe('Password Recovery, Email Providers & Admin Reset CLI Unit Tests', () =
     },
   );
 
+  test('reports SMS recovery as unavailable when SMS delivery is disabled', async () => {
+    const settings = new PlatformSettingsService(
+      { query: async () => [{}] } as unknown as DatabaseService,
+      { ...baseConfig, SMS_PROVIDER: 'disabled' }, {} as AuditService,
+    );
+    await expect(settings.getPublicConfig()).resolves.toMatchObject({ smsOtpEnabled: false });
+  });
+
   test('resolveEmailProvider and envSchema validate EMAIL_PROVIDER modes cleanly', () => {
     const consoleP = new ConsoleEmailProvider({ ...baseConfig, NODE_ENV: 'development' });
     const resendP = new ResendEmailProvider({ ...baseConfig, RESEND_API_KEY: 're_test_123' });

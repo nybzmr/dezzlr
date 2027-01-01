@@ -580,6 +580,7 @@ export function OrdersPage() {
     return (
       <TaskPage>
         <PhoneVerificationGate
+          smsOtpEnabled={publicConfig?.smsOtpEnabled}
           initialPhone={session.user.phone}
           locale={locale}
           submitLabel={locale === 'hi' ? 'सत्यापित करें व भुगतान करें' : 'Verify & Pay'}
@@ -810,6 +811,12 @@ export function OrdersPage() {
                     </div>
                   </div>
 
+                  {['EXPIRED', 'CANCELLED'].includes(order.status) && (
+                    <div className="rounded-xl border border-stone-200 bg-stone-50 p-2.5 text-xs text-stone-700">
+                      {closedPaymentNote(order, locale)}
+                    </div>
+                  )}
+
                   {/* Compact Items Summary */}
                   <div className="space-y-1.5 rounded-2xl border border-[#EFE8DA] bg-[#FBF9F4] p-3">
                     {order.items.map((item) => (
@@ -988,12 +995,6 @@ export function OrdersPage() {
                               {t(locale, 'prepaidOnlineSummary')}
                             </span>
                           )}
-                        </div>
-                      )}
-
-                      {['EXPIRED', 'CANCELLED'].includes(order.status) && (
-                        <div className="rounded-xl border border-stone-200 bg-stone-50 p-2.5 text-xs text-stone-700">
-                          {closedPaymentNote(order, locale)}
                         </div>
                       )}
 

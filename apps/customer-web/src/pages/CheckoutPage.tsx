@@ -146,6 +146,7 @@ export function CheckoutPage() {
     return (
       <TaskPage>
         <PhoneVerificationGate
+          smsOtpEnabled={publicConfig?.smsOtpEnabled}
           initialPhone={session?.user.phone}
           locale={locale}
           onCancel={() => setPhoneGateOpen(false)}

@@ -138,6 +138,7 @@ export class PlatformSettingsService {
         this.config.PAYMENT_PROVIDER === 'simulated_razorpay'
           ? ('simulated' as const)
           : ('razorpay' as const),
+      smsOtpEnabled: this.config.SMS_PROVIDER !== 'disabled',
       emailOtpEnabled: effectiveEmailProvider(this.config) !== 'disabled',
       googleAuth: (() => {
         const hasClientId = Boolean(

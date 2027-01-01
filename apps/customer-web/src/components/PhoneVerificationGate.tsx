@@ -17,12 +17,14 @@ interface VerifyOtpResponse {
 }
 
 export function PhoneVerificationGate({
+  smsOtpEnabled = true,
   initialPhone,
   locale,
   submitLabel,
   onVerified,
   onCancel,
 }: {
+  smsOtpEnabled?: boolean;
   initialPhone?: string | null;
   locale: SupportedLocale;
   submitLabel?: string;
@@ -80,6 +82,16 @@ export function PhoneVerificationGate({
       setVerifying(false);
     }
   };
+
+  if (!smsOtpEnabled) {
+    return (
+      <div className="space-y-4 rounded-2xl bg-amber-50 p-4 text-sm text-amber-950">
+        <p>{locale === 'hi' ? 'यहाँ SMS बंद है। बुकिंग के लिए सत्यापित परीक्षण खाते का उपयोग करें।'
+          : 'SMS is disabled here. Use a verified test account to book a pickup.'}</p>
+        {onCancel && <button type="button" className="font-bold underline" onClick={onCancel}>{t(locale, 'cancel')}</button>}
+      </div>
+    );
+  }
 
   return (
     <div className="mt-3 space-y-2.5 rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs">

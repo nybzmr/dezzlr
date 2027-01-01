@@ -175,6 +175,7 @@ describe('OrdersPage UX', () => {
       }),
       baseOrder({
         id: 'ord-exp',
+        authorizationNotCaptured: true,
         orderNumber: 'DZ-20261214-EXP001',
         status: 'EXPIRED',
         displayStatus: 'EXPIRED',
@@ -202,6 +203,7 @@ describe('OrdersPage UX', () => {
 
     expect(screen.getByText(/Refunded:\s*₹149 of ₹149/)).toBeTruthy();
     expect(screen.getByText('Not charged')).toBeTruthy();
+    expect(screen.getByText(/did not capture/)).toBeTruthy();
     expect(screen.queryByText('Total to pay now')).toBeNull();
     // Hidden until Details is expanded
     expect(screen.queryByText('DZ-FEE-20261215-49F778')).toBeNull();

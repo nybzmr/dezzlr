@@ -100,6 +100,7 @@ export default function Checkout() {
       >
         {verify ? (
           <PhoneVerificationGate
+            smsOtpEnabled={publicConfig?.smsOtpEnabled}
             initialPhone={session?.user.phone}
             locale={locale}
             onCancel={() => setVerify(false)}

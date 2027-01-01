@@ -56,6 +56,7 @@ function getPasswordStrengthLabel(pw: string): { label: string; color: string } 
 export function PasswordRecoveryModal({
   visible,
   initialEmail,
+  smsOtpEnabled = true,
   emailOtpEnabled = false,
   locale,
   googleAuth,
@@ -64,13 +65,14 @@ export function PasswordRecoveryModal({
 }: {
   visible: boolean;
   initialEmail?: string;
+  smsOtpEnabled?: boolean;
   emailOtpEnabled?: boolean;
   locale: SupportedLocale;
   googleAuth?: PublicConfigResponse['googleAuth'];
   onClose: () => void;
   onRecovered: (recoveredEmail: string) => void;
 }) {
-  const [tab, setTab] = useState<RecoveryTab>('SMS');
+  const [tab, setTab] = useState<RecoveryTab>(smsOtpEnabled ? 'SMS' : emailOtpEnabled ? 'EMAIL' : 'GOOGLE');
   const [identifier, setIdentifier] = useState('');
   const [otpSent, setOtpSent] = useState(false);
   const [otp, setOtp] = useState('');
@@ -107,6 +109,10 @@ export function PasswordRecoveryModal({
     resetForm();
     onClose();
   };
+
+  useEffect(() => {
+    if (!smsOtpEnabled && tab === 'SMS') setTab(emailOtpEnabled ? 'EMAIL' : 'GOOGLE');
+  }, [smsOtpEnabled, emailOtpEnabled, tab]);
 
   const switchTab = (next: RecoveryTab) => {
     setTab(next);
@@ -229,12 +235,15 @@ export function PasswordRecoveryModal({
   return (
     <TaskScreen visible={visible} onClose={handleClose}>
       <Text style={styles.title}>{t(locale, 'forgotPasswordTitle')}</Text>
-      <Text style={styles.sub}>{t(locale, 'forgotPasswordSubtitle')}</Text>
+      <Text style={styles.sub}>{(smsOtpEnabled || emailOtpEnabled || googleEnabled) && t(locale, 'forgotPasswordSubtitle')}</Text>
 
       {error ? <Text style={styles.errBox}>{error}</Text> : null}
       {info && !resetSession ? <Text style={styles.infoBox}>{info}</Text> : null}
 
-      {resetSession ? (
+      {!smsOtpEnabled && !emailOtpEnabled && !googleEnabled ? (
+          <Text style={styles.sub}>{locale === 'hi' ? 'पासवर्ड रीसेट यहाँ उपलब्ध नहीं है। अपने परीक्षण खाते के लिए आमंत्रित करने वाले से मदद लें।'
+            : 'Password reset is unavailable here. For help with your test account, contact the person who invited you.'}</Text>
+        ) : resetSession ? (
         <>
           <Text style={styles.verifiedTag}>
             Verified for {resetSession.email ?? resetSession.maskedEmail}
@@ -293,14 +302,14 @@ export function PasswordRecoveryModal({
                 </Text>
               </Pressable>
             )}
-            <Pressable
+            {smsOtpEnabled && (<Pressable
               onPress={() => switchTab('SMS')}
               style={[styles.segBtn, tab === 'SMS' && styles.segBtnActive]}
             >
               <Text style={[styles.segText, tab === 'SMS' && styles.segTextActive]}>
                 Phone OTP
               </Text>
-            </Pressable>
+            </Pressable>)}
             {googleEnabled ? (
               <Pressable
                 onPress={() => switchTab('GOOGLE')}
@@ -405,6 +414,7 @@ export function PasswordRecoveryModal({
 export function PasswordSecurityModal({
   visible,
   userEmail,
+  smsOtpEnabled = true,
   emailOtpEnabled = false,
   emailVerified,
   phoneVerified,
@@ -420,6 +430,7 @@ export function PasswordSecurityModal({
 }: {
   visible: boolean;
   userEmail: string;
+  smsOtpEnabled?: boolean;
   emailOtpEnabled?: boolean;
   emailVerified: boolean;
   phoneVerified: boolean;
@@ -601,14 +612,14 @@ export function PasswordSecurityModal({
               Email OTP
             </Text>
           </Pressable>)}
-          <Pressable
+          {smsOtpEnabled && (<Pressable
             onPress={() => switchTab('SMS_OTP')}
             style={[styles.segBtn, tab === 'SMS_OTP' && styles.segBtnActive]}
           >
             <Text style={[styles.segText, tab === 'SMS_OTP' && styles.segTextActive]}>
               Phone OTP
             </Text>
-          </Pressable>
+          </Pressable>)}
         </View>
       ) : null}
 

@@ -62,3 +62,10 @@ it('submits the merchant recovery form to the API reset route', async () => {
     expect.objectContaining({ method: 'POST' })));
   expect(await screen.findByText(/Password reset successful/)).toBeTruthy();
 });
+
+it('explains unavailable recovery on the gated web preview', () => {
+  render(<PasswordRecoveryModal smsOtpEnabled={false} locale="en"
+    initialEmail="" onClose={vi.fn()} onRecovered={vi.fn()} />);
+  expect(screen.getByText(/Password reset is unavailable/)).toBeTruthy();
+  expect(screen.queryByRole('textbox')).toBeNull();
+});

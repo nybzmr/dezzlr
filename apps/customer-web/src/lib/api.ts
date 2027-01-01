@@ -95,6 +95,7 @@ export interface PublicPolicies {
 }
 
 export interface PublicConfigResponse {
+  smsOtpEnabled?: boolean;
   emailOtpEnabled?: boolean;
   businessModel: string;
   feeRule: ReservationFeeConfig;
