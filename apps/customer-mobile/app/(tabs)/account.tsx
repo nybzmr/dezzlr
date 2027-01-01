@@ -23,6 +23,7 @@ import {
   LAKHIMPUR_LOCALITIES,
   USER_DIET_PREFERENCES,
   UserDietPreference,
+  type SupportedLocale,
 } from '@dezzlr/shared';
 import { ConfirmDialog } from '../../src/components/ConfirmDialog';
 import { EmailVerificationGate } from '../../src/components/EmailVerificationGate';
@@ -1103,15 +1104,7 @@ export default function YouAccountScreen() {
           ))}
         </View>
 
-        <Pressable
-          onPress={confirmDelete}
-          disabled={deleting}
-          style={styles.deleteBtn}
-        >
-          <Text style={styles.deleteBtnText}>
-            {deleting ? t(locale, 'deletingAccount') : t(locale, 'deleteMyAccount')}
-          </Text>
-        </Pressable>
+        <DeleteAccountReview locale={locale} deleting={deleting} onConfirm={confirmDelete} />
 
         <Pressable onPress={() => setActiveModal(null)} style={styles.secBtn}>
           <Text style={styles.secBtnText}>{t(locale, 'close')}</Text>
@@ -1130,6 +1123,48 @@ export default function YouAccountScreen() {
         onCancel={() => setConfirmSignOut(false)}
       />
     </SafeAreaView>
+  );
+}
+
+// TaskScreen unmounts this form when Settings closes, clearing both confirmations.
+export function DeleteAccountReview({ locale, deleting, onConfirm }: {
+  locale: SupportedLocale;
+  deleting: boolean;
+  onConfirm: () => void;
+}) {
+  const hi = locale === 'hi';
+  const [review, setReview] = useState(false);
+  const [accepted, setAccepted] = useState(false);
+  const [word, setWord] = useState('');
+  const ready = accepted && word.trim().toUpperCase() === 'DELETE' && !deleting;
+  const label = hi ? 'खाता हटाने के लिए DELETE लिखें' : 'Type DELETE to enable account removal';
+  const acknowledgment = hi
+    ? 'मैं समझता हूँ कि खाते का ऐक्सेस खत्म हो जाएगा और संपर्क विवरण हट जाएंगे।'
+    : 'I understand I will lose account access and my contact details will be removed.';
+
+  if (!review) return (
+    <Pressable disabled={deleting} onPress={() => setReview(true)} style={styles.deleteBtn}>
+      <Text style={styles.deleteBtnText}>{t(locale, 'deleteMyAccount')}</Text>
+    </Pressable>
+  );
+  return (
+    <>
+      <Text style={styles.rowTitle}>{t(locale, 'deleteAccountConfirmTitle')}</Text>
+      <Text style={styles.rowSub}>{hi
+        ? 'पहले सभी पिकअप और विवाद पूरे करें। पता, फ़ोन, ईमेल, सूचना टोकन और पसंदीदा दुकानें हट जाएँगी। हिसाब के लिए बिल, भुगतान, रिफंड और विवादों के रिकॉर्ड रहेंगे।'
+        : 'Finish active reservations and pickups and resolve open disputes first. Your saved address, phone, email, notification tokens and shop preferences will be removed. Invoices, payment references, refunds and dispute records remain for accounting.'}</Text>
+      <View style={styles.noticeRow}>
+        <Switch accessibilityLabel={acknowledgment} value={accepted} onValueChange={setAccepted} disabled={deleting} />
+        <Text style={[styles.rowSub, { flex: 1 }]}>{acknowledgment}</Text>
+      </View>
+      <Text style={styles.fieldLabel}>{label}</Text>
+      <TextInput accessibilityLabel={label} value={word} onChangeText={setWord} editable={!deleting}
+        placeholder="DELETE" placeholderTextColor="#52635C" autoCapitalize="characters" autoCorrect={false} style={styles.input} />
+      <Pressable disabled={!ready} onPress={() => { if (ready) onConfirm(); }}
+        style={[styles.deleteBtn, !ready && { opacity: 0.55 }]}>
+        <Text style={styles.deleteBtnText}>{t(locale, deleting ? 'deletingAccount' : 'deleteMyAccount')}</Text>
+      </Pressable>
+    </>
   );
 }
 
