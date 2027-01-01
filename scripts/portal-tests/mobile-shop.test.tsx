@@ -265,7 +265,20 @@ it('disables adding items in the last ten minutes of pickup', async () => {
   expect((screen.getByRole('button', {name: 'Unavailable'}) as HTMLButtonElement).disabled).toBe(true);
 });
 
-it('opens the same Help screen for the legacy inbox link without resetting the tab navigator', async () => {
+it('routes legacy notification URLs to the visible Help tab before navigation', async () => {
+  const { redirectSystemPath } = await import('../../apps/customer-mobile/app/+native-intent');
+  for (const initial of [true, false]) {
+    for (const prefix of ['dezzlr:///', 'dezzlr://', '/', '']) {
+      expect(redirectSystemPath({ path: prefix + 'inbox?from=alerts', initial }))
+        .toBe(prefix + 'help?from=alerts');
+    }
+    for (const path of ['dezzlr:///orders/inbox', 'dezzlr:///payment-result?orderId=inbox', '/inboxes']) {
+      expect(redirectSystemPath({ path, initial })).toBe(path);
+    }
+  }
+});
+
+it('renders Help for internal inbox navigation', async () => {
   const { default: Inbox } = await import('../../apps/customer-mobile/app/(tabs)/inbox');
   expect(Inbox).toBe(Help);
   vi.mocked(mobileFetch).mockResolvedValue([]);
