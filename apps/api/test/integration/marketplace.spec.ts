@@ -6107,7 +6107,7 @@ describe('Dezzlr Reservation-Fee Marketplace Integration & Concurrency Suite', (
       }
     }
     expect({ routes, allowed }).toEqual({ routes: 132, allowed: 223 });
-    expect(pairings).toBe(371);
+    expect(pairings).toBe(369); // Two customer actors no longer have the redemption route.
   });
 
   it('keeps two shop teams and their customer orders independent through pickup', async () => {
